@@ -21,17 +21,45 @@ import (
 )
 
 type graphicsState struct {
-	ctm          displaylist.Matrix
-	stroke       displaylist.StrokeStyle
-	fillSpace    color.Space
-	strokeSpace  color.Space
-	fillColor    displaylist.Color
-	strokeColor  displaylist.Color
-	fillAlpha    float32
-	strokeAlpha  float32
-	blend        displaylist.BlendMode
-	clipDepth    int
-	text         textState
+	ctm                displaylist.Matrix
+	stroke             displaylist.StrokeStyle
+	fillSpace          color.Space
+	strokeSpace        color.Space
+	fillColor          displaylist.Color
+	strokeColor        displaylist.Color
+	fillPatternPaint   *displaylist.Paint
+	strokePatternPaint *displaylist.Paint
+	fillAlpha          float32
+	strokeAlpha        float32
+	blend              displaylist.BlendMode
+	clipDepth          int
+	text               textState
+}
+
+func (g graphicsState) currentFillPaint() displaylist.Paint {
+	if g.fillPatternPaint != nil {
+		p := *g.fillPatternPaint
+		p.Alpha = g.fillAlpha
+		return p
+	}
+	return displaylist.Paint{
+		Kind:  displaylist.PaintSolid,
+		Color: g.fillColor,
+		Alpha: g.fillAlpha,
+	}
+}
+
+func (g graphicsState) currentStrokePaint() displaylist.Paint {
+	if g.strokePatternPaint != nil {
+		p := *g.strokePatternPaint
+		p.Alpha = g.strokeAlpha
+		return p
+	}
+	return displaylist.Paint{
+		Kind:  displaylist.PaintSolid,
+		Color: g.strokeColor,
+		Alpha: g.strokeAlpha,
+	}
 }
 
 func defaultGraphicsState() graphicsState {
@@ -259,14 +287,10 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 			Kind:   displaylist.ItemFillPath,
 			Source: span,
 			Fill: &displaylist.FillPath{
-				Path: clonePath(curPath),
-				Rule: rule,
-				CTM:  gs.ctm,
-				Paint: displaylist.Paint{
-					Kind:  displaylist.PaintSolid,
-					Color: gs.fillColor,
-					Alpha: gs.fillAlpha,
-				},
+				Path:  clonePath(curPath),
+				Rule:  rule,
+				CTM:   gs.ctm,
+				Paint: gs.currentFillPaint(),
 				Blend: gs.blend,
 			},
 		})
@@ -287,12 +311,8 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				Path:   clonePath(curPath),
 				Stroke: gs.stroke,
 				CTM:    gs.ctm,
-				Paint: displaylist.Paint{
-					Kind:  displaylist.PaintSolid,
-					Color: gs.strokeColor,
-					Alpha: gs.strokeAlpha,
-				},
-				Blend: gs.blend,
+				Paint:  gs.currentStrokePaint(),
+				Blend:  gs.blend,
 			},
 		})
 		return nil
@@ -668,6 +688,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					if v, ok := ops[len(ops)-1].asFloat(); ok {
 						gs.fillSpace = color.DeviceGray()
 						gs.fillColor = gs.fillSpace.ToSRGB([]float32{float32(v)})
+						gs.fillPatternPaint = nil
 					}
 				}
 				return nil
@@ -683,6 +704,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					if v, ok := ops[len(ops)-1].asFloat(); ok {
 						gs.strokeSpace = color.DeviceGray()
 						gs.strokeColor = gs.strokeSpace.ToSRGB([]float32{float32(v)})
+						gs.strokePatternPaint = nil
 					}
 				}
 				return nil
@@ -701,6 +723,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					if ok1 && ok2 && ok3 {
 						gs.fillSpace = color.DeviceRGB()
 						gs.fillColor = gs.fillSpace.ToSRGB([]float32{float32(r), float32(g), float32(b)})
+						gs.fillPatternPaint = nil
 					}
 				}
 				return nil
@@ -719,6 +742,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					if ok1 && ok2 && ok3 {
 						gs.strokeSpace = color.DeviceRGB()
 						gs.strokeColor = gs.strokeSpace.ToSRGB([]float32{float32(r), float32(g), float32(b)})
+						gs.strokePatternPaint = nil
 					}
 				}
 				return nil
@@ -738,6 +762,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					if ok1 && ok2 && ok3 && ok4 {
 						gs.fillSpace = color.DeviceCMYK()
 						gs.fillColor = gs.fillSpace.ToSRGB([]float32{float32(c), float32(m), float32(y), float32(k)})
+						gs.fillPatternPaint = nil
 					}
 				}
 				return nil
@@ -757,6 +782,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					if ok1 && ok2 && ok3 && ok4 {
 						gs.strokeSpace = color.DeviceCMYK()
 						gs.strokeColor = gs.strokeSpace.ToSRGB([]float32{float32(c), float32(m), float32(y), float32(k)})
+						gs.strokePatternPaint = nil
 					}
 				}
 				return nil
@@ -768,16 +794,39 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName {
 					return nil
 				}
-				sp, err := it.resolveColorSpaceByName(ops[len(ops)-1].tok.Str, resources)
-				if err != nil {
-					return err
+				csName := ops[len(ops)-1].tok.Str
+				var csVal cos.Value = cos.Name(csName)
+				if csDictVal, ok := resources.Get("ColorSpace"); ok {
+					if rv, err := it.file.Resolve(it.ctx, csDictVal); err == nil {
+						if d, ok := rv.(cos.Dict); ok {
+							if entry, ok := d.Get(csName); ok {
+								csVal = entry
+							}
+						}
+					}
+				}
+				patSp, perr := it.resolvePatternSpace(csVal, resources)
+				if perr != nil {
+					return perr
+				}
+				var sp color.Space
+				if patSp != nil {
+					sp = patSp
+				} else {
+					var err error
+					sp, err = it.resolveColorSpaceByName(csName, resources)
+					if err != nil {
+						return err
+					}
 				}
 				if op == "cs" {
 					gs.fillSpace = sp
 					gs.fillColor = sp.ToSRGB(sp.DefaultComponents())
+					gs.fillPatternPaint = nil
 				} else {
 					gs.strokeSpace = sp
 					gs.strokeColor = sp.ToSRGB(sp.DefaultComponents())
+					gs.strokePatternPaint = nil
 				}
 				return nil
 
@@ -787,15 +836,37 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				}
 				isFill := op == "sc" || op == "scn"
 				sp := gs.strokeSpace
+				alpha := gs.strokeAlpha
 				if isFill {
 					sp = gs.fillSpace
+					alpha = gs.fillAlpha
 				}
-				// Check for pattern name trailing operand
+				// Pattern name trailing operand (`scn` / `SCN`)
 				if len(ops) > 0 && ops[len(ops)-1].tok.Kind == cos.TokName {
-					return native.Decline("pattern colour space", native.FeatureTilingPattern)
+					patName := ops[len(ops)-1].tok.Str
+					nUnder := sp.NumComponents()
+					var underComps []float32
+					if nUnder > 0 && len(ops)-1 >= nUnder {
+						underComps = make([]float32, nUnder)
+						for i := 0; i < nUnder; i++ {
+							if fv, ok := ops[len(ops)-1-nUnder+i].asFloat(); ok {
+								underComps[i] = float32(fv)
+							}
+						}
+					}
+					paint, perr := it.resolvePatternPaint(patName, underComps, sp, resources, initGS.ctm, alpha, depth)
+					if perr != nil {
+						return perr
+					}
+					if isFill {
+						gs.fillPatternPaint = &paint
+					} else {
+						gs.strokePatternPaint = &paint
+					}
+					return nil
 				}
 				n := sp.NumComponents()
-				if len(ops) >= n {
+				if n > 0 && len(ops) >= n {
 					comps := make([]float32, n)
 					for i := 0; i < n; i++ {
 						if fv, ok := ops[len(ops)-n+i].asFloat(); ok {
@@ -805,8 +876,10 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					col := sp.ToSRGB(comps)
 					if isFill {
 						gs.fillColor = col
+						gs.fillPatternPaint = nil
 					} else {
 						gs.strokeColor = col
+						gs.strokePatternPaint = nil
 					}
 				}
 				return nil
@@ -835,7 +908,17 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 
 			// Shading operator -> Stage 5
 			case "sh":
-				return native.Decline("shading operator sh", native.FeatureShading2)
+				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName {
+					return nil
+				}
+				shItem, serr := it.invokeShadingOp(ops[len(ops)-1].tok.Str, resources, gs, span)
+				if serr != nil {
+					return serr
+				}
+				if shItem != nil {
+					items = append(items, *shItem)
+				}
+				return nil
 
 			default:
 				if compatDepth > 0 {

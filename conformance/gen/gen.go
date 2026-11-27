@@ -346,6 +346,36 @@ func allSpecs() []FixtureSpec {
 			Notes: "Stage 4 micro-fixture: CalGray, CalRGB, ICCBased Matrix+TRC, Separation/DeviceN with Functions 0/2/3/4, and CMYK DCT JPEG",
 			Build: build29ColorCIESpotAndFuncs,
 		},
+		{
+			ID:   "micro/30-patterns-shadings-1-3",
+			File: "30-patterns-shadings-1-3.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureTilingPattern,
+				native.FeatureShading1,
+				native.FeatureShading3,
+				native.FeatureFunc2,
+				native.FeatureFunc4,
+				native.FeatureClip,
+				native.FeaturePathFill,
+				native.FeatureDeviceRGB,
+			},
+			Notes: "Stage 5 micro-fixture: coloured & uncoloured TilingPatterns (/PatternType 1), Function-based ShadingType 1, and Radial ShadingType 3",
+			Build: build30PatternsAndShadings13,
+		},
+		{
+			ID:   "micro/31-shadings-mesh-4-5-6",
+			File: "31-shadings-mesh-4-5-6.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureShading4,
+				native.FeatureShading5,
+				native.FeatureShading6,
+				native.FeatureDeviceRGB,
+			},
+			Notes: "Stage 5 micro-fixture: Free-form Gouraud (ShadingType 4), Lattice Gouraud (ShadingType 5), and Coons patch mesh (ShadingType 6)",
+			Build: build31ShadingsMesh456,
+		},
 	}
 }
 
@@ -1562,6 +1592,100 @@ func buildSolidCMYKJPEG(cInk, mInk, yInk, kInk byte) []byte {
 	// EOI
 	out.Write([]byte{0xFF, 0xD9})
 	return out.Bytes()
+}
+
+func build30PatternsAndShadings13() []byte {
+	// Coloured TilingPattern (PaintType 1): 16x16 cell with blue & gold tiles
+	pat1Stream := "0.20 0.50 0.85 rg 0 0 16 16 re f 0.95 0.75 0.20 rg 4 4 8 8 re f\n"
+	// Uncoloured TilingPattern (PaintType 2): 12x12 polka/square stencil
+	pat2Stream := "2 2 8 8 re f\n"
+	// Type 4 2D function for ShadingType 1: (x, y) in [0,1]^2 -> [x, y, 0.65]
+	sh1Func := []byte("{ 0.65 }")
+
+	content := strings.Join([]string{
+		"/Pattern cs /PCol scn 15 105 75 60 re f",
+		"/CSPatRGB cs 0.85 0.25 0.35 /PUncol scn 105 105 80 60 re f",
+		"q 15 20 75 65 re W n /ShFunc sh Q",
+		"q 105 20 80 65 re W n /ShRad sh Q",
+	}, "\n")
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 205 180] /Resources << " +
+		"/ColorSpace << /CSPatRGB [/Pattern /DeviceRGB] >> " +
+		"/Pattern << /PCol 4 0 R /PUncol 5 0 R >> " +
+		"/Shading << /ShFunc 6 0 R /ShRad 8 0 R >> " +
+		">> /Contents 9 0 R >>")
+	d.addStream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 16 16] /XStep 16 /YStep 16", []byte(pat1Stream))
+	d.addStream("/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 12 12] /XStep 12 /YStep 12", []byte(pat2Stream))
+	d.addObj("<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 1 0 1] /Matrix [75 0 0 65 15 20] /Function 7 0 R >>")
+	d.addStream("/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]", sh1Func)
+	d.addObj("<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [145 52 4 145 52 46] /Extend [true true] " +
+		"/Function << /FunctionType 2 /Domain [0 1] /C0 [0.98 0.88 0.25] /C1 [0.15 0.25 0.78] /N 1 >> >>")
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build31ShadingsMesh456() []byte {
+	// ShadingType 4: Free-form Gouraud triangle mesh (2 triangles sharing edge via flag=1)
+	var sh4 bytes.Buffer
+	writeV4 := func(flag byte, x, y byte, r, g, b byte) {
+		sh4.WriteByte(flag)
+		sh4.WriteByte(x)
+		sh4.WriteByte(y)
+		sh4.Write([]byte{r, g, b})
+	}
+	// First triangle (flag=0 reads 3 vertices: flag before EACH vertex in Type 4!)
+	writeV4(0, 15, 110, 230, 55, 55)
+	writeV4(0, 90, 110, 55, 190, 85)
+	writeV4(0, 15, 165, 55, 95, 230)
+	// Second triangle (flag=1 shares v1, v2 and adds 1 vertex)
+	writeV4(1, 90, 165, 240, 195, 45)
+
+	// ShadingType 5: Lattice-form Gouraud 2x2 grid (no flags!)
+	var sh5 bytes.Buffer
+	v5 := [][5]byte{
+		{110, 110, 220, 70, 160}, {185, 110, 60, 180, 210},
+		{110, 165, 240, 160, 50}, {185, 165, 50, 190, 110},
+	}
+	for _, v := range v5 {
+		sh5.Write(v[:])
+	}
+
+	// ShadingType 6: Coons 12-point bicubic patch (1 flag byte=0 + 12*(x,y) + 4*(r,g,b))
+	var sh6 bytes.Buffer
+	sh6.WriteByte(0)
+	gx := [4]byte{25, 75, 125, 175}
+	gy := [4]byte{20, 42, 66, 88}
+	pts12 := [12][2]byte{
+		{gx[0], gy[0]}, {gx[0], gy[1]}, {gx[0], gy[2]}, {gx[0], gy[3]},
+		{gx[1], gy[3]}, {gx[2], gy[3]}, {gx[3], gy[3]}, {gx[3], gy[2]},
+		{gx[3], gy[1]}, {gx[3], gy[0]}, {gx[2], gy[0]}, {gx[1], gy[0]},
+	}
+	for _, p := range pts12 {
+		sh6.WriteByte(p[0])
+		sh6.WriteByte(p[1])
+	}
+	sh6.Write([]byte{
+		235, 65, 55,
+		55, 185, 95,
+		60, 85, 230,
+		240, 195, 50,
+	})
+
+	content := "/Sh4 sh\n/Sh5 sh\n/Sh6 sh\n"
+	dec := "/BitsPerCoordinate 8 /BitsPerComponent 8 /Decode [0 255 0 255 0 1 0 1 0 1]"
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 205 180] /Resources << /Shading << /Sh4 4 0 R /Sh5 5 0 R /Sh6 6 0 R >> >> /Contents 7 0 R >>")
+	d.addStream("/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerFlag 8 "+dec, sh4.Bytes())
+	d.addStream("/ShadingType 5 /ColorSpace /DeviceRGB /VerticesPerRow 2 "+dec, sh5.Bytes())
+	d.addStream("/ShadingType 6 /ColorSpace /DeviceRGB /BitsPerFlag 8 "+dec, sh6.Bytes())
+	d.addStream("", []byte(content))
+	return d.bytes(1)
 }
 
 func zlibCompress(src []byte) []byte {

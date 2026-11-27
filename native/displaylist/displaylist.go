@@ -356,21 +356,34 @@ type TilingPattern struct {
 	BBox      Rect    `json:"bbox"`
 	XStep     float64 `json:"x_step"`
 	YStep     float64 `json:"y_step"`
-	Matrix    Matrix  `json:"matrix"`
+	Matrix    Matrix  `json:"matrix"` // Maps pattern space to page space
 	CellItems []Item  `json:"cell_items"`
+}
+
+// ShadingTriangle is a single Gouraud-interpolated triangle in shading space
+// emitted for mesh shadings (ShadingType 4, 5, 6, and subdivided 7).
+type ShadingTriangle struct {
+	Pts    [3]Point `json:"pts"`
+	Colors [3]Color `json:"colors"`
 }
 
 // Shading describes a PDF /PatternType 2 / `sh` procedural gradient or mesh.
 type Shading struct {
-	ShadingType int       `json:"shading_type"` // 1..7
-	ColorSpace  string    `json:"color_space"`
-	Background  *Color    `json:"background,omitempty"`
-	BBox        *Rect     `json:"bbox,omitempty"`
-	AntiAlias   bool      `json:"anti_alias"`
-	Coords      []float64 `json:"coords,omitempty"` // Axial [x0 y0 x1 y1] or Radial [x0 y0 r0 x1 y1 r1]
-	Domain      [2]float64 `json:"domain"`
-	Extend      [2]bool   `json:"extend"`
-	Stops       []Color   `json:"stops,omitempty"` // Pre-sampled colour ramp or mesh evaluation data
+	ShadingType int               `json:"shading_type"` // 1..7
+	ColorSpace  string            `json:"color_space"`
+	Background  *Color            `json:"background,omitempty"`
+	BBox        *Rect             `json:"bbox,omitempty"`
+	AntiAlias   bool              `json:"anti_alias"`
+	Matrix      Matrix            `json:"matrix"`           // Type 1 domain->target matrix or Pattern /Matrix
+	UsePatternM bool              `json:"use_pattern_mat"`  // True when painted via PatternType 2 (Matrix maps to page space)
+	Coords      []float64         `json:"coords,omitempty"` // Axial [x0 y0 x1 y1] or Radial [x0 y0 r0 x1 y1 r1]
+	Domain      [4]float64        `json:"domain"`           // [t0, t1] for Types 2/3; [xmin, xmax, ymin, ymax] for Type 1
+	Extend      [2]bool           `json:"extend"`
+	Stops       []Color           `json:"stops,omitempty"` // Pre-sampled 1D colour ramp (Types 2 & 3)
+	GridW       int               `json:"grid_w,omitempty"`
+	GridH       int               `json:"grid_h,omitempty"`
+	GridColors  []Color           `json:"grid_colors,omitempty"` // Pre-sampled 2D grid (Type 1)
+	Triangles   []ShadingTriangle `json:"triangles,omitempty"`   // Gouraud triangles (Types 4, 5, 6, 7)
 }
 
 // ShadingDraw paints a Shading clipped to the current clip stack.

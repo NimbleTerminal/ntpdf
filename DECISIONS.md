@@ -141,6 +141,38 @@ image-rendering behaviours:
    `/Decode` so `/Decode [1 0 1 0 1 0 1 0]` is applied once rather than twice.
 
 ### Decision
-`native/raster/image.go` and `native/content/image.go` implement all three
-behaviours so axis-aligned scans, subsampled JPEGs, and tiny pixel-grid
-masks match PDFium within perceptual tolerance (`DIFF = 0`).
+`native/raster/image.go` and `native/content/image.go` implement all four
+behaviours so axis-aligned scans, subsampled JPEGs, CMYK JPEGs, and tiny
+pixel-grid masks match PDFium within perceptual tolerance (`DIFF = 0`).
+
+---
+
+## 2026-11-27 — Tiling Pattern Constant-Spacing Cache, Axis-Aligned Clip Snapping & Mesh Shadings
+
+### Context
+Differential testing on Stage 5 pattern and shading fixtures (`20-shading-axial`,
+`21-shading-tensor-7`, `30-patterns-shadings-1-3`, and `31-shadings-mesh-4-5-6`)
+surfaced three PDFium rendering behaviours:
+1. **Constant-spacing tiling pattern cell cache (`CPDF_TilingPattern`):** For
+   axis-aligned non-overlapping tiling patterns, PDFium implements ISO 32000-2
+   §8.7.4.2 constant device-pixel spacing by sizing the cached cell bitmap via
+   `GetOuterRect()` (`stepW = ceil(|XStep * sx|)`, `stepH = ceil(|YStep * sy|)`)
+   anchored at pattern origin `(bb.X0, bb.Y0)`. Using `round` instead of `ceil`
+   drifted by 1 px per tile at fractional DPI scales (e.g. 150 DPI).
+2. **Axis-aligned rectangular clip snapping (`CFX_RenderDevice::SetClip_Rect`):**
+   When `W` / `W*` clips to an axis-aligned rectangle, PDFium snaps the clip box
+   to `[floor(min), ceil(max))` with crisp `alpha = 255` rather than applying
+   fractional scanline anti-aliasing along the clip perimeter.
+3. **Mesh shading vertex and diagonal conventions (`ShadingType 4–7`):**
+   - `ShadingType 4` carries `BitsPerFlag` before every vertex record, including
+     all three vertices of an initial `flag == 0` triangle.
+   - `ShadingType 5` splits each lattice quad `(v00, v10, v11, v01)` along
+     diagonal `(v10, v01)`.
+   - `ShadingType 6` converts 12-point Coons patches to 16-point tensor bicubic
+     patches via ISO 32000-2 §8.7.4.5.8 and renders sub-patches without subpixel
+     seams.
+
+### Decision
+`native/raster/shading.go`, `native/raster/raster.go`, and
+`native/content/shading.go` match PDFium's constant-spacing tile cache,
+rectangular clip snapping, and mesh conventions (`PASS = 33/37`, `DIFF = 0`).

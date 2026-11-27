@@ -242,14 +242,14 @@ var (
 		{FeatureFunc4, 4, "ISO 32000-2 §7.10.5", GateColor, StatusSupported, true, "Type 4 PostScript calculator functions"},
 
 		// Stage 5
-		{FeatureTilingPattern, 5, "ISO 32000-2 §8.7.3", GateShading, StatusDeclined, true, "Coloured and uncoloured tiling patterns (/PatternType 1)"},
-		{FeatureShading1, 5, "ISO 32000-2 §8.7.4.5.2", GateShading, StatusDeclined, true, "Function-based shadings (ShadingType 1)"},
-		{FeatureShading2, 5, "ISO 32000-2 §8.7.4.5.3", GateShading, StatusDeclined, true, "Axial gradient shadings (ShadingType 2)"},
-		{FeatureShading3, 5, "ISO 32000-2 §8.7.4.5.4", GateShading, StatusDeclined, true, "Radial gradient shadings (ShadingType 3)"},
-		{FeatureShading4, 5, "ISO 32000-2 §8.7.4.5.5", GateShading, StatusDeclined, true, "Free-form Gouraud triangle mesh shadings (ShadingType 4)"},
-		{FeatureShading5, 5, "ISO 32000-2 §8.7.4.5.6", GateShading, StatusDeclined, true, "Lattice-form Gouraud mesh shadings (ShadingType 5)"},
-		{FeatureShading6, 5, "ISO 32000-2 §8.7.4.5.7", GateShading, StatusDeclined, true, "Coons patch mesh shadings (ShadingType 6)"},
-		{FeatureShading7, 5, "ISO 32000-2 §8.7.4.5.8", GateShading, StatusDeclined, true, "Tensor-product patch mesh shadings (ShadingType 7)"},
+		{FeatureTilingPattern, 5, "ISO 32000-2 §8.7.3", GateShading, StatusSupported, true, "Coloured and uncoloured tiling patterns (/PatternType 1)"},
+		{FeatureShading1, 5, "ISO 32000-2 §8.7.4.5.2", GateShading, StatusSupported, true, "Function-based shadings (ShadingType 1)"},
+		{FeatureShading2, 5, "ISO 32000-2 §8.7.4.5.3", GateShading, StatusSupported, true, "Axial gradient shadings (ShadingType 2)"},
+		{FeatureShading3, 5, "ISO 32000-2 §8.7.4.5.4", GateShading, StatusSupported, true, "Radial gradient shadings (ShadingType 3)"},
+		{FeatureShading4, 5, "ISO 32000-2 §8.7.4.5.5", GateShading, StatusSupported, true, "Free-form Gouraud triangle mesh shadings (ShadingType 4)"},
+		{FeatureShading5, 5, "ISO 32000-2 §8.7.4.5.6", GateShading, StatusSupported, true, "Lattice-form Gouraud mesh shadings (ShadingType 5)"},
+		{FeatureShading6, 5, "ISO 32000-2 §8.7.4.5.7", GateShading, StatusSupported, true, "Coons patch mesh shadings (ShadingType 6)"},
+		{FeatureShading7, 5, "ISO 32000-2 §8.7.4.5.8", GateShading, StatusSupported, true, "Tensor-product patch mesh shadings (ShadingType 7)"},
 
 		// Stage 6
 		{FeatureTransparency, 6, "ISO 32000-2 §11.6.4", GateTransparency, StatusDeclined, true, "Non-unit constant alpha (/CA, /ca)"},

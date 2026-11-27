@@ -125,6 +125,12 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 					return err
 				}
 			}
+		case displaylist.ItemShading:
+			if it.Shade != nil {
+				if err := s.drawShadingOp(dst, *it.Shade); err != nil {
+					return err
+				}
+			}
 		default:
 			return native.Decline("display-list item not yet enabled in rasterizer", native.FeatureImageRaw)
 		}
@@ -132,8 +138,65 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 	return nil
 }
 
+func isAxisAlignedRectPath(p displaylist.Path, m displaylist.Matrix) (int, int, int, int, bool) {
+	if len(p.Verbs) != 5 || len(p.Points) < 4 {
+		return 0, 0, 0, 0, false
+	}
+	if p.Verbs[0] != displaylist.VerbMoveTo ||
+		p.Verbs[1] != displaylist.VerbLineTo ||
+		p.Verbs[2] != displaylist.VerbLineTo ||
+		p.Verbs[3] != displaylist.VerbLineTo ||
+		p.Verbs[4] != displaylist.VerbClose {
+		return 0, 0, 0, 0, false
+	}
+	var tp [4]displaylist.Point
+	for i := 0; i < 4; i++ {
+		tp[i] = m.Transform(p.Points[i])
+	}
+	const eps = 1e-4
+	rectAligned := (math.Abs(tp[0].Y-tp[1].Y) < eps && math.Abs(tp[1].X-tp[2].X) < eps &&
+		math.Abs(tp[2].Y-tp[3].Y) < eps && math.Abs(tp[3].X-tp[0].X) < eps) ||
+		(math.Abs(tp[0].X-tp[1].X) < eps && math.Abs(tp[1].Y-tp[2].Y) < eps &&
+			math.Abs(tp[2].X-tp[3].X) < eps && math.Abs(tp[3].Y-tp[0].Y) < eps)
+	if !rectAligned {
+		return 0, 0, 0, 0, false
+	}
+	minX, maxX := tp[0].X, tp[0].X
+	minY, maxY := tp[0].Y, tp[0].Y
+	for i := 1; i < 4; i++ {
+		minX = min(minX, tp[i].X)
+		maxX = max(maxX, tp[i].X)
+		minY = min(minY, tp[i].Y)
+		maxY = max(maxY, tp[i].Y)
+	}
+	return int(math.Floor(minX + eps)), int(math.Floor(minY + eps)),
+		int(math.Ceil(maxX - eps)), int(math.Ceil(maxY - eps)), true
+}
+
 func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
 	totalMat := s.devMat.Mul(cs.CTM)
+	if x0, y0, x1, y1, ok := isAxisAlignedRectPath(cs.Path, totalMat); ok {
+		x0 = max(0, min(s.w, x0))
+		y0 = max(0, min(s.h, y0))
+		x1 = max(0, min(s.w, x1))
+		y1 = max(0, min(s.h, y1))
+		mask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+		parent := s.activeClip()
+		for y := y0; y < y1; y++ {
+			row := y * s.w
+			if parent == nil {
+				for x := x0; x < x1; x++ {
+					mask.Pix[row+x] = 255
+				}
+			} else {
+				for x := x0; x < x1; x++ {
+					mask.Pix[row+x] = parent.Pix[row+x]
+				}
+			}
+		}
+		s.clipStack = append(s.clipStack, mask)
+		return
+	}
 	tmp := s.ensureScratch()
 	clear(tmp.Pix)
 
@@ -161,11 +224,26 @@ func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
 }
 
 func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error {
+	totalMat := s.devMat.Mul(fp.CTM)
+	if fp.Paint.Kind != displaylist.PaintSolid {
+		tmp := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		scanner := rasterx.NewScannerGV(s.w, s.h, tmp, tmp.Bounds())
+		filler := rasterx.NewFiller(s.w, s.h, scanner)
+		filler.SetWinding(fp.Rule == displaylist.FillNonZero)
+		filler.SetColor(color.RGBA{255, 255, 255, 255})
+		feedTransformedPath(filler, fp.Path, totalMat)
+		filler.Draw()
+		shapeMask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+		for i := 0; i < len(shapeMask.Pix); i++ {
+			shapeMask.Pix[i] = tmp.Pix[i*4+3]
+		}
+		return s.paintComplexPaint(dst, fp.Paint, shapeMask)
+	}
+
 	col := paintPremulRGBA(fp.Paint)
 	if col.A == 0 {
 		return nil
 	}
-	totalMat := s.devMat.Mul(fp.CTM)
 	clip := s.activeClip()
 
 	target := dst
@@ -188,9 +266,13 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error 
 }
 
 func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) error {
-	col := paintPremulRGBA(sp.Paint)
-	if col.A == 0 {
-		return nil
+	isComplex := sp.Paint.Kind != displaylist.PaintSolid
+	col := color.RGBA{255, 255, 255, 255}
+	if !isComplex {
+		col = paintPremulRGBA(sp.Paint)
+		if col.A == 0 {
+			return nil
+		}
 	}
 	totalMat := s.devMat.Mul(sp.CTM)
 	sx := math.Hypot(totalMat[0], totalMat[1])
@@ -268,7 +350,9 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 
 	clip := s.activeClip()
 	target := dst
-	if clip != nil {
+	if isComplex {
+		target = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	} else if clip != nil {
 		target = s.ensureScratch()
 		clear(target.Pix)
 	}
@@ -292,6 +376,13 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 	feedPathForStroke(dasher, sp.Path, scaleMat)
 	dasher.Draw()
 
+	if isComplex {
+		shapeMask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+		for i := 0; i < len(shapeMask.Pix); i++ {
+			shapeMask.Pix[i] = target.Pix[i*4+3]
+		}
+		return s.paintComplexPaint(dst, sp.Paint, shapeMask)
+	}
 	if clip != nil {
 		compositeMaskedOver(dst, target, clip)
 	}
