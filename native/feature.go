@@ -252,11 +252,11 @@ var (
 		{FeatureShading7, 5, "ISO 32000-2 §8.7.4.5.8", GateShading, StatusSupported, true, "Tensor-product patch mesh shadings (ShadingType 7)"},
 
 		// Stage 6
-		{FeatureTransparency, 6, "ISO 32000-2 §11.6.4", GateTransparency, StatusDeclined, true, "Non-unit constant alpha (/CA, /ca)"},
-		{FeatureBlendMode, 6, "ISO 32000-2 §11.3.5", GateTransparency, StatusDeclined, true, "Non-Normal transparency blend modes (/BM)"},
-		{FeatureTransparencyGroup, 6, "ISO 32000-2 §11.4", GateTransparency, StatusDeclined, true, "Transparency groups (/Group /S /Transparency)"},
-		{FeatureKnockoutGroup, 6, "ISO 32000-2 §11.4.6", GateTransparency, StatusDeclined, true, "Knockout transparency groups (/K true)"},
-		{FeatureSoftMask, 6, "ISO 32000-2 §11.6.5", GateTransparency, StatusDeclined, true, "Graphics state soft masks (/SMask /Alpha or /Luminosity)"},
+		{FeatureTransparency, 6, "ISO 32000-2 §11.6.4", GateTransparency, StatusSupported, true, "Non-unit constant alpha (/CA, /ca)"},
+		{FeatureBlendMode, 6, "ISO 32000-2 §11.3.5", GateTransparency, StatusSupported, true, "Non-Normal transparency blend modes (/BM)"},
+		{FeatureTransparencyGroup, 6, "ISO 32000-2 §11.4", GateTransparency, StatusSupported, true, "Transparency groups (/Group /S /Transparency)"},
+		{FeatureKnockoutGroup, 6, "ISO 32000-2 §11.4.6", GateTransparency, StatusSupported, true, "Knockout transparency groups (/K true)"},
+		{FeatureSoftMask, 6, "ISO 32000-2 §11.6.5", GateTransparency, StatusSupported, true, "Graphics state soft masks (/SMask /Alpha or /Luminosity)"},
 
 		// Stage 7
 		{FeatureBrokenXRef, 7, "ISO 32000-2 §7.5.4", GateRepair, StatusDeclined, true, "Damaged or offset-shifted cross-reference table"},

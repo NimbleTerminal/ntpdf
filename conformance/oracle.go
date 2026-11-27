@@ -37,7 +37,7 @@ import (
 
 // PDFiumOracleVersion identifies the exact PDFium WASM engine + oracle schema
 // version used for disk-cache keys.
-const PDFiumOracleVersion = "pdfium-8111-v2"
+const PDFiumOracleVersion = "pdfium-8111-v3"
 
 // StandardDPIs are the fixed resolutions rendered for every page in the harness.
 var StandardDPIs = []int{72, 150}

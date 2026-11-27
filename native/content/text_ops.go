@@ -461,6 +461,8 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 		Stroke:      gs.currentStrokePaint(),
 		StrokeStyle: gs.stroke,
 		Blend:       gs.blend,
+		AIS:         gs.ais,
+		SoftMask:    gs.softMask,
 		Glyphs:      placed,
 		Unicode:     uniBuf.String(),
 		BBox:        runBBox,

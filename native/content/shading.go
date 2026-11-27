@@ -250,10 +250,12 @@ func (it *interpreter) invokeShadingOp(name string, resources cos.Dict, gs graph
 		Kind:   displaylist.ItemShading,
 		Source: span,
 		Shade: &displaylist.ShadingDraw{
-			Shading: sh,
-			CTM:     gs.ctm,
-			Alpha:   gs.fillAlpha,
-			Blend:   gs.blend,
+			Shading:  sh,
+			CTM:      gs.ctm,
+			Alpha:    gs.fillAlpha,
+			Blend:    gs.blend,
+			AIS:      gs.ais,
+			SoftMask: gs.softMask,
 		},
 	}, nil
 }

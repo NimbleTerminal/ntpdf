@@ -1,0 +1,27 @@
+{
+  "pdfium_version": "pdfium-8111-v3 (oracle_override: pdftoppm ISO 32000-2 s11.4.6)",
+  "structure": {
+    "page_count": 1,
+    "info": {},
+    "pages": [
+      {
+        "number": 1,
+        "media_box": { "x0": 0, "y0": 0, "x1": 205, "y1": 180 },
+        "crop_box": { "x0": 0, "y0": 0, "x1": 205, "y1": 180 },
+        "rotation": 0
+      }
+    ]
+  },
+  "pages": [
+    {
+      "page_num": 1,
+      "page_info": {
+        "number": 1,
+        "media_box": { "x0": 0, "y0": 0, "x1": 205, "y1": 180 },
+        "crop_box": { "x0": 0, "y0": 0, "x1": 205, "y1": 180 },
+        "rotation": 0
+      },
+      "text": ""
+    }
+  ]
+}

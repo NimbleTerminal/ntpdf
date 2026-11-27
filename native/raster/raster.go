@@ -51,24 +51,44 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 	}
 
 	devMat := dl.DeviceMatrix(wPx, hPx)
+	pageLayer := image.NewRGBA(image.Rect(0, 0, wPx, hPx))
 	st := &surfaceState{
 		ctx:    ctx,
 		w:      wPx,
 		h:      hPx,
 		devMat: devMat,
 	}
-	if err := st.drawItems(dst, dl.Items); err != nil {
+	if err := st.drawItems(pageLayer, dl.Items); err != nil {
 		return nil, err
+	}
+	for i := 0; i < len(dst.Pix); i += 4 {
+		sa := uint32(pageLayer.Pix[i+3])
+		if sa == 0 {
+			continue
+		}
+		if sa == 255 {
+			dst.Pix[i+0] = pageLayer.Pix[i+0]
+			dst.Pix[i+1] = pageLayer.Pix[i+1]
+			dst.Pix[i+2] = pageLayer.Pix[i+2]
+			dst.Pix[i+3] = 255
+			continue
+		}
+		inv := 255 - sa
+		dst.Pix[i+0] = uint8(min(255, uint32(pageLayer.Pix[i+0])+(uint32(dst.Pix[i+0])*inv+127)/255))
+		dst.Pix[i+1] = uint8(min(255, uint32(pageLayer.Pix[i+1])+(uint32(dst.Pix[i+1])*inv+127)/255))
+		dst.Pix[i+2] = uint8(min(255, uint32(pageLayer.Pix[i+2])+(uint32(dst.Pix[i+2])*inv+127)/255))
+		dst.Pix[i+3] = 255
 	}
 	return dst, nil
 }
 
 type surfaceState struct {
-	ctx       context.Context
-	w, h      int
-	devMat    displaylist.Matrix
-	clipStack []*image.Alpha
-	scratch   *image.RGBA
+	ctx        context.Context
+	w, h       int
+	devMat     displaylist.Matrix
+	clipStack  []*image.Alpha
+	scratch    *image.RGBA
+	groupAlpha []uint8
 }
 
 func (s *surfaceState) activeClip() *image.Alpha {
@@ -128,6 +148,12 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 		case displaylist.ItemShading:
 			if it.Shade != nil {
 				if err := s.drawShadingOp(dst, *it.Shade); err != nil {
+					return err
+				}
+			}
+		case displaylist.ItemGroup:
+			if it.Group != nil {
+				if err := s.drawGroup(dst, *it.Group); err != nil {
 					return err
 				}
 			}
@@ -237,7 +263,7 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error 
 		for i := 0; i < len(shapeMask.Pix); i++ {
 			shapeMask.Pix[i] = tmp.Pix[i*4+3]
 		}
-		return s.paintComplexPaint(dst, fp.Paint, shapeMask)
+		return s.paintComplexPaint(dst, fp.Paint, fp.Blend, fp.SoftMask, shapeMask)
 	}
 
 	col := paintPremulRGBA(fp.Paint)
@@ -245,9 +271,11 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error 
 		return nil
 	}
 	clip := s.activeClip()
+	needsGeneral := (fp.Blend != "" && fp.Blend != displaylist.BlendNormal && fp.Blend != "Compatible") ||
+		fp.SoftMask != nil || s.groupAlpha != nil
 
 	target := dst
-	if clip != nil {
+	if clip != nil || needsGeneral {
 		target = s.ensureScratch()
 		clear(target.Pix)
 	}
@@ -259,6 +287,17 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error 
 	feedTransformedPath(filler, fp.Path, totalMat)
 	filler.Draw()
 
+	if needsGeneral {
+		// Copy target before evalSoftMask in case evalSoftMask uses its own scratch
+		layer := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		copy(layer.Pix, target.Pix)
+		smAlpha, err := s.evalSoftMask(fp.SoftMask)
+		if err != nil {
+			return err
+		}
+		compositePremulLayerBlend(dst, layer, 1.0, fp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
+		return nil
+	}
 	if clip != nil {
 		compositeMaskedOver(dst, target, clip)
 	}
@@ -349,8 +388,11 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 	}
 
 	clip := s.activeClip()
+	needsGeneral := (sp.Blend != "" && sp.Blend != displaylist.BlendNormal && sp.Blend != "Compatible") ||
+		sp.SoftMask != nil || s.groupAlpha != nil
+
 	target := dst
-	if isComplex {
+	if isComplex || needsGeneral {
 		target = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
 	} else if clip != nil {
 		target = s.ensureScratch()
@@ -381,7 +423,15 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 		for i := 0; i < len(shapeMask.Pix); i++ {
 			shapeMask.Pix[i] = target.Pix[i*4+3]
 		}
-		return s.paintComplexPaint(dst, sp.Paint, shapeMask)
+		return s.paintComplexPaint(dst, sp.Paint, sp.Blend, sp.SoftMask, shapeMask)
+	}
+	if needsGeneral {
+		smAlpha, err := s.evalSoftMask(sp.SoftMask)
+		if err != nil {
+			return err
+		}
+		compositePremulLayerBlend(dst, target, 1.0, sp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
+		return nil
 	}
 	if clip != nil {
 		compositeMaskedOver(dst, target, clip)
@@ -426,11 +476,13 @@ func (s *surfaceState) drawGlyphRun(dst *image.RGBA, gr displaylist.GlyphRun) er
 
 	if doFill {
 		if err := s.drawFill(dst, displaylist.FillPath{
-			Path:  combined,
-			Rule:  displaylist.FillNonZero,
-			CTM:   displaylist.Identity(),
-			Paint: gr.Fill,
-			Blend: gr.Blend,
+			Path:     combined,
+			Rule:     displaylist.FillNonZero,
+			CTM:      displaylist.Identity(),
+			Paint:    gr.Fill,
+			Blend:    gr.Blend,
+			AIS:      gr.AIS,
+			SoftMask: gr.SoftMask,
 		}); err != nil {
 			return err
 		}
@@ -451,11 +503,13 @@ func (s *surfaceState) drawGlyphRun(dst *image.RGBA, gr displaylist.GlyphRun) er
 			}
 		}
 		if err := s.drawStroke(dst, displaylist.StrokePath{
-			Path:   combined,
-			Stroke: strokeStyle,
-			CTM:    displaylist.Identity(),
-			Paint:  gr.Stroke,
-			Blend:  gr.Blend,
+			Path:     combined,
+			Stroke:   strokeStyle,
+			CTM:      displaylist.Identity(),
+			Paint:    gr.Stroke,
+			Blend:    gr.Blend,
+			AIS:      gr.AIS,
+			SoftMask: gr.SoftMask,
 		}); err != nil {
 			return err
 		}

@@ -333,7 +333,7 @@ func (a *autoRenderer) Close() error {
 
 // CompositeOverBackground composites src onto a solid bg *image.RGBA buffer so
 // transparent pixels (such as PDFium's FPDFPage_HasTransparency 0x00000000
-// backdrop) resolve deterministically against the target background colour.
+// straight-alpha FPDFBitmap_BGRA output) resolve deterministically against bg.
 func CompositeOverBackground(src image.Image, bg color.RGBA) *image.RGBA {
 	if src == nil {
 		return nil
@@ -341,8 +341,7 @@ func CompositeOverBackground(src image.Image, bg color.RGBA) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	if rgba, ok := src.(*image.RGBA); ok && bg == (color.RGBA{255, 255, 255, 255}) {
-		// Fast check: if every pixel is already opaque, copy directly.
+	if rgba, ok := src.(*image.RGBA); ok {
 		allOpaque := true
 		for i := 3; i < len(rgba.Pix); i += 4 {
 			if rgba.Pix[i] != 255 {
@@ -350,10 +349,41 @@ func CompositeOverBackground(src image.Image, bg color.RGBA) *image.RGBA {
 				break
 			}
 		}
-		if allOpaque && b.Min == (image.Point{}) && rgba.Stride == w*4 {
+		if allOpaque && bg.A == 255 && b.Min == (image.Point{}) && rgba.Stride == w*4 {
 			copy(dst.Pix, rgba.Pix)
 			return dst
 		}
+		// go-pdfium copies PDFium's straight (unpremultiplied) FPDFBitmap_BGRA
+		// bytes into *image.RGBA; composite using straight source alpha so R>A
+		// pixels never overflow uint16 in image/draw.
+		bgR, bgG, bgB := uint32(bg.R), uint32(bg.G), uint32(bg.B)
+		for y := 0; y < h; y++ {
+			sRow := (y + b.Min.Y - rgba.Rect.Min.Y) * rgba.Stride
+			dRow := y * dst.Stride
+			for x := 0; x < w; x++ {
+				si := sRow + (x+b.Min.X-rgba.Rect.Min.X)*4
+				di := dRow + x*4
+				sa := uint32(rgba.Pix[si+3])
+				if sa == 0 {
+					dst.Pix[di+0] = bg.R
+					dst.Pix[di+1] = bg.G
+					dst.Pix[di+2] = bg.B
+					dst.Pix[di+3] = 255
+				} else if sa == 255 {
+					dst.Pix[di+0] = rgba.Pix[si+0]
+					dst.Pix[di+1] = rgba.Pix[si+1]
+					dst.Pix[di+2] = rgba.Pix[si+2]
+					dst.Pix[di+3] = 255
+				} else {
+					inv := 255 - sa
+					dst.Pix[di+0] = uint8((uint32(rgba.Pix[si+0])*sa + bgR*inv + 127) / 255)
+					dst.Pix[di+1] = uint8((uint32(rgba.Pix[si+1])*sa + bgG*inv + 127) / 255)
+					dst.Pix[di+2] = uint8((uint32(rgba.Pix[si+2])*sa + bgB*inv + 127) / 255)
+					dst.Pix[di+3] = 255
+				}
+			}
+		}
+		return dst
 	}
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
 	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Over)

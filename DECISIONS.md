@@ -176,3 +176,35 @@ surfaced three PDFium rendering behaviours:
 `native/raster/shading.go`, `native/raster/raster.go`, and
 `native/content/shading.go` match PDFium's constant-spacing tile cache,
 rectangular clip snapping, and mesh conventions (`PASS = 33/37`, `DIFF = 0`).
+
+---
+
+## 2026-11-27 — Straight-Alpha `FPDFBitmap_BGRA` in `go-pdfium` & Knockout Group (`oracle_override`)
+
+### Context
+1. **Straight (unpremultiplied) alpha in `go-pdfium`:** When
+   `FPDFPage_HasTransparency(page) == 1`, `go-pdfium` initializes PDFium's
+   `FPDFBitmap_BGRA` buffer to `0x00000000` and copies PDFium's straight
+   (unpremultiplied) `(R, G, B, A)` bytes directly into Go's `*image.RGBA`.
+   Passing that `*image.RGBA` directly to `image/draw` (`draw.Over`, which
+   assumes premultiplied `R <= A`) overflows `uint16` whenever `R > A` over
+   unpainted page backdrop. `render.CompositeOverBackground` (`pdfium-8111-v3`)
+   now composites `*image.RGBA` inputs with straight source alpha.
+2. **PDFium unimplemented `/K true` knockout groups (`crbug.com/pdfium/128`):**
+   In `micro/32-transparency-blend-knockout.pdf`, `/FmKO` is an isolated
+   knockout transparency group (`/Group << /S /Transparency /I true /K true >>`)
+   where a gold square (`0.95 0.72 0.18 rg`) with `/BM /Multiply` overlaps a
+   blue square (`0.15 0.45 0.85 rg`). Per ISO 32000-2 §11.4.6, in a knockout
+   group each child composites against the group's initial backdrop
+   (transparent, yielding pure gold) and knocks out earlier group siblings.
+   PDFium (`pdfium.wasm` 8111) does not implement `/K true` and multiplies gold
+   with blue (producing dark green), whereas both `ntpdf/native` and Poppler
+   (`pdftoppm`) produce pure gold per ISO 32000-2 §11.4.6.
+
+### Decision
+Per the oracle rule (*"where pdfium is plainly wrong against the spec, record
+the case in `DECISIONS.md`, mark the fixture `oracle-override`, and commit a
+reviewed expected image"*), `micro/32-transparency-blend-knockout` is marked
+`oracle_override = true` in `conformance/corpus.toml`, with reviewed 72 & 150
+DPI reference rasters generated independently by Poppler (`pdftoppm`) committed
+under `conformance/expected/micro/32-transparency-blend-knockout/`.

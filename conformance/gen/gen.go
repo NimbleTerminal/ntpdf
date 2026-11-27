@@ -37,11 +37,12 @@ import (
 
 // FixtureSpec defines one deterministic micro-fixture to generate.
 type FixtureSpec struct {
-	ID    string
-	File  string
-	Tags  []native.Feature
-	Notes string
-	Build func() []byte
+	ID             string
+	File           string
+	Tags           []native.Feature
+	OracleOverride bool
+	Notes          string
+	Build          func() []byte
 }
 
 // GenerateAll writes all deterministic micro-fixtures under repoRoot and
@@ -64,14 +65,15 @@ func GenerateAll(repoRoot string) (*conformance.Manifest, error) {
 		}
 		sum := sha256.Sum256(pdfBytes)
 		entries = append(entries, conformance.CorpusEntry{
-			ID:        sp.ID,
-			Path:      relPath,
-			Tier:      conformance.TierMicro,
-			SHA256:    hex.EncodeToString(sum[:]),
-			SourceURL: "generated://ntpdf/conformance/gen",
-			License:   "MIT",
-			Tags:      native.NormalizeFeatures(sp.Tags),
-			Notes:     sp.Notes,
+			ID:             sp.ID,
+			Path:           relPath,
+			Tier:           conformance.TierMicro,
+			SHA256:         hex.EncodeToString(sum[:]),
+			SourceURL:      "generated://ntpdf/conformance/gen",
+			License:        "MIT",
+			Tags:           native.NormalizeFeatures(sp.Tags),
+			OracleOverride: sp.OracleOverride,
+			Notes:          sp.Notes,
 		})
 	}
 
@@ -375,6 +377,26 @@ func allSpecs() []FixtureSpec {
 			},
 			Notes: "Stage 5 micro-fixture: Free-form Gouraud (ShadingType 4), Lattice Gouraud (ShadingType 5), and Coons patch mesh (ShadingType 6)",
 			Build: build31ShadingsMesh456,
+		},
+		{
+			ID:   "micro/32-transparency-blend-knockout",
+			File: "32-transparency-blend-knockout.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureTransparency,
+				native.FeatureBlendMode,
+				native.FeatureTransparencyGroup,
+				native.FeatureKnockoutGroup,
+				native.FeatureSoftMask,
+				native.FeatureExtGState,
+				native.FeatureFormXObject,
+				native.FeatureFunc2,
+				native.FeaturePathFill,
+				native.FeatureDeviceRGB,
+			},
+			Notes:          "Stage 6 micro-fixture: Screen/Overlay/Difference/Luminosity blend modes, /S /Alpha soft mask with /TR, and isolated /K true knockout group",
+			OracleOverride: true,
+			Build:          build32TransparencyBlendKnockout,
 		},
 	}
 }
@@ -1685,6 +1707,54 @@ func build31ShadingsMesh456() []byte {
 	d.addStream("/ShadingType 5 /ColorSpace /DeviceRGB /VerticesPerRow 2 "+dec, sh5.Bytes())
 	d.addStream("/ShadingType 6 /ColorSpace /DeviceRGB /BitsPerFlag 8 "+dec, sh6.Bytes())
 	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build32TransparencyBlendKnockout() []byte {
+	// Soft-mask /S /Alpha group (obj 9) + exponential /TR function (obj 10)
+	smAlphaStream := "q /GSMIn gs 0 0 0 rg 110 20 80 70 re f Q\n"
+	// Knockout group (/I true /K true, obj 11): semi-transparent gold rect knocks out blue rect!
+	koStream := strings.Join([]string{
+		"0.15 0.45 0.85 rg 0 0 55 55 re f",
+		"/GSKO gs 0.95 0.72 0.18 rg 22 22 55 55 re f",
+	}, "\n")
+
+	pageContent := strings.Join([]string{
+		// Top-left: backdrop + Screen, Difference, and non-separable Luminosity blends
+		"0.22 0.48 0.82 rg 15 100 85 65 re f",
+		"q /GSScr gs 0.85 0.30 0.25 rg 30 115 45 45 re f Q",
+		"q /GSDiff gs 0.30 0.80 0.45 rg 50 105 45 45 re f Q",
+		"q /GSLum gs 0.92 0.92 0.92 rg 20 102 35 30 re f Q",
+		// Bottom-left: isolated /K true knockout group Form XObject over salmon stripe
+		"0.92 0.42 0.38 rg 15 38 85 24 re f",
+		"q 1 0 0 1 18 14 cm /FmKO Do Q",
+		// Right half: /S /Alpha soft mask with /TR over teal bar + Overlay blend
+		"0.18 0.68 0.62 rg 115 100 75 65 re f",
+		"q /GSOvl gs 0.88 0.35 0.65 rg 130 112 55 45 re f Q",
+		"0.20 0.30 0.70 rg 115 35 75 36 re f",
+		"q /GSAlphaSM gs 0.95 0.55 0.15 rg 122 22 60 62 re f Q",
+	}, "\n")
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /Group << /Type /Group /S /Transparency /I true /CS /DeviceRGB >> /MediaBox [0 0 205 180] " +
+		"/Resources << " +
+		"/ExtGState << /GSScr 4 0 R /GSDiff 5 0 R /GSLum 6 0 R /GSOvl 7 0 R /GSAlphaSM 8 0 R >> " +
+		"/XObject << /FmKO 11 0 R >> " +
+		">> /Contents 13 0 R >>")
+	d.addObj("<< /Type /ExtGState /BM /Screen /ca 0.85 >>")
+	d.addObj("<< /Type /ExtGState /BM /Difference /ca 0.80 >>")
+	d.addObj("<< /Type /ExtGState /BM /Luminosity /ca 0.90 >>")
+	d.addObj("<< /Type /ExtGState /BM [/Overlay /Multiply] /ca 0.85 >>")
+	d.addObj("<< /Type /ExtGState /SMask << /Type /Mask /S /Alpha /G 9 0 R /TR 10 0 R >> >>")
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 205 180] /Group << /Type /Group /S /Transparency /I true /CS /DeviceRGB >> "+
+		"/Resources << /ExtGState << /GSMIn << /Type /ExtGState /ca 0.60 >> >> >>", []byte(smAlphaStream))
+	d.addObj("<< /FunctionType 2 /Domain [0 1] /C0 [0.15] /C1 [0.95] /N 1 >>")
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 80 80] /Group << /Type /Group /S /Transparency /I true /K true /CS /DeviceRGB >> "+
+		"/Resources << /ExtGState << /GSKO 12 0 R >> >>", []byte(koStream))
+	d.addObj("<< /Type /ExtGState /BM /Multiply /ca 1.0 >>")
+	d.addStream("", []byte(pageContent))
 	return d.bytes(1)
 }
 

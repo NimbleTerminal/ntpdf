@@ -112,6 +112,12 @@ func (s *surfaceState) drawImage(dst *image.RGBA, id displaylist.ImageDraw) erro
 		smScaleX = float64(sm.Width) / fw
 		smScaleY = float64(sm.Height) / fh
 	}
+	gsSMask, err := s.evalSoftMask(id.GStateSMask)
+	if err != nil {
+		return err
+	}
+	needsBlend := (id.Blend != "" && id.Blend != displaylist.BlendNormal && id.Blend != "Compatible") ||
+		s.groupAlpha != nil
 
 	for py := y0; py < y1; py++ {
 		for px := x0; px < x1; px++ {
@@ -185,10 +191,20 @@ func (s *surfaceState) drawImage(dst *image.RGBA, id displaylist.ImageDraw) erro
 				}
 			}
 
-			// Combine image alpha, graphics-state fillAlpha, and quad/clip edge coverage
+			// Combine image alpha, graphics-state fillAlpha, soft mask, and quad/clip edge coverage
 			totalA := uint32(float64(sa)*float64(alphaScale) + 0.5)
 			totalA = (totalA*edgeCov + 127) / 255
+			if gsSMask != nil {
+				totalA = (totalA*uint32(gsSMask.Pix[py*s.w+px]) + 127) / 255
+			}
 			if totalA == 0 {
+				continue
+			}
+			if needsBlend {
+				pr := (sr*totalA + 127) / 255
+				pg := (sg*totalA + 127) / 255
+				pb := (sb*totalA + 127) / 255
+				compositePremulPixel(dst.Pix, po, pr, pg, pb, totalA, id.Blend, s.groupAlpha, py*s.w+px)
 				continue
 			}
 			if totalA == 255 {

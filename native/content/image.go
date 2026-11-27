@@ -99,8 +99,9 @@ func (it *interpreter) buildImageDraw(
 		dec := it.parseDecodePairs(d, [][2]float64{{0, 1}})
 		maskImg := unpackStencilMask(id, w, h, interp, payload, dec[0])
 		return &displaylist.ImageDraw{
-			Image: maskImg,
-			CTM:   gs.ctm,
+			Image:       maskImg,
+			GStateSMask: gs.softMask,
+			CTM:         gs.ctm,
 			MaskFill: displaylist.Paint{
 				Kind:  displaylist.PaintSolid,
 				Color: gs.fillColor,
@@ -108,6 +109,7 @@ func (it *interpreter) buildImageDraw(
 			},
 			Alpha: gs.fillAlpha,
 			Blend: gs.blend,
+			AIS:   gs.ais,
 		}, nil
 	}
 
@@ -193,11 +195,13 @@ func (it *interpreter) buildImageDraw(
 	}
 
 	return &displaylist.ImageDraw{
-		Image:    sampled,
-		SoftMask: softMask,
-		CTM:      gs.ctm,
-		Alpha:    gs.fillAlpha,
-		Blend:    gs.blend,
+		Image:       sampled,
+		SoftMask:    softMask,
+		GStateSMask: gs.softMask,
+		CTM:         gs.ctm,
+		Alpha:       gs.fillAlpha,
+		Blend:       gs.blend,
+		AIS:         gs.ais,
 	}, nil
 }
 

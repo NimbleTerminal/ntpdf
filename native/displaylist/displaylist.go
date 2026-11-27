@@ -287,20 +287,24 @@ type PlacedGlyph struct {
 
 // FillPath paints the interior of Path.
 type FillPath struct {
-	Path  Path      `json:"path"`
-	Rule  FillRule  `json:"rule"`
-	CTM   Matrix    `json:"ctm"`
-	Paint Paint     `json:"paint"`
-	Blend BlendMode `json:"blend"`
+	Path     Path          `json:"path"`
+	Rule     FillRule      `json:"rule"`
+	CTM      Matrix        `json:"ctm"`
+	Paint    Paint         `json:"paint"`
+	Blend    BlendMode     `json:"blend"`
+	AIS      bool          `json:"ais,omitempty"`
+	SoftMask *SoftMaskSpec `json:"soft_mask,omitempty"`
 }
 
 // StrokePath strokes Path with Stroke parameters.
 type StrokePath struct {
-	Path   Path        `json:"path"`
-	Stroke StrokeStyle `json:"stroke"`
-	CTM    Matrix      `json:"ctm"`
-	Paint  Paint       `json:"paint"`
-	Blend  BlendMode   `json:"blend"`
+	Path     Path          `json:"path"`
+	Stroke   StrokeStyle   `json:"stroke"`
+	CTM      Matrix        `json:"ctm"`
+	Paint    Paint         `json:"paint"`
+	Blend    BlendMode     `json:"blend"`
+	AIS      bool          `json:"ais,omitempty"`
+	SoftMask *SoftMaskSpec `json:"soft_mask,omitempty"`
 }
 
 // ClipScope pushes an intersected clipping path onto the active clip stack until
@@ -322,6 +326,8 @@ type GlyphRun struct {
 	Stroke      Paint          `json:"stroke"`
 	StrokeStyle StrokeStyle    `json:"stroke_style"`
 	Blend       BlendMode      `json:"blend"`
+	AIS         bool           `json:"ais,omitempty"`
+	SoftMask    *SoftMaskSpec  `json:"soft_mask,omitempty"`
 	Glyphs      []PlacedGlyph  `json:"glyphs"`
 	Unicode     string         `json:"unicode"`
 	BBox        Rect           `json:"bbox"` // Union bounding box in page space
@@ -341,12 +347,14 @@ type SampledImage struct {
 
 // ImageDraw paints a sampled image or stencil mask mapped from unit square [0,1]^2 by CTM.
 type ImageDraw struct {
-	Image    *SampledImage `json:"image"`
-	SoftMask *SampledImage `json:"soft_mask,omitempty"`
-	CTM      Matrix        `json:"ctm"`
-	MaskFill Paint         `json:"mask_fill"` // Used when Image.IsMask is true
-	Alpha    float32       `json:"alpha"`
-	Blend    BlendMode     `json:"blend"`
+	Image       *SampledImage `json:"image"`
+	SoftMask    *SampledImage `json:"soft_mask,omitempty"`
+	GStateSMask *SoftMaskSpec `json:"gstate_smask,omitempty"`
+	CTM         Matrix        `json:"ctm"`
+	MaskFill    Paint         `json:"mask_fill"` // Used when Image.IsMask is true
+	Alpha       float32       `json:"alpha"`
+	Blend       BlendMode     `json:"blend"`
+	AIS         bool          `json:"ais,omitempty"`
 }
 
 // TilingPattern describes a PDF /PatternType 1 cell display list.
@@ -388,16 +396,19 @@ type Shading struct {
 
 // ShadingDraw paints a Shading clipped to the current clip stack.
 type ShadingDraw struct {
-	Shading *Shading  `json:"shading"`
-	CTM     Matrix    `json:"ctm"`
-	Alpha   float32   `json:"alpha"`
-	Blend   BlendMode `json:"blend"`
+	Shading  *Shading      `json:"shading"`
+	CTM      Matrix        `json:"ctm"`
+	Alpha    float32       `json:"alpha"`
+	Blend    BlendMode     `json:"blend"`
+	AIS      bool          `json:"ais,omitempty"`
+	SoftMask *SoftMaskSpec `json:"soft_mask,omitempty"`
 }
 
 // SoftMaskSpec describes a graphics-state /SMask (/Alpha or /Luminosity) group.
 type SoftMaskSpec struct {
 	Subtype  string  `json:"subtype"` // "Alpha" or "Luminosity"
 	Backdrop *Color  `json:"backdrop,omitempty"`
+	TRLut    []uint8 `json:"-"` // Optional 256-entry transfer function LUT
 	Group    *Group  `json:"group"`
 }
 
@@ -410,6 +421,7 @@ type Group struct {
 	ColorSpace string        `json:"color_space,omitempty"`
 	Alpha      float32       `json:"alpha"`
 	Blend      BlendMode     `json:"blend"`
+	AIS        bool          `json:"ais,omitempty"`
 	SoftMask   *SoftMaskSpec `json:"soft_mask,omitempty"`
 	Items      []Item        `json:"items"`
 }

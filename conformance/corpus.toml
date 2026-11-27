@@ -304,6 +304,17 @@ tags = ["device-rgb", "shading-4", "shading-5", "shading-6", "xref-table"]
 notes = "Stage 5 micro-fixture: Free-form Gouraud (ShadingType 4), Lattice Gouraud (ShadingType 5), and Coons patch mesh (ShadingType 6)"
 
 [[file]]
+id = "micro/32-transparency-blend-knockout"
+path = "conformance/testdata/micro/32-transparency-blend-knockout.pdf"
+tier = "micro"
+sha256 = "5a96afa642a16fe16fda33f6792a1b45a900c8e5a0750f077d93325491f0f938"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["blend-mode", "device-rgb", "extgstate", "form-xobject", "func-2", "knockout-group", "path-fill", "soft-mask", "transparency", "transparency-group", "xref-table"]
+oracle_override = true
+notes = "Stage 6 micro-fixture: Screen/Overlay/Difference/Luminosity blend modes, /S /Alpha soft mask with /TR, and isolated /K true knockout group"
+
+[[file]]
 id = "micro/25-example-wikimedia"
 path = "examples/pdfview/testdata/Example.pdf"
 tier = "micro"

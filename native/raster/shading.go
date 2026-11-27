@@ -17,12 +17,18 @@ func (s *surfaceState) drawShadingOp(dst *image.RGBA, sd displaylist.ShadingDraw
 	if sd.Shading == nil {
 		return nil
 	}
-	return s.paintShadingInto(dst, sd.Shading, sd.CTM, sd.Alpha, s.activeClip())
+	return s.paintShadingInto(dst, sd.Shading, sd.CTM, sd.Alpha, sd.Blend, sd.SoftMask, s.activeClip())
 }
 
 // paintComplexPaint renders a PaintPattern or PaintShading clipped to shapeMask
 // (intersected with the active clip stack) onto dst.
-func (s *surfaceState) paintComplexPaint(dst *image.RGBA, paint displaylist.Paint, shapeMask *image.Alpha) error {
+func (s *surfaceState) paintComplexPaint(
+	dst *image.RGBA,
+	paint displaylist.Paint,
+	blend displaylist.BlendMode,
+	smSpec *displaylist.SoftMaskSpec,
+	shapeMask *image.Alpha,
+) error {
 	combinedMask := shapeMask
 	if parentClip := s.activeClip(); parentClip != nil {
 		inter := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
@@ -41,13 +47,13 @@ func (s *surfaceState) paintComplexPaint(dst *image.RGBA, paint displaylist.Pain
 		if paint.Shading.UsePatternM {
 			ctm = paint.Shading.Matrix
 		}
-		return s.paintShadingInto(dst, paint.Shading, ctm, paint.Alpha, combinedMask)
+		return s.paintShadingInto(dst, paint.Shading, ctm, paint.Alpha, blend, smSpec, combinedMask)
 
 	case displaylist.PaintPattern:
 		if paint.Pattern == nil {
 			return nil
 		}
-		return s.paintTilingPatternInto(dst, paint.Pattern, paint.Alpha, combinedMask)
+		return s.paintTilingPatternInto(dst, paint.Pattern, paint.Alpha, blend, smSpec, combinedMask)
 	}
 	return nil
 }
@@ -56,6 +62,8 @@ func (s *surfaceState) paintTilingPatternInto(
 	dst *image.RGBA,
 	pat *displaylist.TilingPattern,
 	alpha float32,
+	blend displaylist.BlendMode,
+	smSpec *displaylist.SoftMaskSpec,
 	mask *image.Alpha,
 ) error {
 	if pat == nil || pat.XStep <= 0 || pat.YStep <= 0 || len(pat.CellItems) == 0 {
@@ -166,7 +174,11 @@ func (s *surfaceState) paintTilingPatternInto(
 				layer.Pix[di+3] = cellTile.Pix[si+3]
 			}
 		}
-		compositeLayerAlphaMask(dst, layer, aScale, mask, mx0, my0, mx1, my1)
+		smAlpha, err := s.evalSoftMask(smSpec)
+		if err != nil {
+			return err
+		}
+		compositePremulLayerBlend(dst, layer, aScale, blend, mask, smAlpha, mx0, my0, mx1, my1, s.groupAlpha)
 		return nil
 	}
 
@@ -229,7 +241,11 @@ func (s *surfaceState) paintTilingPatternInto(
 		}
 	}
 
-	compositeLayerAlphaMask(dst, layer, aScale, mask, mx0, my0, mx1, my1)
+	smAlpha, err := s.evalSoftMask(smSpec)
+	if err != nil {
+		return err
+	}
+	compositePremulLayerBlend(dst, layer, aScale, blend, mask, smAlpha, mx0, my0, mx1, my1, s.groupAlpha)
 	return nil
 }
 
@@ -238,6 +254,8 @@ func (s *surfaceState) paintShadingInto(
 	sh *displaylist.Shading,
 	ctm displaylist.Matrix,
 	alpha float32,
+	blend displaylist.BlendMode,
+	smSpec *displaylist.SoftMaskSpec,
 	mask *image.Alpha,
 ) error {
 	aScale := clamp01(alpha)
@@ -417,7 +435,11 @@ func (s *surfaceState) paintShadingInto(
 		}
 	}
 
-	compositeLayerAlphaMask(dst, layer, aScale, effectiveMask, 0, 0, s.w, s.h)
+	smAlpha, err := s.evalSoftMask(smSpec)
+	if err != nil {
+		return err
+	}
+	compositePremulLayerBlend(dst, layer, aScale, blend, effectiveMask, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
 	return nil
 }
 
@@ -545,58 +567,4 @@ func writeRGBA(layer *image.RGBA, off int, col displaylist.Color) {
 	layer.Pix[off+1] = uint8(clamp01(col.G)*255 + 0.5)
 	layer.Pix[off+2] = uint8(clamp01(col.B)*255 + 0.5)
 	layer.Pix[off+3] = 255
-}
-
-func compositeLayerAlphaMask(dst, layer *image.RGBA, alpha float32, mask *image.Alpha, x0, y0, x1, y1 int) {
-	a255 := uint32(clamp01(alpha)*255 + 0.5)
-	if a255 == 0 {
-		return
-	}
-	w := dst.Bounds().Dx()
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			idx := y*w + x
-			po := idx * 4
-			la := uint32(layer.Pix[po+3])
-			if la == 0 {
-				continue
-			}
-			ma := uint32(255)
-			if mask != nil {
-				ma = uint32(mask.Pix[idx])
-				if ma == 0 {
-					continue
-				}
-			}
-			sa := (((la * a255) / 255) * ma) / 255
-			if sa == 0 {
-				continue
-			}
-			if sa == 255 {
-				dst.Pix[po+0] = layer.Pix[po+0]
-				dst.Pix[po+1] = layer.Pix[po+1]
-				dst.Pix[po+2] = layer.Pix[po+2]
-				dst.Pix[po+3] = 255
-				continue
-			}
-			// Note: layer.Pix stores premultiplied RGB when rendered by rasterx, or full RGB when A==255!
-			// Unpremultiply when la < 255 so we scale cleanly by sa:
-			var sr, sg, sb uint32
-			if la == 255 {
-				sr = (uint32(layer.Pix[po+0])*sa + 127) / 255
-				sg = (uint32(layer.Pix[po+1])*sa + 127) / 255
-				sb = (uint32(layer.Pix[po+2])*sa + 127) / 255
-			} else {
-				scale := (a255 * ma) / 255
-				sr = (uint32(layer.Pix[po+0])*scale + 127) / 255
-				sg = (uint32(layer.Pix[po+1])*scale + 127) / 255
-				sb = (uint32(layer.Pix[po+2])*scale + 127) / 255
-			}
-			inv := 255 - sa
-			dst.Pix[po+0] = uint8(min(255, sr+(uint32(dst.Pix[po+0])*inv+127)/255))
-			dst.Pix[po+1] = uint8(min(255, sg+(uint32(dst.Pix[po+1])*inv+127)/255))
-			dst.Pix[po+2] = uint8(min(255, sb+(uint32(dst.Pix[po+2])*inv+127)/255))
-			dst.Pix[po+3] = uint8(min(255, sa+(uint32(dst.Pix[po+3])*inv+127)/255))
-		}
-	}
 }

@@ -32,6 +32,8 @@ type graphicsState struct {
 	fillAlpha          float32
 	strokeAlpha        float32
 	blend              displaylist.BlendMode
+	ais                bool
+	softMask           *displaylist.SoftMaskSpec
 	clipDepth          int
 	text               textState
 }
@@ -118,13 +120,24 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 	pgInfo := st.Pages[pageNum-1]
 	pageDict, resources, pageObjID, _ := d.PageDict(pageNum)
 
-	// Check page-level transparency group if unsupported/disallowed
+	// Check page-level transparency group
+	hasPageGroup := false
+	pageKnockout := false
+	pageGroupCS := ""
 	if grpVal, ok := pageDict.Get("Group"); ok {
 		if rv, err := d.COS().Resolve(ctx, grpVal); err == nil {
 			if gd, ok := rv.(cos.Dict); ok && gd.NameValue("S") == "Transparency" {
 				if !profile.SupportsAndAllows(native.FeatureTransparencyGroup) {
 					return displaylist.Page{}, native.Decline("page transparency group", native.FeatureTransparencyGroup)
 				}
+				hasPageGroup = true
+				if k, ok := gd.BoolValue("K"); ok && k {
+					if !profile.SupportsAndAllows(native.FeatureKnockoutGroup) {
+						return displaylist.Page{}, native.Decline("page knockout transparency group", native.FeatureKnockoutGroup)
+					}
+					pageKnockout = true
+				}
+				pageGroupCS = gd.NameValue("CS")
 			}
 		}
 	}
@@ -175,7 +188,24 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 	if err != nil {
 		return displaylist.Page{}, err
 	}
-	out.Items = items
+	if hasPageGroup {
+		out.Items = []displaylist.Item{{
+			Kind:   displaylist.ItemGroup,
+			Source: displaylist.SourceSpan{StreamObj: pageObjID, Operator: "PageGroup"},
+			Group: &displaylist.Group{
+				BBox:       out.EffectiveBox(),
+				CTM:        displaylist.Identity(),
+				Isolated:   true,
+				Knockout:   pageKnockout,
+				ColorSpace: pageGroupCS,
+				Alpha:      1.0,
+				Blend:      displaylist.BlendNormal,
+				Items:      items,
+			},
+		}}
+	} else {
+		out.Items = items
+	}
 	return out, nil
 }
 
@@ -287,11 +317,13 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 			Kind:   displaylist.ItemFillPath,
 			Source: span,
 			Fill: &displaylist.FillPath{
-				Path:  clonePath(curPath),
-				Rule:  rule,
-				CTM:   gs.ctm,
-				Paint: gs.currentFillPaint(),
-				Blend: gs.blend,
+				Path:     clonePath(curPath),
+				Rule:     rule,
+				CTM:      gs.ctm,
+				Paint:    gs.currentFillPaint(),
+				Blend:    gs.blend,
+				AIS:      gs.ais,
+				SoftMask: gs.softMask,
 			},
 		})
 		return nil
@@ -308,11 +340,13 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 			Kind:   displaylist.ItemStrokePath,
 			Source: span,
 			Stroke: &displaylist.StrokePath{
-				Path:   clonePath(curPath),
-				Stroke: gs.stroke,
-				CTM:    gs.ctm,
-				Paint:  gs.currentStrokePaint(),
-				Blend:  gs.blend,
+				Path:     clonePath(curPath),
+				Stroke:   gs.stroke,
+				CTM:      gs.ctm,
+				Paint:    gs.currentStrokePaint(),
+				Blend:    gs.blend,
+				AIS:      gs.ais,
+				SoftMask: gs.softMask,
 			},
 		})
 		return nil
@@ -1030,24 +1064,26 @@ func (it *interpreter) applyExtGState(name string, resources cos.Dict, gs *graph
 			gs.fillAlpha = color.Clamp01(float32(fv))
 		}
 	}
-	if v, ok := d.Get("BM"); ok {
+	if v, ok := d.Get("AIS"); ok {
 		if bv, err := it.file.Resolve(it.ctx, v); err == nil {
-			if nm, ok := bv.(cos.Name); ok && nm != "Normal" && nm != "Compatible" {
-				if err := it.requireFeature(native.FeatureBlendMode); err != nil {
-					return err
-				}
-				gs.blend = displaylist.BlendMode(nm)
+			if b, ok := bv.(cos.Bool); ok {
+				gs.ais = bool(b)
 			}
 		}
 	}
-	if v, ok := d.Get("SMask"); ok {
-		if sv, err := it.file.Resolve(it.ctx, v); err == nil {
-			if _, isDict := sv.(cos.Dict); isDict {
-				if err := it.requireFeature(native.FeatureSoftMask); err != nil {
-					return err
-				}
-			}
+	if v, ok := d.Get("BM"); ok {
+		bm, err := it.resolveBlendMode(v)
+		if err != nil {
+			return err
 		}
+		gs.blend = bm
+	}
+	if v, ok := d.Get("SMask"); ok {
+		sm, err := it.parseSoftMask(v, resources, gs.ctm, it.curDepth+1)
+		if err != nil {
+			return err
+		}
+		gs.softMask = sm
 	}
 	return nil
 }
@@ -1102,9 +1138,7 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 		if grpVal, hasGrp := st.Dict.Get("Group"); hasGrp {
 			if gr, err := it.file.Resolve(it.ctx, grpVal); err == nil {
 				if gd, ok := gr.(cos.Dict); ok && gd.NameValue("S") == "Transparency" {
-					if err := it.requireFeature(native.FeatureTransparencyGroup); err != nil {
-						return nil, err
-					}
+					return it.buildTransparencyGroupForm(name, st, gd, resources, parentGS, depth)
 				}
 			}
 		}
