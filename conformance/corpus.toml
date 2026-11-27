@@ -147,11 +147,11 @@ notes = "Stage 3 micro-fixture: Standard-14 Type 1 glyph runs (Helvetica & Couri
 id = "micro/15-text-cid-tounicode"
 path = "conformance/testdata/micro/15-text-cid-tounicode.pdf"
 tier = "micro"
-sha256 = "804f95f847df8efba0a52534718097e748c504f9bd4066b76c88cea6554bf17a"
+sha256 = "0b808817b1a287e273ccd16aafec0a4e7ebc9fd9de62f93d4b378f30ebefa128"
 source_url = "generated://ntpdf/conformance/gen"
 license = "MIT"
-tags = ["cid", "cmap", "device-gray", "text", "tounicode", "xref-table"]
-notes = "Stage 3 micro-fixture: Type 0 composite CIDFont with Identity-H CMap and /ToUnicode stream"
+tags = ["cid", "cmap", "device-gray", "flate", "text", "tounicode", "truetype", "xref-table"]
+notes = "Stage 3 micro-fixture: Type 0 composite CIDFontType2 with Identity-H, /CIDToGIDMap stream, /W array, and /ToUnicode stream"
 
 [[file]]
 id = "micro/16-text-type3"
@@ -242,6 +242,26 @@ source_url = "generated://ntpdf/conformance/gen"
 license = "MIT"
 tags = ["acroform", "javascript", "xfa", "xref-table"]
 notes = "Out-of-scope fixture carrying Catalog JavaScript OpenAction and AcroForm XFA stream"
+
+[[file]]
+id = "micro/26-text-truetype-tr"
+path = "conformance/testdata/micro/26-text-truetype-tr.pdf"
+tier = "micro"
+sha256 = "93ee4ca2f9b224232742a6089770635ae5258e74cae182214963c5c1782b5154"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["device-rgb", "flate", "path-fill", "path-stroke", "text", "text-clip", "truetype", "xref-table"]
+notes = "Stage 3 micro-fixture: embedded TrueType (/FontFile2) with fill+stroke (Tr 2) and text clipping (Tr 4)"
+
+[[file]]
+id = "micro/27-text-type1-cff"
+path = "conformance/testdata/micro/27-text-type1-cff.pdf"
+tier = "micro"
+sha256 = "65219abade6bbf4bcac5a884ed49e6546734368503e001dc63f2f7d11c4df9e7"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["cff", "device-rgb", "text", "type1", "xref-table"]
+notes = "Stage 3 micro-fixture: embedded PostScript Type 1 (/FontFile) and raw CFF (/FontFile3 /Type1C) fonts"
 
 [[file]]
 id = "micro/25-example-wikimedia"

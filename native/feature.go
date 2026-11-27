@@ -210,16 +210,16 @@ var (
 		{FeatureExtGState, 2, "ISO 32000-2 §8.4.5", GateVector, StatusSupported, true, "Extended graphics state parameter dictionaries (gs)"},
 
 		// Stage 3
-		{FeatureText, 3, "ISO 32000-2 §9.2-9.4", GateText, StatusDeclined, true, "Text objects, positioning, and glyph showing"},
-		{FeatureTextClip, 3, "ISO 32000-2 §9.3.6", GateText, StatusDeclined, true, "Clipping text rendering modes (Tr 4-7)"},
-		{FeatureTrueType, 3, "ISO 32000-2 §9.6.3", GateText, StatusDeclined, true, "TrueType embedded and system-substituted fonts"},
-		{FeatureCFF, 3, "ISO 32000-2 §9.6.2", GateText, StatusDeclined, true, "Compact Font Format (Type1C / CIDFontType0C / OpenType CFF)"},
-		{FeatureType1, 3, "ISO 32000-2 §9.6.2", GateText, StatusDeclined, true, "PostScript Type 1 fonts"},
-		{FeatureStandard14, 3, "ISO 32000-2 §9.6.2.2", GateText, StatusDeclined, true, "Standard 14 base fonts with metric-compatible substitution"},
-		{FeatureCID, 3, "ISO 32000-2 §9.7", GateText, StatusDeclined, true, "Composite Type 0 / CIDFontType0 / CIDFontType2 fonts"},
-		{FeatureCMap, 3, "ISO 32000-2 §9.7.5", GateText, StatusDeclined, true, "Predefined and embedded character maps (CMaps)"},
-		{FeatureType3, 3, "ISO 32000-2 §9.6.5", GateText, StatusDeclined, true, "Type 3 user-defined glyph procedure fonts"},
-		{FeatureToUnicode, 3, "ISO 32000-2 §9.10.3", GateText, StatusDeclined, false, "ToUnicode CMap for Unicode text extraction"},
+		{FeatureText, 3, "ISO 32000-2 §9.2-9.4", GateText, StatusSupported, true, "Text objects, positioning, and glyph showing"},
+		{FeatureTextClip, 3, "ISO 32000-2 §9.3.6", GateText, StatusSupported, true, "Clipping text rendering modes (Tr 4-7)"},
+		{FeatureTrueType, 3, "ISO 32000-2 §9.6.3", GateText, StatusSupported, true, "TrueType embedded and system-substituted fonts"},
+		{FeatureCFF, 3, "ISO 32000-2 §9.6.2", GateText, StatusSupported, true, "Compact Font Format (Type1C / CIDFontType0C / OpenType CFF)"},
+		{FeatureType1, 3, "ISO 32000-2 §9.6.2", GateText, StatusSupported, true, "PostScript Type 1 fonts"},
+		{FeatureStandard14, 3, "ISO 32000-2 §9.6.2.2", GateText, StatusSupported, true, "Standard 14 base fonts with metric-compatible substitution"},
+		{FeatureCID, 3, "ISO 32000-2 §9.7", GateText, StatusSupported, true, "Composite Type 0 / CIDFontType0 / CIDFontType2 fonts"},
+		{FeatureCMap, 3, "ISO 32000-2 §9.7.5", GateText, StatusSupported, true, "Predefined and embedded character maps (CMaps)"},
+		{FeatureType3, 3, "ISO 32000-2 §9.6.5", GateText, StatusSupported, true, "Type 3 user-defined glyph procedure fonts"},
+		{FeatureToUnicode, 3, "ISO 32000-2 §9.10.3", GateText, StatusSupported, false, "ToUnicode CMap for Unicode text extraction"},
 
 		// Stage 4
 		{FeatureImageRaw, 4, "ISO 32000-2 §8.9", GateImages, StatusDeclined, true, "Uncompressed/Flate sampled Image XObjects"},

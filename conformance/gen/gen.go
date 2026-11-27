@@ -29,6 +29,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	gtfont "github.com/go-text/typesetting/font"
+	"nimbleterminal.dev/ntfonts"
 	"nimbleterminal.dev/ntpdf/conformance"
 	"nimbleterminal.dev/ntpdf/native"
 )
@@ -216,8 +218,8 @@ func allSpecs() []FixtureSpec {
 		{
 			ID:    "micro/15-text-cid-tounicode",
 			File:  "15-text-cid-tounicode.pdf",
-			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureText, native.FeatureCID, native.FeatureCMap, native.FeatureToUnicode, native.FeatureDeviceGray},
-			Notes: "Stage 3 micro-fixture: Type 0 composite CIDFont with Identity-H CMap and /ToUnicode stream",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureFlate, native.FeatureText, native.FeatureTrueType, native.FeatureCID, native.FeatureCMap, native.FeatureToUnicode, native.FeatureDeviceGray},
+			Notes: "Stage 3 micro-fixture: Type 0 composite CIDFontType2 with Identity-H, /CIDToGIDMap stream, /W array, and /ToUnicode stream",
 			Build: build15TextCIDToUnicode,
 		},
 		{
@@ -291,6 +293,20 @@ func allSpecs() []FixtureSpec {
 			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureJavaScript, native.FeatureXFA, native.FeatureAcroForm},
 			Notes: "Out-of-scope fixture carrying Catalog JavaScript OpenAction and AcroForm XFA stream",
 			Build: build24DeclinedJSXFA,
+		},
+		{
+			ID:    "micro/26-text-truetype-tr",
+			File:  "26-text-truetype-tr.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureFlate, native.FeatureText, native.FeatureTrueType, native.FeatureTextClip, native.FeaturePathStroke, native.FeaturePathFill, native.FeatureDeviceRGB},
+			Notes: "Stage 3 micro-fixture: embedded TrueType (/FontFile2) with fill+stroke (Tr 2) and text clipping (Tr 4)",
+			Build: build26TextTrueTypeTr,
+		},
+		{
+			ID:    "micro/27-text-type1-cff",
+			File:  "27-text-type1-cff.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureText, native.FeatureType1, native.FeatureCFF, native.FeatureDeviceRGB},
+			Notes: "Stage 3 micro-fixture: embedded PostScript Type 1 (/FontFile) and raw CFF (/FontFile3 /Type1C) fonts",
+			Build: build27TextType1AndCFF,
 		},
 	}
 }
@@ -858,6 +874,28 @@ func build14TextType1Std14() []byte {
 }
 
 func build15TextCIDToUnicode() []byte {
+	ttfRaw, err := ntfonts.Embedded.Face("IBM Plex Sans", "Regular")
+	if err != nil {
+		panic(err)
+	}
+	face, err := gtfont.ParseTTF(bytes.NewReader(ttfRaw))
+	if err != nil {
+		panic(err)
+	}
+	upem := float64(face.Upem())
+	gidC, _ := face.NominalGlyph('C')
+	gidI, _ := face.NominalGlyph('I')
+	gidD, _ := face.NominalGlyph('D')
+	wC := int(float64(face.HorizontalAdvance(gidC))*1000.0/upem + 0.5)
+	wI := int(float64(face.HorizontalAdvance(gidI))*1000.0/upem + 0.5)
+	wD := int(float64(face.HorizontalAdvance(gidD))*1000.0/upem + 0.5)
+
+	// Map arbitrary non-ASCII CIDs 0x0024..0x0026 -> GIDs of 'C', 'I', 'D' via /CIDToGIDMap stream
+	cidToGID := make([]byte, 0x27*2)
+	binary.BigEndian.PutUint16(cidToGID[0x24*2:], uint16(gidC))
+	binary.BigEndian.PutUint16(cidToGID[0x25*2:], uint16(gidI))
+	binary.BigEndian.PutUint16(cidToGID[0x26*2:], uint16(gidD))
+
 	toUni := strings.Join([]string{
 		"/CIDInit /ProcSet findresource begin",
 		"12 dict begin",
@@ -868,22 +906,27 @@ func build15TextCIDToUnicode() []byte {
 		"1 begincodespacerange",
 		"<0000> <FFFF>",
 		"endcodespacerange",
-		"2 beginbfchar",
-		"<0024> <0041>",
-		"<0025> <0042>",
+		"3 beginbfchar",
+		"<0024> <0043>",
+		"<0025> <0049>",
+		"<0026> <0044>",
 		"endbfchar",
 		"endcmap",
 		"CMapName currentdict /CMap defineresource pop",
 		"end end",
 	}, "\n")
-	content := "BT 0.1 g /F0 20 Tf 24 100 Td <00240025> Tj ET\n"
+	content := "BT 0.1 g /F0 24 Tf 24 96 Td <002400250026> Tj ET\n"
+	ttfCompressed := zlibCompress(ttfRaw)
 
 	d := newRawDoc("1.4")
 	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
 	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << /Font << /F0 4 0 R >> >> /Contents 7 0 R >>")
-	d.addObj("<< /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 6 0 R >>")
-	d.addObj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << /Font << /F0 4 0 R >> >> /Contents 10 0 R >>")
+	d.addObj("<< /Type /Font /Subtype /Type0 /BaseFont /IBMPlexSans /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 9 0 R >>")
+	d.addObj(fmt.Sprintf("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /IBMPlexSans /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /W [36 [%d %d %d]] /FontDescriptor 6 0 R /CIDToGIDMap 8 0 R >>", wC, wI, wD))
+	d.addObj("<< /Type /FontDescriptor /FontName /IBMPlexSans /Flags 4 /FontBBox [-200 -250 1200 950] /ItalicAngle 0 /Ascent 780 /Descent -220 /CapHeight 698 /StemV 88 /FontFile2 7 0 R >>")
+	d.addStream(fmt.Sprintf("/Length1 %d /Filter /FlateDecode", len(ttfRaw)), ttfCompressed)
+	d.addStream("", cidToGID)
 	d.addStream("", []byte(toUni))
 	d.addStream("", []byte(content))
 	return d.bytes(1)
@@ -1036,6 +1079,201 @@ func build24DeclinedJSXFA() []byte {
 	d.addObj("<< /Type /Page /Parent 2 0 R >>")
 	d.addStream("", []byte("<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"/>"))
 	return d.bytes(1)
+}
+
+func build26TextTrueTypeTr() []byte {
+	ttfRaw, err := ntfonts.Embedded.Face("IBM Plex Sans", "Bold")
+	if err != nil {
+		panic(err)
+	}
+	ttfCompressed := zlibCompress(ttfRaw)
+	content := strings.Join([]string{
+		"q 1.2 w 0.1 0.2 0.55 RG 0.85 0.92 1.0 rg BT /F1 26 Tf 2 Tr 18 115 Td (NT PDF) Tj ET Q",
+		"q BT /F1 34 Tf 4 Tr 18 42 Td (CLIP) Tj ET 0.15 0.65 0.45 rg 14 38 180 20 re f 0.92 0.42 0.18 rg 14 58 180 22 re f Q",
+	}, "\n")
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 170] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>")
+	d.addObj("<< /Type /Font /Subtype /TrueType /BaseFont /IBMPlexSans-Bold /Encoding /WinAnsiEncoding /FontDescriptor 5 0 R >>")
+	d.addObj(fmt.Sprintf("<< /Type /FontDescriptor /FontName /IBMPlexSans-Bold /Flags 32 /FontBBox [-200 -250 1200 950] /ItalicAngle 0 /Ascent 780 /Descent -220 /CapHeight 698 /StemV 120 /FontFile2 6 0 R >>"))
+	d.addStream(fmt.Sprintf("/Length1 %d /Filter /FlateDecode", len(ttfRaw)), ttfCompressed)
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build27TextType1AndCFF() []byte {
+	t1PFA, len1, len2, len3 := buildMinimalType1PFA()
+	cffRaw := buildMinimalCFF()
+
+	content := strings.Join([]string{
+		"BT 0.15 0.35 0.75 rg /FT1 36 Tf 24 60 Td (A) Tj ET",
+		"BT 0.80 0.25 0.20 rg /FCFF 36 Tf 96 60 Td (B) Tj ET",
+	}, "\n")
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 140] /Resources << /Font << /FT1 4 0 R /FCFF 7 0 R >> >> /Contents 10 0 R >>")
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /SynthType1 /FirstChar 65 /LastChar 65 /Widths [600] /Encoding << /Type /Encoding /Differences [65 /A] >> /FontDescriptor 5 0 R >>")
+	d.addObj("<< /Type /FontDescriptor /FontName /SynthType1 /Flags 32 /FontBBox [0 0 600 750] /ItalicAngle 0 /Ascent 700 /Descent 0 /CapHeight 700 /StemV 80 /FontFile 6 0 R >>")
+	d.addStream(fmt.Sprintf("/Length1 %d /Length2 %d /Length3 %d", len1, len2, len3), t1PFA)
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /SynthCFF /FirstChar 66 /LastChar 66 /Widths [600] /Encoding << /Type /Encoding /Differences [66 /B] >> /FontDescriptor 8 0 R >>")
+	d.addObj("<< /Type /FontDescriptor /FontName /SynthCFF /Flags 32 /FontBBox [0 0 600 750] /ItalicAngle 0 /Ascent 700 /Descent 0 /CapHeight 700 /StemV 80 /FontFile3 9 0 R >>")
+	d.addStream("/Subtype /Type1C", cffRaw)
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func buildMinimalType1PFA() (pfa []byte, len1, len2, len3 int) {
+	encT1 := func(plain []byte, r uint16) []byte {
+		const c1, c2 uint16 = 52845, 22719
+		out := make([]byte, len(plain))
+		for i, p := range plain {
+			c := p ^ byte(r>>8)
+			out[i] = c
+			r = (uint16(c)+r)*c1 + c2
+		}
+		return out
+	}
+	num := func(v int) []byte {
+		if v >= -107 && v <= 107 {
+			return []byte{byte(v + 139)}
+		}
+		if v >= 108 && v <= 1131 {
+			n := v - 108
+			return []byte{byte(247 + n/256), byte(n % 256)}
+		}
+		n := -v - 108
+		return []byte{byte(251 + n/256), byte(n % 256)}
+	}
+	// Outer 440x680 rectangle with inner counter hole for 'A'
+	var csA bytes.Buffer
+	csA.Write([]byte{0, 0, 0, 0})
+	csA.Write(num(60))
+	csA.Write(num(600))
+	csA.WriteByte(13) // hsbw
+	csA.Write(num(0))
+	csA.Write(num(0))
+	csA.WriteByte(21) // rmoveto (60, 0)
+	csA.Write(num(480))
+	csA.WriteByte(6) // hlineto
+	csA.Write(num(680))
+	csA.WriteByte(7) // vlineto
+	csA.Write(num(-480))
+	csA.WriteByte(6)  // hlineto
+	csA.WriteByte(9)  // closepath
+	csA.WriteByte(14) // endchar
+
+	notdefCS := encT1([]byte{0, 0, 0, 0, 139, 248, 136, 13, 14}, 4330)
+	aCS := encT1(csA.Bytes(), 4330)
+
+	var priv bytes.Buffer
+	priv.Write([]byte{1, 2, 3, 4})
+	fmt.Fprintf(&priv, "dup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/ND {noaccess def} executeonly def\n/NP {noaccess put} executeonly def\n/BlueValues [] def\n/MinFeature {16 16} def\n/password 5839 def\n/lenIV 4 def\n2 index /CharStrings 2 dict dup begin\n/.notdef %d RD ", len(notdefCS))
+	priv.Write(notdefCS)
+	fmt.Fprintf(&priv, " ND\n/A %d RD ", len(aCS))
+	priv.Write(aCS)
+	priv.WriteString(" ND\nend\nend\nreadonly put\nnoaccess put\ndup /FontName get exch definefont pop\nmark currentfile closefile\n")
+
+	header := "%!PS-AdobeFont-1.0: SynthType1 001.000\n" +
+		"11 dict begin\n" +
+		"/FontInfo 4 dict dup begin /FullName (SynthType1) readonly def end readonly def\n" +
+		"/FontName /SynthType1 def\n" +
+		"/FontType 1 def\n" +
+		"/PaintType 0 def\n" +
+		"/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n" +
+		"/FontBBox {0 0 600 750} readonly def\n" +
+		"/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 65 /A put\nreadonly def\n" +
+		"currentdict end\ncurrentfile eexec\n"
+
+	eexecHex := hex.EncodeToString(encT1(priv.Bytes(), 55665)) + "\n"
+	zeros := strings.Repeat("0000000000000000000000000000000000000000000000000000000000000000\n", 8) + "cleartomark\n"
+
+	var full bytes.Buffer
+	full.WriteString(header)
+	full.WriteString(eexecHex)
+	full.WriteString(zeros)
+	return full.Bytes(), len(header), len(eexecHex), len(zeros)
+}
+
+func buildMinimalCFF() []byte {
+	cffIndex := func(items [][]byte) []byte {
+		if len(items) == 0 {
+			return []byte{0, 0}
+		}
+		var out bytes.Buffer
+		_ = binary.Write(&out, binary.BigEndian, uint16(len(items)))
+		out.WriteByte(1) // offSize = 1 (all offsets < 255)
+		off := byte(1)
+		out.WriteByte(off)
+		for _, it := range items {
+			off += byte(len(it))
+			out.WriteByte(off)
+		}
+		for _, it := range items {
+			out.Write(it)
+		}
+		return out.Bytes()
+	}
+	i32 := func(v int) []byte {
+		var b [5]byte
+		b[0] = 29
+		binary.BigEndian.PutUint32(b[1:], uint32(v))
+		return b[:]
+	}
+
+	header := []byte{1, 0, 4, 1}
+	nameIdx := cffIndex([][]byte{[]byte("SynthCFF")})
+	strIdx := cffIndex([][]byte{[]byte("B")}) // SID 391 = "B"
+	gsubrIdx := cffIndex(nil)
+	charset := []byte{0, 0x01, 0x87} // format 0, GID 1 -> SID 391 ("B")
+
+	// Type 2 CharStrings: GID 0 (.notdef) = endchar; GID 1 ("B") = 80 0 rmoveto 440 hlineto 660 vlineto -440 hlineto endchar
+	cs0 := []byte{14}
+	cs1 := []byte{
+		byte(80 + 139), byte(0 + 139), 21, // 80 0 rmoveto
+		248, 76, 6, // 440 hlineto
+		249, 40, 7, // 660 vlineto
+		252, 76, 6, // -440 hlineto
+		14, // endchar
+	}
+	csIdx := cffIndex([][]byte{cs0, cs1})
+
+	var priv bytes.Buffer
+	priv.Write(i32(600))
+	priv.WriteByte(20) // defaultWidthX = 600
+	priv.Write(i32(0))
+	priv.WriteByte(21) // nominalWidthX = 0
+	privBytes := priv.Bytes()
+
+	// Top DICT always has fixed length: 3 * 5-byte ints + 3 single-byte ops + 1 * 5-byte int = 23 bytes
+	const topDictIndexLen = 2 + 1 + 2 + 23 // 28 bytes
+	charsetOff := len(header) + len(nameIdx) + topDictIndexLen + len(strIdx) + len(gsubrIdx)
+	csOff := charsetOff + len(charset)
+	privOff := csOff + len(csIdx)
+
+	var topDict bytes.Buffer
+	topDict.Write(i32(charsetOff))
+	topDict.WriteByte(15) // charset
+	topDict.Write(i32(csOff))
+	topDict.WriteByte(17) // CharStrings
+	topDict.Write(i32(len(privBytes)))
+	topDict.Write(i32(privOff))
+	topDict.WriteByte(18) // Private
+	topIdx := cffIndex([][]byte{topDict.Bytes()})
+
+	var full bytes.Buffer
+	full.Write(header)
+	full.Write(nameIdx)
+	full.Write(topIdx)
+	full.Write(strIdx)
+	full.Write(gsubrIdx)
+	full.Write(charset)
+	full.Write(csIdx)
+	full.Write(privBytes)
+	return full.Bytes()
 }
 
 func zlibCompress(src []byte) []byte {

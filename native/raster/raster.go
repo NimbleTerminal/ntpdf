@@ -113,8 +113,14 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 					return err
 				}
 			}
+		case displaylist.ItemGlyphRun:
+			if it.Glyphs != nil {
+				if err := s.drawGlyphRun(dst, *it.Glyphs); err != nil {
+					return err
+				}
+			}
 		default:
-			return native.Decline("display-list item not yet enabled in rasterizer", native.FeatureText)
+			return native.Decline("display-list item not yet enabled in rasterizer", native.FeatureImageRaw)
 		}
 	}
 	return nil
@@ -282,6 +288,80 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 
 	if clip != nil {
 		compositeMaskedOver(dst, target, clip)
+	}
+	return nil
+}
+
+func (s *surfaceState) drawGlyphRun(dst *image.RGBA, gr displaylist.GlyphRun) error {
+	doFill := gr.RenderMode == displaylist.TextFill ||
+		gr.RenderMode == displaylist.TextFillStroke ||
+		gr.RenderMode == displaylist.TextFillClip ||
+		gr.RenderMode == displaylist.TextFillStrokeClip
+	doStroke := gr.RenderMode == displaylist.TextStroke ||
+		gr.RenderMode == displaylist.TextFillStroke ||
+		gr.RenderMode == displaylist.TextStrokeClip ||
+		gr.RenderMode == displaylist.TextFillStrokeClip
+
+	// Execute Type 3 glyph sub-display-lists when present
+	for _, g := range gr.Glyphs {
+		if len(g.Type3Ops) > 0 && gr.RenderMode != displaylist.TextInvisible && gr.RenderMode != displaylist.TextClipOnly {
+			if err := s.drawItems(dst, g.Type3Ops); err != nil {
+				return err
+			}
+		}
+	}
+
+	if !doFill && !doStroke {
+		return nil
+	}
+
+	var combined displaylist.Path
+	for _, g := range gr.Glyphs {
+		if g.Outline == nil || len(g.Outline.Verbs) == 0 {
+			continue
+		}
+		combined.Verbs = append(combined.Verbs, g.Outline.Verbs...)
+		combined.Points = append(combined.Points, g.Outline.Points...)
+	}
+	if len(combined.Verbs) == 0 {
+		return nil
+	}
+
+	if doFill {
+		if err := s.drawFill(dst, displaylist.FillPath{
+			Path:  combined,
+			Rule:  displaylist.FillNonZero,
+			CTM:   displaylist.Identity(),
+			Paint: gr.Fill,
+			Blend: gr.Blend,
+		}); err != nil {
+			return err
+		}
+	}
+	if doStroke {
+		strokeStyle := gr.StrokeStyle
+		// Scale user-space stroke width & dashes into page space to match page-space glyph outlines
+		ctmScale := 0.5 * (math.Hypot(gr.CTM[0], gr.CTM[1]) + math.Hypot(gr.CTM[2], gr.CTM[3]))
+		if ctmScale > 0 {
+			strokeStyle.Width *= ctmScale
+			if len(strokeStyle.DashArray) > 0 {
+				da := make([]float64, len(strokeStyle.DashArray))
+				for i, v := range strokeStyle.DashArray {
+					da[i] = v * ctmScale
+				}
+				strokeStyle.DashArray = da
+				strokeStyle.DashPhase *= ctmScale
+			}
+		}
+		if err := s.drawStroke(dst, displaylist.StrokePath{
+			Path:   combined,
+			Stroke: strokeStyle,
+			CTM:    displaylist.Identity(),
+			Paint:  gr.Stroke,
+			Blend:  gr.Blend,
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

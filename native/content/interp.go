@@ -17,6 +17,7 @@ import (
 	"nimbleterminal.dev/ntpdf/native/cos"
 	"nimbleterminal.dev/ntpdf/native/displaylist"
 	"nimbleterminal.dev/ntpdf/native/doc"
+	"nimbleterminal.dev/ntpdf/native/font"
 )
 
 type graphicsState struct {
@@ -30,6 +31,7 @@ type graphicsState struct {
 	strokeAlpha  float32
 	blend        displaylist.BlendMode
 	clipDepth    int
+	text         textState
 }
 
 func defaultGraphicsState() graphicsState {
@@ -50,24 +52,29 @@ func defaultGraphicsState() graphicsState {
 		fillAlpha:   1.0,
 		strokeAlpha: 1.0,
 		blend:       displaylist.BlendNormal,
+		text:        defaultTextState(),
 	}
 }
 
 func (g graphicsState) clone() graphicsState {
 	cp := g
 	cp.stroke.DashArray = slices.Clone(g.stroke.DashArray)
+	cp.text.clipPath = clonePath(g.text.clipPath)
 	return cp
 }
 
 type interpreter struct {
-	ctx          context.Context
-	file         *cos.File
-	doc          *doc.Document
-	profile      native.Profile
-	budget       native.Budget
-	opCount      int
-	activeForms  map[int]bool
-	xobjectStack []string
+	ctx               context.Context
+	file              *cos.File
+	doc               *doc.Document
+	profile           native.Profile
+	budget            native.Budget
+	opCount           int
+	curDepth          int
+	inType3Uncoloured bool
+	activeForms       map[int]bool
+	xobjectStack      []string
+	fontCache         map[string]*font.Font
 }
 
 // InterpretPage interprets 1-indexed pageNum of d under profile and emits a
@@ -132,6 +139,7 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 		profile:     profile,
 		budget:      profile.Budget.Effective(),
 		activeForms: make(map[int]bool),
+		fontCache:   make(map[string]*font.Font),
 	}
 
 	gs := defaultGraphicsState()
@@ -181,6 +189,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 	if depth > it.budget.MaxDepth {
 		return nil, fmt.Errorf("native/content: nesting depth exceeds MaxDepth=%d", it.budget.MaxDepth)
 	}
+	prevDepth := it.curDepth
+	it.curDepth = depth
+	defer func() { it.curDepth = prevDepth }()
 
 	lex := cos.NewLexer(src, int(it.budget.LimitStreamBytes()))
 	var items []displaylist.Item
@@ -439,7 +450,11 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				}
 				return nil
 
-			case "ri", "i", "MP", "DP", "EMC":
+			case "ri", "i", "MP", "DP", "EMC", "d0":
+				return nil
+
+			case "d1":
+				it.inType3Uncoloured = true
 				return nil
 
 			case "BMC", "BDC":
@@ -633,8 +648,11 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				}
 				return finishPath(span)
 
-			// Device colour operators
+			// Device colour operators (ignored inside uncoloured Type 3 d1 glyphs per ISO 32000-2 §9.6.5)
 			case "g":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				if err := it.requireFeature(native.FeatureDeviceGray); err != nil {
 					return err
 				}
@@ -647,6 +665,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "G":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				if err := it.requireFeature(native.FeatureDeviceGray); err != nil {
 					return err
 				}
@@ -659,6 +680,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "rg":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				if err := it.requireFeature(native.FeatureDeviceRGB); err != nil {
 					return err
 				}
@@ -674,6 +698,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "RG":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				if err := it.requireFeature(native.FeatureDeviceRGB); err != nil {
 					return err
 				}
@@ -689,6 +716,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "k":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				if err := it.requireFeature(native.FeatureDeviceCMYK); err != nil {
 					return err
 				}
@@ -705,6 +735,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "K":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				if err := it.requireFeature(native.FeatureDeviceCMYK); err != nil {
 					return err
 				}
@@ -721,6 +754,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "cs", "CS":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName {
 					return nil
 				}
@@ -738,6 +774,9 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "sc", "scn", "SC", "SCN":
+				if it.inType3Uncoloured {
+					return nil
+				}
 				isFill := op == "sc" || op == "scn"
 				sp := gs.strokeSpace
 				if isFill {
@@ -779,9 +818,11 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 
 			// Text operators -> Stage 3
 			case "BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*", "Tj", "TJ", "'", "\"":
-				if op == "BT" || op == "Tj" || op == "TJ" || op == "'" || op == "\"" {
-					return it.requireFeature(native.FeatureText)
+				tItems, terr := it.handleTextOp(op, ops, resources, &gs, span)
+				if terr != nil {
+					return terr
 				}
+				items = append(items, tItems...)
 				return nil
 
 			// Shading operator -> Stage 5

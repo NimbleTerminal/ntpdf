@@ -15,6 +15,11 @@
     "micro/09-crypt-aes256-empty#1",
     "micro/11-vector-fills#1",
     "micro/12-vector-strokes-dashes#1",
-    "micro/13-clip-form-xobject#1"
+    "micro/13-clip-form-xobject#1",
+    "micro/14-text-type1-std14#1",
+    "micro/15-text-cid-tounicode#1",
+    "micro/16-text-type3#1",
+    "micro/26-text-truetype-tr#1",
+    "micro/27-text-type1-cff#1"
   ]
 }

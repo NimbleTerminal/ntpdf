@@ -1,0 +1,506 @@
+// Copyright (c) 2026 Neomantra Corp
+// SPDX-License-Identifier: MIT
+
+package content
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/cos"
+	"nimbleterminal.dev/ntpdf/native/displaylist"
+	"nimbleterminal.dev/ntpdf/native/font"
+)
+
+type textState struct {
+	charSpace  float64
+	wordSpace  float64
+	horizScale float64 // percentage (default 100)
+	leading    float64
+	fontName   string
+	font       *font.Font
+	fontSize   float64
+	renderMode displaylist.TextRenderMode
+	rise       float64
+
+	inBT     bool
+	tm       displaylist.Matrix
+	tlm      displaylist.Matrix
+	clipPath displaylist.Path
+}
+
+func defaultTextState() textState {
+	return textState{
+		horizScale: 100.0,
+		tm:         displaylist.Identity(),
+		tlm:        displaylist.Identity(),
+	}
+}
+
+func (it *interpreter) resolveFont(name string, resources cos.Dict) (*font.Font, error) {
+	if cached, ok := it.fontCache[name]; ok && cached != nil {
+		// Verify cached only when resources match top-level; key by object ID below when possible
+		_ = cached
+	}
+	fDictVal, ok := resources.Get("Font")
+	if !ok {
+		return nil, fmt.Errorf("native/content: missing /Font in resources for %q", name)
+	}
+	rv, err := it.file.Resolve(it.ctx, fDictVal)
+	if err != nil {
+		return nil, err
+	}
+	fMap, ok := rv.(cos.Dict)
+	if !ok {
+		return nil, fmt.Errorf("native/content: /Font is not a dictionary")
+	}
+	entryVal, ok := fMap.Get(name)
+	if !ok {
+		return nil, fmt.Errorf("native/content: font %q not found in /Font resources", name)
+	}
+
+	cacheKey := name
+	if ref, isRef := entryVal.(cos.Ref); isRef {
+		cacheKey = fmt.Sprintf("obj:%d", ref.Obj)
+	}
+	if cached, ok := it.fontCache[cacheKey]; ok {
+		return cached, nil
+	}
+	loaded, err := font.Load(it.ctx, it.file, entryVal, it.profile)
+	if err != nil {
+		return nil, err
+	}
+	it.fontCache[cacheKey] = loaded
+	return loaded, nil
+}
+
+func (it *interpreter) handleTextOp(
+	op string,
+	ops []operand,
+	resources cos.Dict,
+	gs *graphicsState,
+	span displaylist.SourceSpan,
+) ([]displaylist.Item, error) {
+	switch op {
+	case "BT":
+		if err := it.requireFeature(native.FeatureText); err != nil {
+			return nil, err
+		}
+		gs.text.inBT = true
+		gs.text.tm = displaylist.Identity()
+		gs.text.tlm = displaylist.Identity()
+		gs.text.clipPath = displaylist.Path{}
+		return nil, nil
+
+	case "ET":
+		var out []displaylist.Item
+		if gs.text.renderMode >= displaylist.TextFillClip && len(gs.text.clipPath.Verbs) > 0 {
+			if err := it.requireFeature(native.FeatureTextClip); err != nil {
+				return nil, err
+			}
+			out = append(out, displaylist.Item{
+				Kind:   displaylist.ItemPushClip,
+				Source: span,
+				Clip: &displaylist.ClipScope{
+					Path: clonePath(gs.text.clipPath),
+					Rule: displaylist.FillNonZero,
+					CTM:  displaylist.Identity(),
+				},
+			})
+			gs.clipDepth++
+		}
+		gs.text.inBT = false
+		gs.text.clipPath = displaylist.Path{}
+		return out, nil
+
+	case "Tc":
+		if len(ops) >= 1 {
+			if v, ok := ops[len(ops)-1].asFloat(); ok {
+				gs.text.charSpace = v
+			}
+		}
+		return nil, nil
+
+	case "Tw":
+		if len(ops) >= 1 {
+			if v, ok := ops[len(ops)-1].asFloat(); ok {
+				gs.text.wordSpace = v
+			}
+		}
+		return nil, nil
+
+	case "Tz":
+		if len(ops) >= 1 {
+			if v, ok := ops[len(ops)-1].asFloat(); ok && v != 0 {
+				gs.text.horizScale = v
+			}
+		}
+		return nil, nil
+
+	case "TL":
+		if len(ops) >= 1 {
+			if v, ok := ops[len(ops)-1].asFloat(); ok {
+				gs.text.leading = v
+			}
+		}
+		return nil, nil
+
+	case "Tf":
+		if len(ops) >= 2 && ops[len(ops)-2].tok.Kind == cos.TokName {
+			fname := ops[len(ops)-2].tok.Str
+			fsize, ok := ops[len(ops)-1].asFloat()
+			if ok {
+				fn, err := it.resolveFont(fname, resources)
+				if err != nil {
+					return nil, err
+				}
+				gs.text.fontName = fname
+				gs.text.font = fn
+				gs.text.fontSize = fsize
+			}
+		}
+		return nil, nil
+
+	case "Tr":
+		if len(ops) >= 1 {
+			if v, ok := ops[len(ops)-1].asInt(); ok && v >= 0 && v <= 7 {
+				mode := displaylist.TextRenderMode(v)
+				if mode >= displaylist.TextFillClip {
+					if err := it.requireFeature(native.FeatureTextClip); err != nil {
+						return nil, err
+					}
+				}
+				if mode == displaylist.TextStroke || mode == displaylist.TextFillStroke ||
+					mode == displaylist.TextStrokeClip || mode == displaylist.TextFillStrokeClip {
+					if err := it.requireFeature(native.FeaturePathStroke); err != nil {
+						return nil, err
+					}
+				}
+				gs.text.renderMode = mode
+			}
+		}
+		return nil, nil
+
+	case "Ts":
+		if len(ops) >= 1 {
+			if v, ok := ops[len(ops)-1].asFloat(); ok {
+				gs.text.rise = v
+			}
+		}
+		return nil, nil
+
+	case "Td":
+		if len(ops) >= 2 {
+			tx, ok1 := ops[len(ops)-2].asFloat()
+			ty, ok2 := ops[len(ops)-1].asFloat()
+			if ok1 && ok2 {
+				gs.text.tlm = gs.text.tlm.Mul(displaylist.Matrix{1, 0, 0, 1, tx, ty})
+				gs.text.tm = gs.text.tlm
+			}
+		}
+		return nil, nil
+
+	case "TD":
+		if len(ops) >= 2 {
+			tx, ok1 := ops[len(ops)-2].asFloat()
+			ty, ok2 := ops[len(ops)-1].asFloat()
+			if ok1 && ok2 {
+				gs.text.leading = -ty
+				gs.text.tlm = gs.text.tlm.Mul(displaylist.Matrix{1, 0, 0, 1, tx, ty})
+				gs.text.tm = gs.text.tlm
+			}
+		}
+		return nil, nil
+
+	case "Tm":
+		if len(ops) >= 6 {
+			var m displaylist.Matrix
+			for i := 0; i < 6; i++ {
+				v, ok := ops[len(ops)-6+i].asFloat()
+				if !ok {
+					return nil, nil
+				}
+				m[i] = v
+			}
+			gs.text.tm = m
+			gs.text.tlm = m
+		}
+		return nil, nil
+
+	case "T*":
+		gs.text.tlm = gs.text.tlm.Mul(displaylist.Matrix{1, 0, 0, 1, 0, -gs.text.leading})
+		gs.text.tm = gs.text.tlm
+		return nil, nil
+
+	case "Tj":
+		if err := it.requireFeature(native.FeatureText); err != nil {
+			return nil, err
+		}
+		if len(ops) >= 1 {
+			raw, ok := operandBytes(ops[len(ops)-1])
+			if ok {
+				return it.showTextRun([]tjSegment{{isBytes: true, raw: raw}}, gs, span)
+			}
+		}
+		return nil, nil
+
+	case "'":
+		if err := it.requireFeature(native.FeatureText); err != nil {
+			return nil, err
+		}
+		gs.text.tlm = gs.text.tlm.Mul(displaylist.Matrix{1, 0, 0, 1, 0, -gs.text.leading})
+		gs.text.tm = gs.text.tlm
+		if len(ops) >= 1 {
+			if raw, ok := operandBytes(ops[len(ops)-1]); ok {
+				return it.showTextRun([]tjSegment{{isBytes: true, raw: raw}}, gs, span)
+			}
+		}
+		return nil, nil
+
+	case "\"":
+		if err := it.requireFeature(native.FeatureText); err != nil {
+			return nil, err
+		}
+		if len(ops) >= 3 {
+			if aw, ok := ops[len(ops)-3].asFloat(); ok {
+				gs.text.wordSpace = aw
+			}
+			if ac, ok := ops[len(ops)-2].asFloat(); ok {
+				gs.text.charSpace = ac
+			}
+			gs.text.tlm = gs.text.tlm.Mul(displaylist.Matrix{1, 0, 0, 1, 0, -gs.text.leading})
+			gs.text.tm = gs.text.tlm
+			if raw, ok := operandBytes(ops[len(ops)-1]); ok {
+				return it.showTextRun([]tjSegment{{isBytes: true, raw: raw}}, gs, span)
+			}
+		}
+		return nil, nil
+
+	case "TJ":
+		if err := it.requireFeature(native.FeatureText); err != nil {
+			return nil, err
+		}
+		if len(ops) >= 1 && ops[len(ops)-1].tok.Kind == cos.TokArrayStart {
+			var segs []tjSegment
+			for _, elem := range ops[len(ops)-1].array {
+				if raw, ok := operandBytes(elem); ok {
+					segs = append(segs, tjSegment{isBytes: true, raw: raw})
+				} else if adj, ok := elem.asFloat(); ok {
+					segs = append(segs, tjSegment{adj: adj})
+				}
+			}
+			return it.showTextRun(segs, gs, span)
+		}
+		return nil, nil
+	}
+	return nil, nil
+}
+
+type tjSegment struct {
+	isBytes bool
+	raw     []byte
+	adj     float64
+}
+
+func operandBytes(o operand) ([]byte, bool) {
+	if o.tok.Kind == cos.TokLiteralString || o.tok.Kind == cos.TokHexString {
+		return o.tok.Bytes, true
+	}
+	return nil, false
+}
+
+func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span displaylist.SourceSpan) ([]displaylist.Item, error) {
+	fn := gs.text.font
+	if fn == nil {
+		return nil, nil
+	}
+	tfs := gs.text.fontSize
+	th := gs.text.horizScale / 100.0
+	ts := gs.text.rise
+	startTM := gs.text.tm
+
+	var placed []displaylist.PlacedGlyph
+	var uniBuf strings.Builder
+	var runBBox displaylist.Rect
+	firstBox := true
+
+	for _, seg := range segs {
+		if !seg.isBytes {
+			// TJ adjustment in thousandths of text space (positive moves left/up)
+			if fn.Vertical {
+				dy := -(seg.adj / 1000.0) * tfs
+				gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, 0, dy})
+			} else {
+				dx := -(seg.adj / 1000.0) * tfs * th
+				gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, dx, 0})
+			}
+			continue
+		}
+
+		decoded := fn.DecodeString(seg.raw)
+		for _, dg := range decoded {
+			pageBefore := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts})
+
+			var pageOutline *displaylist.Path
+			var type3Items []displaylist.Item
+			var gBox displaylist.Rect
+
+			if fn.Kind == font.KindType3 && dg.Type3Stream != nil {
+				raw, err := it.file.DecodeStream(it.ctx, dg.Type3Stream)
+				if err != nil {
+					return nil, err
+				}
+				charGS := gs.clone()
+				charGS.ctm = gs.ctm.Mul(gs.text.tm).
+					Mul(displaylist.Matrix{tfs * th, 0, 0, tfs, 0, ts}).
+					Mul(fn.FontMatrix)
+				savedT3 := it.inType3Uncoloured
+				it.inType3Uncoloured = false
+				t3Items, err := it.runStream(dg.Type3Stream.ObjID, raw, fn.Type3Res, charGS, it.curDepth+1)
+				it.inType3Uncoloured = savedT3
+				if err != nil {
+					return nil, err
+				}
+				type3Items = t3Items
+			} else if dg.Outline != nil && len(dg.Outline.Verbs) > 0 {
+				xScale := 1.0
+				if dg.VisualScale > 0 {
+					xScale = dg.VisualScale
+				}
+				upem := max(1.0, dg.Upem)
+				glyphMat := gs.ctm.Mul(gs.text.tm).Mul(displaylist.Matrix{
+					(tfs * th / upem) * xScale, 0,
+					0, tfs / upem,
+					0, ts,
+				})
+				tp := transformPath(*dg.Outline, glyphMat)
+				pageOutline = &tp
+				gBox = pathBounds(tp)
+				if gs.text.renderMode >= displaylist.TextFillClip {
+					gs.text.clipPath.Verbs = append(gs.text.clipPath.Verbs, tp.Verbs...)
+					gs.text.clipPath.Points = append(gs.text.clipPath.Points, tp.Points...)
+				}
+			}
+
+			// Advance text matrix per ISO 32000-2 §9.4.4
+			tw := 0.0
+			if dg.ByteLen == 1 && dg.CharCode == 0x20 {
+				tw = gs.text.wordSpace
+			}
+			if fn.Vertical {
+				ty := ((dg.Width1000 / 1000.0) * tfs) + gs.text.charSpace + tw
+				gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, 0, ty})
+			} else {
+				tx := (((dg.Width1000 / 1000.0) * tfs) + gs.text.charSpace + tw) * th
+				gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, tx, 0})
+			}
+
+			pageAfter := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts})
+			advVec := displaylist.Point{X: pageAfter.X - pageBefore.X, Y: pageAfter.Y - pageBefore.Y}
+
+			if gBox.Empty() {
+				// Metric fallback box for space / Type 3 glyphs
+				topPt := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts + 0.75*tfs})
+				gBox = displaylist.Rect{
+					X0: min(pageBefore.X, topPt.X),
+					Y0: min(pageBefore.Y, topPt.Y),
+					X1: max(pageAfter.X, topPt.X),
+					Y1: max(pageAfter.Y, topPt.Y),
+				}.Normalize()
+			}
+			if dg.Unicode != "" && strings.TrimSpace(dg.Unicode) != "" {
+				if firstBox {
+					runBBox = gBox
+					firstBox = false
+				} else {
+					runBBox.X0 = min(runBBox.X0, gBox.X0)
+					runBBox.Y0 = min(runBBox.Y0, gBox.Y0)
+					runBBox.X1 = max(runBBox.X1, gBox.X1)
+					runBBox.Y1 = max(runBBox.Y1, gBox.Y1)
+				}
+			}
+
+			uniBuf.WriteString(dg.Unicode)
+			placed = append(placed, displaylist.PlacedGlyph{
+				GID:      dg.GID,
+				CharCode: dg.CharCode,
+				Unicode:  dg.Unicode,
+				Origin:   pageBefore,
+				Advance:  advVec,
+				BBox:     gBox,
+				Outline:  pageOutline,
+				Type3Ops: type3Items,
+			})
+		}
+	}
+
+	if len(placed) == 0 {
+		return nil, nil
+	}
+
+	effSizePt := math.Hypot(gs.ctm[0], gs.ctm[1]) * math.Hypot(startTM[0], startTM[1]) * math.Abs(tfs)
+	if effSizePt == 0 {
+		effSizePt = math.Abs(tfs)
+	}
+
+	run := &displaylist.GlyphRun{
+		Font:        fn.Ref,
+		FontSize:    effSizePt,
+		RenderMode:  gs.text.renderMode,
+		CTM:         gs.ctm,
+		TextMatrix:  startTM,
+		Fill:        displaylist.Paint{Kind: displaylist.PaintSolid, Color: gs.fillColor, Alpha: gs.fillAlpha},
+		Stroke:      displaylist.Paint{Kind: displaylist.PaintSolid, Color: gs.strokeColor, Alpha: gs.strokeAlpha},
+		StrokeStyle: gs.stroke,
+		Blend:       gs.blend,
+		Glyphs:      placed,
+		Unicode:     uniBuf.String(),
+		BBox:        runBBox,
+	}
+	return []displaylist.Item{{
+		Kind:   displaylist.ItemGlyphRun,
+		Source: span,
+		Glyphs: run,
+	}}, nil
+}
+
+func transformPath(src displaylist.Path, m displaylist.Matrix) displaylist.Path {
+	out := displaylist.Path{
+		Verbs:  make([]displaylist.PathVerb, len(src.Verbs)),
+		Points: make([]displaylist.Point, len(src.Points)),
+	}
+	copy(out.Verbs, src.Verbs)
+	for i, pt := range src.Points {
+		out.Points[i] = m.Transform(pt)
+	}
+	return out
+}
+
+func pathBounds(p displaylist.Path) displaylist.Rect {
+	if len(p.Points) == 0 {
+		return displaylist.Rect{}
+	}
+	r := displaylist.Rect{
+		X0: p.Points[0].X,
+		Y0: p.Points[0].Y,
+		X1: p.Points[0].X,
+		Y1: p.Points[0].Y,
+	}
+	for _, pt := range p.Points[1:] {
+		if pt.X < r.X0 {
+			r.X0 = pt.X
+		}
+		if pt.Y < r.Y0 {
+			r.Y0 = pt.Y
+		}
+		if pt.X > r.X1 {
+			r.X1 = pt.X
+		}
+		if pt.Y > r.Y1 {
+			r.Y1 = pt.Y
+		}
+	}
+	return r
+}

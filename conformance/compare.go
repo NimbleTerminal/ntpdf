@@ -14,6 +14,7 @@ import (
 	"nimbleterminal.dev/ntpdf/native/displaylist"
 	"nimbleterminal.dev/ntpdf/native/doc"
 	"nimbleterminal.dev/ntpdf/native/inventory"
+	"nimbleterminal.dev/ntpdf/native/text"
 )
 
 // PerceptualThresholds defines the calibrated pass/fail limits for perceptual
@@ -410,15 +411,10 @@ func rectApproxEqual(a, b displaylist.Rect, tol float64) bool {
 // CompareText verifies extracted Unicode text and glyph-run bounding boxes
 // against the oracle's text extraction for a page.
 func CompareText(dl displaylist.Page, wantText string, wantBoxes []TextBox) []string {
-	var gotParts []string
 	var gotBoxes []displaylist.Rect
-	for _, it := range dl.Items {
-		if it.Kind == displaylist.ItemGlyphRun && it.Glyphs != nil && it.Glyphs.Unicode != "" {
-			gotParts = append(gotParts, it.Glyphs.Unicode)
-			gotBoxes = append(gotBoxes, it.Glyphs.BBox.Normalize())
-		}
-	}
-	gotNorm := collapseWhitespace(strings.Join(gotParts, " "))
+	collectRunBoxes(dl.Items, &gotBoxes)
+
+	gotNorm := collapseWhitespace(text.ExtractPage(dl))
 	wantNorm := collapseWhitespace(wantText)
 	var diffs []string
 	if gotNorm != wantNorm {
@@ -428,17 +424,28 @@ func CompareText(dl displaylist.Page, wantText string, wantBoxes []TextBox) []st
 	if wantNorm == "" || len(wantBoxes) == 0 {
 		return nil
 	}
-	// Verify union bounding box of extracted text matches within 3.0 pt tolerance.
+	// Verify union bounding box of extracted text matches within 6.0 pt tolerance
+	// (accounting for ascender/descender metric box vs tight ink box differences).
 	gotUnion := unionRects(gotBoxes)
 	var wantRects []displaylist.Rect
 	for _, wb := range wantBoxes {
 		wantRects = append(wantRects, wb.Rect)
 	}
 	wantUnion := unionRects(wantRects)
-	if !gotUnion.Empty() && !wantUnion.Empty() && !rectApproxEqual(gotUnion, wantUnion, 4.0) {
+	if !gotUnion.Empty() && !wantUnion.Empty() && !rectApproxEqual(gotUnion, wantUnion, 6.0) {
 		diffs = append(diffs, fmt.Sprintf("text bbox union: got %v, want %v", gotUnion, wantUnion))
 	}
 	return diffs
+}
+
+func collectRunBoxes(items []displaylist.Item, out *[]displaylist.Rect) {
+	for _, it := range items {
+		if it.Kind == displaylist.ItemGlyphRun && it.Glyphs != nil && it.Glyphs.Unicode != "" && !it.Glyphs.BBox.Empty() {
+			*out = append(*out, it.Glyphs.BBox.Normalize())
+		} else if it.Kind == displaylist.ItemGroup && it.Group != nil {
+			collectRunBoxes(it.Group.Items, out)
+		}
+	}
 }
 
 func unionRects(rs []displaylist.Rect) displaylist.Rect {
