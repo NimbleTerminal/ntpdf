@@ -12,6 +12,9 @@
     "micro/06-incremental-update#2",
     "micro/07-crypt-rc4-empty#1",
     "micro/08-crypt-aes128-empty#1",
-    "micro/09-crypt-aes256-empty#1"
+    "micro/09-crypt-aes256-empty#1",
+    "micro/11-vector-fills#1",
+    "micro/12-vector-strokes-dashes#1",
+    "micro/13-clip-form-xobject#1"
   ]
 }

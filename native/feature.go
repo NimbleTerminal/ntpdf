@@ -198,16 +198,16 @@ var (
 		{FeatureLinks, 1, "ISO 32000-2 §12.5.6.5", GateNavigation, StatusSupported, false, "Hyperlink and destination annotations (/Subtype /Link)"},
 
 		// Stage 2
-		{FeaturePathFill, 2, "ISO 32000-2 §8.5.3.3.2", GateVector, StatusDeclined, true, "Non-zero winding path fill"},
-		{FeaturePathEvenOdd, 2, "ISO 32000-2 §8.5.3.3.3", GateVector, StatusDeclined, true, "Even-odd rule path fill"},
-		{FeaturePathStroke, 2, "ISO 32000-2 §8.5.3.2", GateVector, StatusDeclined, true, "Path stroking with line width, caps, and joins"},
-		{FeatureDash, 2, "ISO 32000-2 §8.4.3.6", GateVector, StatusDeclined, true, "Dashed stroke patterns"},
-		{FeatureClip, 2, "ISO 32000-2 §8.5.4", GateVector, StatusDeclined, true, "Non-zero and even-odd clipping paths (W, W*)"},
-		{FeatureDeviceGray, 2, "ISO 32000-2 §8.6.4.2", GateVector, StatusDeclined, true, "DeviceGray colour space"},
-		{FeatureDeviceRGB, 2, "ISO 32000-2 §8.6.4.3", GateVector, StatusDeclined, true, "DeviceRGB colour space"},
-		{FeatureDeviceCMYK, 2, "ISO 32000-2 §8.6.4.4", GateVector, StatusDeclined, true, "DeviceCMYK colour space"},
-		{FeatureFormXObject, 2, "ISO 32000-2 §8.10", GateVector, StatusDeclined, true, "Form XObjects (/Subtype /Form)"},
-		{FeatureExtGState, 2, "ISO 32000-2 §8.4.5", GateVector, StatusDeclined, true, "Extended graphics state parameter dictionaries (gs)"},
+		{FeaturePathFill, 2, "ISO 32000-2 §8.5.3.3.2", GateVector, StatusSupported, true, "Non-zero winding path fill"},
+		{FeaturePathEvenOdd, 2, "ISO 32000-2 §8.5.3.3.3", GateVector, StatusSupported, true, "Even-odd rule path fill"},
+		{FeaturePathStroke, 2, "ISO 32000-2 §8.5.3.2", GateVector, StatusSupported, true, "Path stroking with line width, caps, and joins"},
+		{FeatureDash, 2, "ISO 32000-2 §8.4.3.6", GateVector, StatusSupported, true, "Dashed stroke patterns"},
+		{FeatureClip, 2, "ISO 32000-2 §8.5.4", GateVector, StatusSupported, true, "Non-zero and even-odd clipping paths (W, W*)"},
+		{FeatureDeviceGray, 2, "ISO 32000-2 §8.6.4.2", GateVector, StatusSupported, true, "DeviceGray colour space"},
+		{FeatureDeviceRGB, 2, "ISO 32000-2 §8.6.4.3", GateVector, StatusSupported, true, "DeviceRGB colour space"},
+		{FeatureDeviceCMYK, 2, "ISO 32000-2 §8.6.4.4", GateVector, StatusSupported, true, "DeviceCMYK colour space"},
+		{FeatureFormXObject, 2, "ISO 32000-2 §8.10", GateVector, StatusSupported, true, "Form XObjects (/Subtype /Form)"},
+		{FeatureExtGState, 2, "ISO 32000-2 §8.4.5", GateVector, StatusSupported, true, "Extended graphics state parameter dictionaries (gs)"},
 
 		// Stage 3
 		{FeatureText, 3, "ISO 32000-2 §9.2-9.4", GateText, StatusDeclined, true, "Text objects, positioning, and glyph showing"},

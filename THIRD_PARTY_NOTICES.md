@@ -93,10 +93,23 @@ Copyright Russ Cox & Le Dong Thuc).
 
 https://charm.land — **MIT License** (Copyright Charmbracelet, Inc.).
 
-### `nimbleterminal.dev/ntpicture` v0.1.5 & `nimbleterminal.dev/ntshim` v0.6.1
+### `nimbleterminal.dev/ntpicture` v0.1.5, `nimbleterminal.dev/ntfonts` v0.3.1 & `nimbleterminal.dev/ntshim` v0.6.1
 
 https://github.com/NimbleTerminal — **MIT License** (Copyright 2026 Neomantra
-Corp; browser demos load `@embedpdf/pdfium@2.15.1` [MIT / Apache-2.0]).
+Corp; `ntfonts` embeds subsets of Literata, Newsreader, IBM Plex Sans/Mono,
+Source Serif 4, Iosevka, JetBrains Mono, and Noto Sans Symbols 2 / Math under
+**SIL Open Font License 1.1**; browser demos load `@embedpdf/pdfium@2.15.1`
+[MIT / Apache-2.0]).
+
+### `github.com/srwiley/rasterx` (`github.com/neomantra/rasterx` v0.1.1)
+
+https://github.com/srwiley/rasterx & https://github.com/neomantra/rasterx —
+**BSD-3-Clause** (Copyright 2018 by the rasterx Authors / S.R.Wiley).
+
+### `github.com/go-text/typesetting` v0.3.5 (`github.com/go-text/typesetting-utils`)
+
+https://github.com/go-text/typesetting — Dual-licensed (**Unlicense OR
+BSD-3-Clause**, Copyright The go-text Authors).
 
 ### `nimbleterminal.dev/ntmediabox` v0.1.0 & `nimbleterminal.dev/ntconfine` v0.1.1
 

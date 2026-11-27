@@ -1,0 +1,430 @@
+// Copyright (c) 2026 Neomantra Corp
+// SPDX-License-Identifier: MIT
+
+// Package raster rasterizes resolution-independent displaylist.Page data into
+// *image.RGBA bitmaps using github.com/srwiley/rasterx (neomantra/rasterx).
+package raster
+
+import (
+	"context"
+	"errors"
+	"image"
+	"image/color"
+	"image/draw"
+	"math"
+
+	"github.com/srwiley/rasterx"
+	"golang.org/x/image/math/fixed"
+
+	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/displaylist"
+)
+
+// RenderPage rasterizes dl at dpi onto background bg, respecting budget limits.
+func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA, budget native.Budget) (*image.RGBA, error) {
+	if dpi <= 0 {
+		dpi = 150
+	}
+	wPt, hPt := dl.RotatedSizePoints()
+	if wPt <= 0 || hPt <= 0 || math.IsNaN(wPt) || math.IsNaN(hPt) || math.IsInf(wPt, 0) || math.IsInf(hPt, 0) {
+		return nil, errors.New("native/raster: invalid PDF page dimensions")
+	}
+
+	scale := float64(dpi) / 72.0
+	wPx := max(1, int(math.Ceil(wPt*scale)))
+	hPx := max(1, int(math.Ceil(hPt*scale)))
+	if budget.MaxImagePixels > 0 && int64(wPx)*int64(hPx) > budget.MaxImagePixels {
+		maxScale := math.Sqrt(float64(budget.MaxImagePixels) / (wPt * hPt))
+		wPx = max(1, int(math.Ceil(wPt*maxScale)))
+		hPx = max(1, int(math.Ceil(hPt*maxScale)))
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, wPx, hPx))
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
+	if len(dl.Items) == 0 {
+		return dst, nil
+	}
+
+	devMat := dl.DeviceMatrix(wPx, hPx)
+	st := &surfaceState{
+		ctx:    ctx,
+		w:      wPx,
+		h:      hPx,
+		devMat: devMat,
+	}
+	if err := st.drawItems(dst, dl.Items); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
+type surfaceState struct {
+	ctx       context.Context
+	w, h      int
+	devMat    displaylist.Matrix
+	clipStack []*image.Alpha
+	scratch   *image.RGBA
+}
+
+func (s *surfaceState) activeClip() *image.Alpha {
+	if len(s.clipStack) == 0 {
+		return nil
+	}
+	return s.clipStack[len(s.clipStack)-1]
+}
+
+func (s *surfaceState) ensureScratch() *image.RGBA {
+	if s.scratch == nil {
+		s.scratch = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	}
+	return s.scratch
+}
+
+func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) error {
+	for i, it := range items {
+		if i&127 == 0 && s.ctx != nil {
+			if err := s.ctx.Err(); err != nil {
+				return err
+			}
+		}
+		switch it.Kind {
+		case displaylist.ItemPushClip:
+			if it.Clip != nil {
+				s.pushClip(*it.Clip)
+			}
+		case displaylist.ItemPopClip:
+			if len(s.clipStack) > 0 {
+				s.clipStack = s.clipStack[:len(s.clipStack)-1]
+			}
+		case displaylist.ItemFillPath:
+			if it.Fill != nil {
+				if err := s.drawFill(dst, *it.Fill); err != nil {
+					return err
+				}
+			}
+		case displaylist.ItemStrokePath:
+			if it.Stroke != nil {
+				if err := s.drawStroke(dst, *it.Stroke); err != nil {
+					return err
+				}
+			}
+		default:
+			return native.Decline("display-list item not yet enabled in rasterizer", native.FeatureText)
+		}
+	}
+	return nil
+}
+
+func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
+	totalMat := s.devMat.Mul(cs.CTM)
+	tmp := s.ensureScratch()
+	clear(tmp.Pix)
+
+	scanner := rasterx.NewScannerGV(s.w, s.h, tmp, tmp.Bounds())
+	filler := rasterx.NewFiller(s.w, s.h, scanner)
+	filler.SetWinding(cs.Rule == displaylist.FillNonZero)
+	filler.SetColor(color.RGBA{255, 255, 255, 255})
+	feedTransformedPath(filler, cs.Path, totalMat)
+	filler.Draw()
+
+	mask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+	parent := s.activeClip()
+	if parent == nil {
+		for i := 0; i < len(mask.Pix); i++ {
+			mask.Pix[i] = tmp.Pix[i*4+3]
+		}
+	} else {
+		for i := 0; i < len(mask.Pix); i++ {
+			a := uint32(tmp.Pix[i*4+3])
+			pa := uint32(parent.Pix[i])
+			mask.Pix[i] = uint8((a*pa + 127) / 255)
+		}
+	}
+	s.clipStack = append(s.clipStack, mask)
+}
+
+func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error {
+	col := paintPremulRGBA(fp.Paint)
+	if col.A == 0 {
+		return nil
+	}
+	totalMat := s.devMat.Mul(fp.CTM)
+	clip := s.activeClip()
+
+	target := dst
+	if clip != nil {
+		target = s.ensureScratch()
+		clear(target.Pix)
+	}
+
+	scanner := rasterx.NewScannerGV(s.w, s.h, target, target.Bounds())
+	filler := rasterx.NewFiller(s.w, s.h, scanner)
+	filler.SetWinding(fp.Rule == displaylist.FillNonZero)
+	filler.SetColor(col)
+	feedTransformedPath(filler, fp.Path, totalMat)
+	filler.Draw()
+
+	if clip != nil {
+		compositeMaskedOver(dst, target, clip)
+	}
+	return nil
+}
+
+func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) error {
+	col := paintPremulRGBA(sp.Paint)
+	if col.A == 0 {
+		return nil
+	}
+	totalMat := s.devMat.Mul(sp.CTM)
+	sx := math.Hypot(totalMat[0], totalMat[1])
+	sy := math.Hypot(totalMat[2], totalMat[3])
+	preScale := max(sx, sy, 1.0)
+	if math.IsNaN(preScale) || math.IsInf(preScale, 0) {
+		return nil
+	}
+
+	// Pre-scale user coordinates by isotropic scalar preScale > 0 so Dasher
+	// operates in right-handed coordinates at full 26.6 fixed-point resolution,
+	// then map emitted stroke contours through totalMat * (1/preScale) into pixels.
+	invPre := 1.0 / preScale
+	postMat := displaylist.Matrix{
+		totalMat[0] * invPre,
+		totalMat[1] * invPre,
+		totalMat[2] * invPre,
+		totalMat[3] * invPre,
+		totalMat[4],
+		totalMat[5],
+	}
+
+	widthScaled := sp.Stroke.Width * preScale
+	if sp.Stroke.Width <= 0 {
+		// PDF 0-width hairline: 1 device pixel wide (ISO 32000-2 §8.4.3.2)
+		avgDev := max(0.5*(sx+sy), 1e-6)
+		widthScaled = (1.0 / avgDev) * preScale
+	}
+
+	miter := max(1.0, sp.Stroke.MiterLimit)
+	var capFn rasterx.CapFunc
+	switch sp.Stroke.Cap {
+	case displaylist.CapRound:
+		capFn = rasterx.RoundCap
+	case displaylist.CapSquare:
+		capFn = rasterx.SquareCap
+	default:
+		capFn = rasterx.ButtCap
+	}
+
+	jm := rasterx.Miter
+	gp := rasterx.FlatGap
+	switch sp.Stroke.Join {
+	case displaylist.JoinRound:
+		jm = rasterx.Round
+		gp = rasterx.RoundGap
+	case displaylist.JoinBevel:
+		jm = rasterx.Bevel
+		gp = rasterx.FlatGap
+	}
+
+	var dashes []float64
+	dashPhase := 0.0
+	if len(sp.Stroke.DashArray) > 0 {
+		sum := 0.0
+		dashes = make([]float64, len(sp.Stroke.DashArray))
+		for i, d := range sp.Stroke.DashArray {
+			sd := max(0, d*preScale)
+			dashes[i] = sd
+			sum += sd
+		}
+		if sum > 0 {
+			period := sum
+			if len(dashes)%2 == 1 {
+				period = 2 * sum
+			}
+			dashPhase = math.Mod(sp.Stroke.DashPhase*preScale, period)
+			if dashPhase < 0 {
+				dashPhase += period
+			}
+		} else {
+			dashes = nil
+		}
+	}
+
+	clip := s.activeClip()
+	target := dst
+	if clip != nil {
+		target = s.ensureScratch()
+		clear(target.Pix)
+	}
+
+	baseScanner := rasterx.NewScannerGV(s.w, s.h, target, target.Bounds())
+	tScanner := &transformScanner{Scanner: baseScanner, m: postMat}
+	dasher := rasterx.NewDasher(s.w, s.h, tScanner)
+	dasher.SetColor(col)
+	dasher.SetStroke(
+		floatToFixed(widthScaled),
+		floatToFixed(miter),
+		capFn,
+		capFn,
+		gp,
+		jm,
+		dashes,
+		dashPhase,
+	)
+
+	scaleMat := displaylist.Matrix{preScale, 0, 0, preScale, 0, 0}
+	feedPathForStroke(dasher, sp.Path, scaleMat)
+	dasher.Draw()
+
+	if clip != nil {
+		compositeMaskedOver(dst, target, clip)
+	}
+	return nil
+}
+
+// transformScanner transforms contour vertices from Dasher's pre-scaled
+// right-handed user space into final device pixel coordinates on ScannerGV.
+type transformScanner struct {
+	rasterx.Scanner
+	m displaylist.Matrix
+}
+
+func (ts *transformScanner) mapPt(p fixed.Point26_6) fixed.Point26_6 {
+	x := float64(p.X) / 64.0
+	y := float64(p.Y) / 64.0
+	dx := ts.m[0]*x + ts.m[2]*y + ts.m[4]
+	dy := ts.m[1]*x + ts.m[3]*y + ts.m[5]
+	return fixed.Point26_6{
+		X: floatToFixed(dx),
+		Y: floatToFixed(dy),
+	}
+}
+
+func (ts *transformScanner) Start(a fixed.Point26_6) {
+	ts.Scanner.Start(ts.mapPt(a))
+}
+
+func (ts *transformScanner) Line(b fixed.Point26_6) {
+	ts.Scanner.Line(ts.mapPt(b))
+}
+
+func feedTransformedPath(adder rasterx.Adder, p displaylist.Path, m displaylist.Matrix) {
+	pi := 0
+	inSub := false
+	for _, v := range p.Verbs {
+		switch v {
+		case displaylist.VerbMoveTo:
+			if inSub {
+				adder.Stop(false)
+			}
+			pt := m.Transform(p.Points[pi])
+			pi++
+			adder.Start(ptToFixed(pt))
+			inSub = true
+		case displaylist.VerbLineTo:
+			pt := m.Transform(p.Points[pi])
+			pi++
+			if !inSub {
+				adder.Start(ptToFixed(pt))
+				inSub = true
+			} else {
+				adder.Line(ptToFixed(pt))
+			}
+		case displaylist.VerbQuadTo:
+			c := m.Transform(p.Points[pi])
+			e := m.Transform(p.Points[pi+1])
+			pi += 2
+			if inSub {
+				adder.QuadBezier(ptToFixed(c), ptToFixed(e))
+			}
+		case displaylist.VerbCubicTo:
+			c1 := m.Transform(p.Points[pi])
+			c2 := m.Transform(p.Points[pi+1])
+			e := m.Transform(p.Points[pi+2])
+			pi += 3
+			if inSub {
+				adder.CubeBezier(ptToFixed(c1), ptToFixed(c2), ptToFixed(e))
+			}
+		case displaylist.VerbClose:
+			if inSub {
+				adder.Stop(true)
+				inSub = false
+			}
+		}
+	}
+	if inSub {
+		adder.Stop(false)
+	}
+}
+
+func feedPathForStroke(dasher *rasterx.Dasher, p displaylist.Path, m displaylist.Matrix) {
+	feedTransformedPath(dasher, p, m)
+}
+
+func compositeMaskedOver(dst, src *image.RGBA, mask *image.Alpha) {
+	n := len(mask.Pix)
+	for i := 0; i < n; i++ {
+		ma := uint32(mask.Pix[i])
+		if ma == 0 {
+			continue
+		}
+		po := i * 4
+		sa := (uint32(src.Pix[po+3]) * ma) / 255
+		if sa == 0 {
+			continue
+		}
+		sr := (uint32(src.Pix[po+0])*ma + 127) / 255
+		sg := (uint32(src.Pix[po+1])*ma + 127) / 255
+		sb := (uint32(src.Pix[po+2])*ma + 127) / 255
+
+		inv := 255 - sa
+		dst.Pix[po+0] = uint8(min(255, sr+(uint32(dst.Pix[po+0])*inv+127)/255))
+		dst.Pix[po+1] = uint8(min(255, sg+(uint32(dst.Pix[po+1])*inv+127)/255))
+		dst.Pix[po+2] = uint8(min(255, sb+(uint32(dst.Pix[po+2])*inv+127)/255))
+		dst.Pix[po+3] = uint8(min(255, sa+(uint32(dst.Pix[po+3])*inv+127)/255))
+	}
+}
+
+func paintPremulRGBA(p displaylist.Paint) color.RGBA {
+	a := clamp01(p.Alpha)
+	r := clamp01(p.Color.R) * a
+	g := clamp01(p.Color.G) * a
+	b := clamp01(p.Color.B) * a
+	return color.RGBA{
+		R: uint8(r*255 + 0.5),
+		G: uint8(g*255 + 0.5),
+		B: uint8(b*255 + 0.5),
+		A: uint8(a*255 + 0.5),
+	}
+}
+
+func clamp01(v float32) float32 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return v
+}
+
+func ptToFixed(pt displaylist.Point) fixed.Point26_6 {
+	return fixed.Point26_6{
+		X: floatToFixed(pt.X),
+		Y: floatToFixed(pt.Y),
+	}
+}
+
+func floatToFixed(v float64) fixed.Int26_6 {
+	const limit = float64(1 << 24)
+	if v > limit {
+		v = limit
+	} else if v < -limit {
+		v = -limit
+	}
+	return fixed.Int26_6(math.Round(v * 64.0))
+}

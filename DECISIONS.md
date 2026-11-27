@@ -92,3 +92,20 @@ from leaf `/Page` dictionaries. PDFium's C export `FPDFPage_GetMediaBox(page)`
 addition to `FPDFPage_GetMediaBox` and `FPDFPage_GetCropBox`, using
 `FPDF_GetPageBoundingBox` when `/MediaBox` is inherited on `/Pages` so structure
 comparison validates inherited page geometry accurately.
+
+---
+
+## 2026-11-27 — `DeviceCMYK` to sRGB Calibration (`5×5×5×5` SWOP LUT)
+
+### Context
+ISO 32000-2 §10.3.5 defines an uncalibrated additive-complement formula
+$R = 1 - \min(1, C+K)$, whereas PDFium (and Adobe Acrobat / `pdf.js`) converts
+uncalibrated `DeviceCMYK` to sRGB using a US Web Coated (SWOP) colourimetric
+table (for example, `0 0 0 1 k` renders as `#231F20` `[35, 31, 32]`, and
+`0.8 0.1 0.2 0 k` renders as `[1, 169, 196]`).
+
+### Decision
+Per rule #6 (*"follow pdfium for rendering behaviour users would notice"*),
+`native/color/cmyk_lut.go` uses 4D multilinear interpolation over a 625-entry
+(`5×5×5×5`) grid sampled directly from `ntpdf`'s PDFium oracle, matching
+PDFium's `DeviceCMYK` output within `< 1/255` across the gamut.

@@ -1,0 +1,1240 @@
+// Copyright (c) 2026 Neomantra Corp
+// SPDX-License-Identifier: MIT
+
+// Package content implements the PDF content-stream interpreter (ISO 32000-2
+// §8-§9), translating graphics state, paths, device colours, clipping scopes,
+// and Form XObjects into resolution-independent displaylist.Page items.
+package content
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/color"
+	"nimbleterminal.dev/ntpdf/native/cos"
+	"nimbleterminal.dev/ntpdf/native/displaylist"
+	"nimbleterminal.dev/ntpdf/native/doc"
+)
+
+type graphicsState struct {
+	ctm          displaylist.Matrix
+	stroke       displaylist.StrokeStyle
+	fillSpace    color.Space
+	strokeSpace  color.Space
+	fillColor    displaylist.Color
+	strokeColor  displaylist.Color
+	fillAlpha    float32
+	strokeAlpha  float32
+	blend        displaylist.BlendMode
+	clipDepth    int
+}
+
+func defaultGraphicsState() graphicsState {
+	gray := color.DeviceGray()
+	black := gray.ToSRGB([]float32{0})
+	return graphicsState{
+		ctm: displaylist.Identity(),
+		stroke: displaylist.StrokeStyle{
+			Width:      1.0,
+			Cap:        displaylist.CapButt,
+			Join:       displaylist.JoinMiter,
+			MiterLimit: 10.0,
+		},
+		fillSpace:   gray,
+		strokeSpace: gray,
+		fillColor:   black,
+		strokeColor: black,
+		fillAlpha:   1.0,
+		strokeAlpha: 1.0,
+		blend:       displaylist.BlendNormal,
+	}
+}
+
+func (g graphicsState) clone() graphicsState {
+	cp := g
+	cp.stroke.DashArray = slices.Clone(g.stroke.DashArray)
+	return cp
+}
+
+type interpreter struct {
+	ctx          context.Context
+	file         *cos.File
+	doc          *doc.Document
+	profile      native.Profile
+	budget       native.Budget
+	opCount      int
+	activeForms  map[int]bool
+	xobjectStack []string
+}
+
+// InterpretPage interprets 1-indexed pageNum of d under profile and emits a
+// resolution-independent displaylist.Page.
+func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile native.Profile) (displaylist.Page, error) {
+	if d == nil {
+		return displaylist.Page{}, errors.New("native/content: nil doc.Document")
+	}
+	st := d.Structure()
+	if pageNum < 1 || pageNum > len(st.Pages) {
+		return displaylist.Page{}, fmt.Errorf("native/content: page %d out of range 1..%d", pageNum, len(st.Pages))
+	}
+	pgInfo := st.Pages[pageNum-1]
+	pageDict, resources, pageObjID, _ := d.PageDict(pageNum)
+
+	// Check page-level transparency group if unsupported/disallowed
+	if grpVal, ok := pageDict.Get("Group"); ok {
+		if rv, err := d.COS().Resolve(ctx, grpVal); err == nil {
+			if gd, ok := rv.(cos.Dict); ok && gd.NameValue("S") == "Transparency" {
+				if !profile.SupportsAndAllows(native.FeatureTransparencyGroup) {
+					return displaylist.Page{}, native.Decline("page transparency group", native.FeatureTransparencyGroup)
+				}
+			}
+		}
+	}
+
+	streams, err := d.PageContentStreams(ctx, pageNum)
+	if err != nil {
+		return displaylist.Page{}, err
+	}
+
+	out := displaylist.Page{
+		PageNum:  pageNum,
+		MediaBox: pgInfo.MediaBox,
+		CropBox:  pgInfo.CropBox,
+		Rotation: pgInfo.Rotation,
+	}
+	if len(streams) == 0 {
+		return out, nil
+	}
+
+	var combined []byte
+	streamObj := pageObjID
+	for i, s := range streams {
+		if i == 0 && s.ObjID > 0 {
+			streamObj = s.ObjID
+		}
+		dec, err := d.COS().DecodeStream(ctx, s)
+		if err != nil {
+			return displaylist.Page{}, err
+		}
+		if len(combined) > 0 {
+			combined = append(combined, '\n')
+		}
+		combined = append(combined, dec...)
+	}
+
+	it := &interpreter{
+		ctx:         ctx,
+		file:        d.COS(),
+		doc:         d,
+		profile:     profile,
+		budget:      profile.Budget.Effective(),
+		activeForms: make(map[int]bool),
+	}
+
+	gs := defaultGraphicsState()
+	items, err := it.runStream(streamObj, combined, resources, gs, 0)
+	if err != nil {
+		return displaylist.Page{}, err
+	}
+	out.Items = items
+	return out, nil
+}
+
+type operand struct {
+	tok   cos.Token
+	array []operand
+	dict  cos.Dict
+}
+
+func (o operand) asFloat() (float64, bool) {
+	switch o.tok.Kind {
+	case cos.TokInt:
+		return float64(o.tok.Int), true
+	case cos.TokReal:
+		return o.tok.Real, true
+	default:
+		return 0, false
+	}
+}
+
+func (o operand) asInt() (int64, bool) {
+	if o.tok.Kind == cos.TokInt {
+		return o.tok.Int, true
+	}
+	if o.tok.Kind == cos.TokReal && float64(int64(o.tok.Real)) == o.tok.Real {
+		return int64(o.tok.Real), true
+	}
+	return 0, false
+}
+
+func (it *interpreter) requireFeature(f native.Feature) error {
+	if !it.profile.SupportsAndAllows(f) {
+		return native.Decline("unsupported or disallowed feature", f)
+	}
+	return nil
+}
+
+func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, initGS graphicsState, depth int) ([]displaylist.Item, error) {
+	if depth > it.budget.MaxDepth {
+		return nil, fmt.Errorf("native/content: nesting depth exceeds MaxDepth=%d", it.budget.MaxDepth)
+	}
+
+	lex := cos.NewLexer(src, int(it.budget.LimitStreamBytes()))
+	var items []displaylist.Item
+	var stack []graphicsState
+	gs := initGS.clone()
+	gs.clipDepth = 0
+
+	var curPath displaylist.Path
+	var curPt, subpathStart displaylist.Point
+	hasCurPt := false
+	pendingClip := false
+	pendingClipRule := displaylist.FillNonZero
+	compatDepth := 0
+
+	var ops []operand
+	localOpIdx := 0
+
+	popClipsTo := func(target int, span displaylist.SourceSpan) {
+		for gs.clipDepth > target {
+			items = append(items, displaylist.Item{
+				Kind:   displaylist.ItemPopClip,
+				Source: span,
+			})
+			gs.clipDepth--
+		}
+	}
+
+	finishPath := func(span displaylist.SourceSpan) error {
+		if pendingClip {
+			if err := it.requireFeature(native.FeatureClip); err != nil {
+				return err
+			}
+			if len(curPath.Verbs) > 0 {
+				items = append(items, displaylist.Item{
+					Kind:   displaylist.ItemPushClip,
+					Source: span,
+					Clip: &displaylist.ClipScope{
+						Path: clonePath(curPath),
+						Rule: pendingClipRule,
+						CTM:  gs.ctm,
+					},
+				})
+				gs.clipDepth++
+			}
+			pendingClip = false
+		}
+		curPath = displaylist.Path{}
+		hasCurPt = false
+		return nil
+	}
+
+	emitFill := func(rule displaylist.FillRule, span displaylist.SourceSpan) error {
+		if err := it.requireFeature(native.FeaturePathFill); err != nil {
+			return err
+		}
+		if rule == displaylist.FillEvenOdd {
+			if err := it.requireFeature(native.FeaturePathEvenOdd); err != nil {
+				return err
+			}
+		}
+		if len(curPath.Verbs) == 0 {
+			return nil
+		}
+		items = append(items, displaylist.Item{
+			Kind:   displaylist.ItemFillPath,
+			Source: span,
+			Fill: &displaylist.FillPath{
+				Path: clonePath(curPath),
+				Rule: rule,
+				CTM:  gs.ctm,
+				Paint: displaylist.Paint{
+					Kind:  displaylist.PaintSolid,
+					Color: gs.fillColor,
+					Alpha: gs.fillAlpha,
+				},
+				Blend: gs.blend,
+			},
+		})
+		return nil
+	}
+
+	emitStroke := func(span displaylist.SourceSpan) error {
+		if err := it.requireFeature(native.FeaturePathStroke); err != nil {
+			return err
+		}
+		if len(curPath.Verbs) == 0 {
+			return nil
+		}
+		items = append(items, displaylist.Item{
+			Kind:   displaylist.ItemStrokePath,
+			Source: span,
+			Stroke: &displaylist.StrokePath{
+				Path:   clonePath(curPath),
+				Stroke: gs.stroke,
+				CTM:    gs.ctm,
+				Paint: displaylist.Paint{
+					Kind:  displaylist.PaintSolid,
+					Color: gs.strokeColor,
+					Alpha: gs.strokeAlpha,
+				},
+				Blend: gs.blend,
+			},
+		})
+		return nil
+	}
+
+	for {
+		if it.opCount&4095 == 0 && it.ctx != nil {
+			if err := it.ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		tok, err := lex.Next()
+		if err != nil {
+			return nil, err
+		}
+		if tok.Kind == cos.TokEOF {
+			break
+		}
+
+		if tok.Kind == cos.TokArrayStart {
+			arr, err := readOperandArray(lex, it.budget.MaxDepth)
+			if err != nil {
+				return nil, err
+			}
+			ops = append(ops, operand{tok: tok, array: arr})
+			continue
+		}
+		if tok.Kind == cos.TokDictStart {
+			if err := skipInlineDict(lex, it.budget.MaxDepth); err != nil {
+				return nil, err
+			}
+			ops = append(ops, operand{tok: tok})
+			continue
+		}
+		if tok.Kind != cos.TokKeyword || tok.Str == "true" || tok.Str == "false" || tok.Str == "null" {
+			if len(ops) < 256 {
+				ops = append(ops, operand{tok: tok})
+			}
+			continue
+		}
+
+		op := tok.Str
+		it.opCount++
+		if it.budget.MaxOperators > 0 && it.opCount > it.budget.MaxOperators {
+			return nil, fmt.Errorf("native/content: exceeded MaxOperators=%d", it.budget.MaxOperators)
+		}
+
+		span := displaylist.SourceSpan{
+			StreamObj:    streamObj,
+			OpIndex:      localOpIdx,
+			ByteOffset:   int64(tok.Offset),
+			Operator:     op,
+			XObjectStack: slices.Clone(it.xobjectStack),
+		}
+		localOpIdx++
+
+		if op == "BI" {
+			return nil, native.Decline("inline image operator BI", native.FeatureInlineImage)
+		}
+
+		err = func() error {
+			switch op {
+			case "BX":
+				compatDepth++
+				return nil
+			case "EX":
+				if compatDepth > 0 {
+					compatDepth--
+				}
+				return nil
+
+			case "q":
+				if len(stack) >= it.budget.MaxDepth {
+					return fmt.Errorf("native/content: graphics state stack exceeds MaxDepth=%d", it.budget.MaxDepth)
+				}
+				stack = append(stack, gs.clone())
+				return nil
+
+			case "Q":
+				if len(stack) > 0 {
+					saved := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					popClipsTo(saved.clipDepth, span)
+					gs = saved
+				}
+				return nil
+
+			case "cm":
+				if len(ops) < 6 {
+					return errors.New("native/content: cm expects 6 numbers")
+				}
+				var m displaylist.Matrix
+				for i := 0; i < 6; i++ {
+					v, ok := ops[len(ops)-6+i].asFloat()
+					if !ok {
+						return errors.New("native/content: non-numeric cm operand")
+					}
+					m[i] = v
+				}
+				gs.ctm = gs.ctm.Mul(m)
+				return nil
+
+			case "w":
+				if len(ops) >= 1 {
+					if v, ok := ops[len(ops)-1].asFloat(); ok && v >= 0 {
+						gs.stroke.Width = v
+					}
+				}
+				return nil
+
+			case "J":
+				if len(ops) >= 1 {
+					if v, ok := ops[len(ops)-1].asInt(); ok && v >= 0 && v <= 2 {
+						gs.stroke.Cap = displaylist.LineCap(v)
+					}
+				}
+				return nil
+
+			case "j":
+				if len(ops) >= 1 {
+					if v, ok := ops[len(ops)-1].asInt(); ok && v >= 0 && v <= 2 {
+						gs.stroke.Join = displaylist.LineJoin(v)
+					}
+				}
+				return nil
+
+			case "M":
+				if len(ops) >= 1 {
+					if v, ok := ops[len(ops)-1].asFloat(); ok && v >= 1.0 {
+						gs.stroke.MiterLimit = v
+					}
+				}
+				return nil
+
+			case "d":
+				if len(ops) >= 2 && ops[len(ops)-2].tok.Kind == cos.TokArrayStart {
+					arrOp := ops[len(ops)-2]
+					phase, ok := ops[len(ops)-1].asFloat()
+					if !ok {
+						return errors.New("native/content: invalid dash phase")
+					}
+					var dashes []float64
+					for _, elem := range arrOp.array {
+						if dv, ok := elem.asFloat(); ok && dv >= 0 {
+							dashes = append(dashes, dv)
+						}
+					}
+					if len(dashes) > 0 {
+						if err := it.requireFeature(native.FeatureDash); err != nil {
+							return err
+						}
+					}
+					gs.stroke.DashArray = dashes
+					gs.stroke.DashPhase = phase
+				}
+				return nil
+
+			case "ri", "i", "MP", "DP", "EMC":
+				return nil
+
+			case "BMC", "BDC":
+				if len(ops) > 0 && ops[0].tok.Kind == cos.TokName && ops[0].tok.Str == "OC" {
+					return it.requireFeature(native.FeatureOptionalContent)
+				}
+				return nil
+
+			case "gs":
+				if err := it.requireFeature(native.FeatureExtGState); err != nil {
+					return err
+				}
+				if len(ops) >= 1 && ops[len(ops)-1].tok.Kind == cos.TokName {
+					return it.applyExtGState(ops[len(ops)-1].tok.Str, resources, &gs)
+				}
+				return nil
+
+			// Path construction
+			case "m":
+				if len(ops) >= 2 {
+					x, ok1 := ops[len(ops)-2].asFloat()
+					y, ok2 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 {
+						pt := displaylist.Point{X: x, Y: y}
+						curPath.MoveTo(pt)
+						curPt = pt
+						subpathStart = pt
+						hasCurPt = true
+					}
+				}
+				return nil
+
+			case "l":
+				if len(ops) >= 2 && hasCurPt {
+					x, ok1 := ops[len(ops)-2].asFloat()
+					y, ok2 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 {
+						pt := displaylist.Point{X: x, Y: y}
+						curPath.LineTo(pt)
+						curPt = pt
+					}
+				}
+				return nil
+
+			case "c":
+				if len(ops) >= 6 && hasCurPt {
+					x1, ok1 := ops[len(ops)-6].asFloat()
+					y1, ok2 := ops[len(ops)-5].asFloat()
+					x2, ok3 := ops[len(ops)-4].asFloat()
+					y2, ok4 := ops[len(ops)-3].asFloat()
+					x3, ok5 := ops[len(ops)-2].asFloat()
+					y3, ok6 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 {
+						end := displaylist.Point{X: x3, Y: y3}
+						curPath.CubicTo(displaylist.Point{X: x1, Y: y1}, displaylist.Point{X: x2, Y: y2}, end)
+						curPt = end
+					}
+				}
+				return nil
+
+			case "v":
+				if len(ops) >= 4 && hasCurPt {
+					x2, ok1 := ops[len(ops)-4].asFloat()
+					y2, ok2 := ops[len(ops)-3].asFloat()
+					x3, ok3 := ops[len(ops)-2].asFloat()
+					y3, ok4 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 && ok4 {
+						end := displaylist.Point{X: x3, Y: y3}
+						curPath.CubicTo(curPt, displaylist.Point{X: x2, Y: y2}, end)
+						curPt = end
+					}
+				}
+				return nil
+
+			case "y":
+				if len(ops) >= 4 && hasCurPt {
+					x1, ok1 := ops[len(ops)-4].asFloat()
+					y1, ok2 := ops[len(ops)-3].asFloat()
+					x3, ok3 := ops[len(ops)-2].asFloat()
+					y3, ok4 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 && ok4 {
+						end := displaylist.Point{X: x3, Y: y3}
+						curPath.CubicTo(displaylist.Point{X: x1, Y: y1}, end, end)
+						curPt = end
+					}
+				}
+				return nil
+
+			case "h":
+				if hasCurPt {
+					curPath.Close()
+					curPt = subpathStart
+				}
+				return nil
+
+			case "re":
+				if len(ops) >= 4 {
+					x, ok1 := ops[len(ops)-4].asFloat()
+					y, ok2 := ops[len(ops)-3].asFloat()
+					w, ok3 := ops[len(ops)-2].asFloat()
+					h, ok4 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 && ok4 {
+						curPath.AddRect(x, y, w, h)
+						curPt = displaylist.Point{X: x, Y: y}
+						subpathStart = curPt
+						hasCurPt = true
+					}
+				}
+				return nil
+
+			// Clipping operators
+			case "W":
+				pendingClip = true
+				pendingClipRule = displaylist.FillNonZero
+				return nil
+			case "W*":
+				pendingClip = true
+				pendingClipRule = displaylist.FillEvenOdd
+				return nil
+
+			// Path-painting & ending operators
+			case "n":
+				return finishPath(span)
+
+			case "f", "F":
+				if err := emitFill(displaylist.FillNonZero, span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			case "f*":
+				if err := emitFill(displaylist.FillEvenOdd, span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			case "S":
+				if err := emitStroke(span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			case "s":
+				if hasCurPt {
+					curPath.Close()
+				}
+				if err := emitStroke(span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			case "B":
+				if err := emitFill(displaylist.FillNonZero, span); err != nil {
+					return err
+				}
+				if err := emitStroke(span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			case "B*":
+				if err := emitFill(displaylist.FillEvenOdd, span); err != nil {
+					return err
+				}
+				if err := emitStroke(span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			case "b":
+				if hasCurPt {
+					curPath.Close()
+				}
+				if err := emitFill(displaylist.FillNonZero, span); err != nil {
+					return err
+				}
+				if err := emitStroke(span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			case "b*":
+				if hasCurPt {
+					curPath.Close()
+				}
+				if err := emitFill(displaylist.FillEvenOdd, span); err != nil {
+					return err
+				}
+				if err := emitStroke(span); err != nil {
+					return err
+				}
+				return finishPath(span)
+
+			// Device colour operators
+			case "g":
+				if err := it.requireFeature(native.FeatureDeviceGray); err != nil {
+					return err
+				}
+				if len(ops) >= 1 {
+					if v, ok := ops[len(ops)-1].asFloat(); ok {
+						gs.fillSpace = color.DeviceGray()
+						gs.fillColor = gs.fillSpace.ToSRGB([]float32{float32(v)})
+					}
+				}
+				return nil
+
+			case "G":
+				if err := it.requireFeature(native.FeatureDeviceGray); err != nil {
+					return err
+				}
+				if len(ops) >= 1 {
+					if v, ok := ops[len(ops)-1].asFloat(); ok {
+						gs.strokeSpace = color.DeviceGray()
+						gs.strokeColor = gs.strokeSpace.ToSRGB([]float32{float32(v)})
+					}
+				}
+				return nil
+
+			case "rg":
+				if err := it.requireFeature(native.FeatureDeviceRGB); err != nil {
+					return err
+				}
+				if len(ops) >= 3 {
+					r, ok1 := ops[len(ops)-3].asFloat()
+					g, ok2 := ops[len(ops)-2].asFloat()
+					b, ok3 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 {
+						gs.fillSpace = color.DeviceRGB()
+						gs.fillColor = gs.fillSpace.ToSRGB([]float32{float32(r), float32(g), float32(b)})
+					}
+				}
+				return nil
+
+			case "RG":
+				if err := it.requireFeature(native.FeatureDeviceRGB); err != nil {
+					return err
+				}
+				if len(ops) >= 3 {
+					r, ok1 := ops[len(ops)-3].asFloat()
+					g, ok2 := ops[len(ops)-2].asFloat()
+					b, ok3 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 {
+						gs.strokeSpace = color.DeviceRGB()
+						gs.strokeColor = gs.strokeSpace.ToSRGB([]float32{float32(r), float32(g), float32(b)})
+					}
+				}
+				return nil
+
+			case "k":
+				if err := it.requireFeature(native.FeatureDeviceCMYK); err != nil {
+					return err
+				}
+				if len(ops) >= 4 {
+					c, ok1 := ops[len(ops)-4].asFloat()
+					m, ok2 := ops[len(ops)-3].asFloat()
+					y, ok3 := ops[len(ops)-2].asFloat()
+					k, ok4 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 && ok4 {
+						gs.fillSpace = color.DeviceCMYK()
+						gs.fillColor = gs.fillSpace.ToSRGB([]float32{float32(c), float32(m), float32(y), float32(k)})
+					}
+				}
+				return nil
+
+			case "K":
+				if err := it.requireFeature(native.FeatureDeviceCMYK); err != nil {
+					return err
+				}
+				if len(ops) >= 4 {
+					c, ok1 := ops[len(ops)-4].asFloat()
+					m, ok2 := ops[len(ops)-3].asFloat()
+					y, ok3 := ops[len(ops)-2].asFloat()
+					k, ok4 := ops[len(ops)-1].asFloat()
+					if ok1 && ok2 && ok3 && ok4 {
+						gs.strokeSpace = color.DeviceCMYK()
+						gs.strokeColor = gs.strokeSpace.ToSRGB([]float32{float32(c), float32(m), float32(y), float32(k)})
+					}
+				}
+				return nil
+
+			case "cs", "CS":
+				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName {
+					return nil
+				}
+				sp, err := it.resolveColorSpaceByName(ops[len(ops)-1].tok.Str, resources)
+				if err != nil {
+					return err
+				}
+				if op == "cs" {
+					gs.fillSpace = sp
+					gs.fillColor = sp.ToSRGB(sp.DefaultComponents())
+				} else {
+					gs.strokeSpace = sp
+					gs.strokeColor = sp.ToSRGB(sp.DefaultComponents())
+				}
+				return nil
+
+			case "sc", "scn", "SC", "SCN":
+				isFill := op == "sc" || op == "scn"
+				sp := gs.strokeSpace
+				if isFill {
+					sp = gs.fillSpace
+				}
+				// Check for pattern name trailing operand
+				if len(ops) > 0 && ops[len(ops)-1].tok.Kind == cos.TokName {
+					return native.Decline("pattern colour space", native.FeatureTilingPattern)
+				}
+				n := sp.NumComponents()
+				if len(ops) >= n {
+					comps := make([]float32, n)
+					for i := 0; i < n; i++ {
+						if fv, ok := ops[len(ops)-n+i].asFloat(); ok {
+							comps[i] = float32(fv)
+						}
+					}
+					col := sp.ToSRGB(comps)
+					if isFill {
+						gs.fillColor = col
+					} else {
+						gs.strokeColor = col
+					}
+				}
+				return nil
+
+			// XObject invocation
+			case "Do":
+				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName {
+					return nil
+				}
+				name := ops[len(ops)-1].tok.Str
+				subItems, err := it.invokeXObject(name, resources, gs, depth)
+				if err != nil {
+					return err
+				}
+				items = append(items, subItems...)
+				return nil
+
+			// Text operators -> Stage 3
+			case "BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*", "Tj", "TJ", "'", "\"":
+				if op == "BT" || op == "Tj" || op == "TJ" || op == "'" || op == "\"" {
+					return it.requireFeature(native.FeatureText)
+				}
+				return nil
+
+			// Shading operator -> Stage 5
+			case "sh":
+				return native.Decline("shading operator sh", native.FeatureShading2)
+
+			default:
+				if compatDepth > 0 {
+					return nil
+				}
+				return native.Decline(fmt.Sprintf("unknown operator %q", op), native.FeatureUnknownOperator)
+			}
+		}()
+		ops = ops[:0]
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Ensure any unclosed clip scopes opened at this stream level are balanced
+	if gs.clipDepth > 0 {
+		popClipsTo(0, displaylist.SourceSpan{StreamObj: streamObj, Operator: "EOF"})
+	}
+	return items, nil
+}
+
+func (it *interpreter) applyExtGState(name string, resources cos.Dict, gs *graphicsState) error {
+	gsDictVal, ok := resources.Get("ExtGState")
+	if !ok {
+		return nil
+	}
+	rv, err := it.file.Resolve(it.ctx, gsDictVal)
+	if err != nil {
+		return err
+	}
+	gsMap, ok := rv.(cos.Dict)
+	if !ok {
+		return nil
+	}
+	entryVal, ok := gsMap.Get(name)
+	if !ok {
+		return nil
+	}
+	ev, err := it.file.Resolve(it.ctx, entryVal)
+	if err != nil {
+		return err
+	}
+	d, ok := ev.(cos.Dict)
+	if !ok {
+		return nil
+	}
+
+	if v, ok := d.Get("LW"); ok {
+		if fv, ok := it.resolveFloat(v); ok && fv >= 0 {
+			gs.stroke.Width = fv
+		}
+	}
+	if v, ok := d.Get("LC"); ok {
+		if iv, ok := it.resolveInt(v); ok && iv >= 0 && iv <= 2 {
+			gs.stroke.Cap = displaylist.LineCap(iv)
+		}
+	}
+	if v, ok := d.Get("LJ"); ok {
+		if iv, ok := it.resolveInt(v); ok && iv >= 0 && iv <= 2 {
+			gs.stroke.Join = displaylist.LineJoin(iv)
+		}
+	}
+	if v, ok := d.Get("ML"); ok {
+		if fv, ok := it.resolveFloat(v); ok && fv >= 1.0 {
+			gs.stroke.MiterLimit = fv
+		}
+	}
+	if v, ok := d.Get("D"); ok {
+		if dv, err := it.file.Resolve(it.ctx, v); err == nil {
+			if arr, ok := dv.(cos.Array); ok && len(arr) >= 2 {
+				if da, ok := arr[0].(cos.Array); ok {
+					var dashes []float64
+					for _, e := range da {
+						if fv, ok := it.resolveFloat(e); ok && fv >= 0 {
+							dashes = append(dashes, fv)
+						}
+					}
+					if len(dashes) > 0 {
+						if err := it.requireFeature(native.FeatureDash); err != nil {
+							return err
+						}
+					}
+					if ph, ok := it.resolveFloat(arr[1]); ok {
+						gs.stroke.DashArray = dashes
+						gs.stroke.DashPhase = ph
+					}
+				}
+			}
+		}
+	}
+
+	if v, ok := d.Get("CA"); ok {
+		if fv, ok := it.resolveFloat(v); ok {
+			if fv < 0.9999 {
+				if err := it.requireFeature(native.FeatureTransparency); err != nil {
+					return err
+				}
+			}
+			gs.strokeAlpha = color.Clamp01(float32(fv))
+		}
+	}
+	if v, ok := d.Get("ca"); ok {
+		if fv, ok := it.resolveFloat(v); ok {
+			if fv < 0.9999 {
+				if err := it.requireFeature(native.FeatureTransparency); err != nil {
+					return err
+				}
+			}
+			gs.fillAlpha = color.Clamp01(float32(fv))
+		}
+	}
+	if v, ok := d.Get("BM"); ok {
+		if bv, err := it.file.Resolve(it.ctx, v); err == nil {
+			if nm, ok := bv.(cos.Name); ok && nm != "Normal" && nm != "Compatible" {
+				if err := it.requireFeature(native.FeatureBlendMode); err != nil {
+					return err
+				}
+				gs.blend = displaylist.BlendMode(nm)
+			}
+		}
+	}
+	if v, ok := d.Get("SMask"); ok {
+		if sv, err := it.file.Resolve(it.ctx, v); err == nil {
+			if _, isDict := sv.(cos.Dict); isDict {
+				if err := it.requireFeature(native.FeatureSoftMask); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (it *interpreter) resolveColorSpaceByName(name string, resources cos.Dict) (color.Space, error) {
+	switch name {
+	case "DeviceGray", "G":
+		if err := it.requireFeature(native.FeatureDeviceGray); err != nil {
+			return nil, err
+		}
+		return color.DeviceGray(), nil
+	case "DeviceRGB", "RGB":
+		if err := it.requireFeature(native.FeatureDeviceRGB); err != nil {
+			return nil, err
+		}
+		return color.DeviceRGB(), nil
+	case "DeviceCMYK", "CMYK":
+		if err := it.requireFeature(native.FeatureDeviceCMYK); err != nil {
+			return nil, err
+		}
+		return color.DeviceCMYK(), nil
+	case "Pattern":
+		return nil, native.Decline("Pattern colour space", native.FeatureTilingPattern)
+	}
+
+	if csDictVal, ok := resources.Get("ColorSpace"); ok {
+		if rv, err := it.file.Resolve(it.ctx, csDictVal); err == nil {
+			if d, ok := rv.(cos.Dict); ok {
+				if entry, ok := d.Get(name); ok {
+					return it.resolveColorSpaceValue(entry)
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("native/content: unknown ColorSpace %q", name)
+}
+
+func (it *interpreter) resolveColorSpaceValue(v cos.Value) (color.Space, error) {
+	rv, err := it.file.Resolve(it.ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	switch cv := rv.(type) {
+	case cos.Name:
+		return it.resolveColorSpaceByName(string(cv), cos.Dict{})
+	case cos.Array:
+		if len(cv) == 0 {
+			return nil, errors.New("native/content: empty ColorSpace array")
+		}
+		head, err := it.file.Resolve(it.ctx, cv[0])
+		if err != nil {
+			return nil, err
+		}
+		nm, _ := head.(cos.Name)
+		switch string(nm) {
+		case "DeviceGray", "G":
+			return it.resolveColorSpaceByName("DeviceGray", cos.Dict{})
+		case "DeviceRGB", "RGB":
+			return it.resolveColorSpaceByName("DeviceRGB", cos.Dict{})
+		case "DeviceCMYK", "CMYK":
+			return it.resolveColorSpaceByName("DeviceCMYK", cos.Dict{})
+		case "CalGray":
+			return nil, native.Decline("CalGray", native.FeatureCalGray)
+		case "CalRGB":
+			return nil, native.Decline("CalRGB", native.FeatureCalRGB)
+		case "Lab":
+			return nil, native.Decline("Lab", native.FeatureLab)
+		case "ICCBased":
+			return nil, native.Decline("ICCBased", native.FeatureICC)
+		case "Indexed", "I":
+			return nil, native.Decline("Indexed", native.FeatureIndexed)
+		case "Separation":
+			return nil, native.Decline("Separation", native.FeatureSeparation)
+		case "DeviceN":
+			return nil, native.Decline("DeviceN", native.FeatureDeviceN)
+		case "Pattern":
+			return nil, native.Decline("Pattern", native.FeatureTilingPattern)
+		default:
+			return nil, fmt.Errorf("native/content: unsupported ColorSpace %q", nm)
+		}
+	default:
+		return nil, errors.New("native/content: invalid ColorSpace object")
+	}
+}
+
+func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS graphicsState, depth int) ([]displaylist.Item, error) {
+	xoDictVal, ok := resources.Get("XObject")
+	if !ok {
+		return nil, native.Decline("missing /XObject dictionary", native.FeatureUnknownOperator)
+	}
+	rv, err := it.file.Resolve(it.ctx, xoDictVal)
+	if err != nil {
+		return nil, err
+	}
+	xoDict, ok := rv.(cos.Dict)
+	if !ok {
+		return nil, errors.New("native/content: /XObject is not a dictionary")
+	}
+	targetVal, ok := xoDict.Get(name)
+	if !ok {
+		return nil, native.Decline(fmt.Sprintf("unknown XObject %q", name), native.FeatureUnknownOperator)
+	}
+	tv, err := it.file.Resolve(it.ctx, targetVal)
+	if err != nil {
+		return nil, err
+	}
+	st, ok := tv.(*cos.Stream)
+	if !ok {
+		return nil, errors.New("native/content: XObject is not a stream")
+	}
+
+	subtype := st.Dict.NameValue("Subtype")
+	switch subtype {
+	case "Form":
+		if err := it.requireFeature(native.FeatureFormXObject); err != nil {
+			return nil, err
+		}
+		if st.ObjID > 0 {
+			if it.activeForms[st.ObjID] {
+				return nil, fmt.Errorf("native/content: cycle detected in Form XObject %d", st.ObjID)
+			}
+			it.activeForms[st.ObjID] = true
+			defer delete(it.activeForms, st.ObjID)
+		}
+		if grpVal, hasGrp := st.Dict.Get("Group"); hasGrp {
+			if gr, err := it.file.Resolve(it.ctx, grpVal); err == nil {
+				if gd, ok := gr.(cos.Dict); ok && gd.NameValue("S") == "Transparency" {
+					if err := it.requireFeature(native.FeatureTransparencyGroup); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+
+		formGS := parentGS.clone()
+		if matVal, ok := st.Dict.Get("Matrix"); ok {
+			if m, ok := it.resolveMatrix(matVal); ok {
+				formGS.ctm = formGS.ctm.Mul(m)
+			}
+		}
+
+		formRes := resources
+		if rVal, ok := st.Dict.Get("Resources"); ok {
+			if rr, err := it.file.Resolve(it.ctx, rVal); err == nil {
+				if rd, ok := rr.(cos.Dict); ok {
+					formRes = rd
+				}
+			}
+		}
+
+		var out []displaylist.Item
+		hasBBoxClip := false
+		span := displaylist.SourceSpan{
+			StreamObj:    st.ObjID,
+			Operator:     "Do",
+			XObjectStack: append(slices.Clone(it.xobjectStack), name),
+		}
+		if bbVal, ok := st.Dict.Get("BBox"); ok {
+			if bb, ok := it.resolveRect(bbVal); ok && !bb.Empty() {
+				var clipPath displaylist.Path
+				nb := bb.Normalize()
+				clipPath.AddRect(nb.X0, nb.Y0, nb.Width(), nb.Height())
+				out = append(out, displaylist.Item{
+					Kind:   displaylist.ItemPushClip,
+					Source: span,
+					Clip: &displaylist.ClipScope{
+						Path: clipPath,
+						Rule: displaylist.FillNonZero,
+						CTM:  formGS.ctm,
+					},
+				})
+				hasBBoxClip = true
+			}
+		}
+
+		raw, err := it.file.DecodeStream(it.ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		it.xobjectStack = append(it.xobjectStack, name)
+		subItems, err := it.runStream(st.ObjID, raw, formRes, formGS, depth+1)
+		it.xobjectStack = it.xobjectStack[:len(it.xobjectStack)-1]
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, subItems...)
+		if hasBBoxClip {
+			out = append(out, displaylist.Item{
+				Kind:   displaylist.ItemPopClip,
+				Source: span,
+			})
+		}
+		return out, nil
+
+	case "Image":
+		return nil, native.Decline("Image XObject", native.FeatureImageRaw)
+
+	default:
+		return nil, native.Decline(fmt.Sprintf("XObject subtype %q", subtype), native.FeatureUnknownOperator)
+	}
+}
+
+func (it *interpreter) resolveFloat(v cos.Value) (float64, bool) {
+	rv, err := it.file.Resolve(it.ctx, v)
+	if err != nil {
+		return 0, false
+	}
+	return cos.AsFloat(rv)
+}
+
+func (it *interpreter) resolveInt(v cos.Value) (int64, bool) {
+	rv, err := it.file.Resolve(it.ctx, v)
+	if err != nil {
+		return 0, false
+	}
+	return cos.AsInt(rv)
+}
+
+func (it *interpreter) resolveMatrix(v cos.Value) (displaylist.Matrix, bool) {
+	rv, err := it.file.Resolve(it.ctx, v)
+	if err != nil {
+		return displaylist.Identity(), false
+	}
+	arr, ok := rv.(cos.Array)
+	if !ok || len(arr) != 6 {
+		return displaylist.Identity(), false
+	}
+	var m displaylist.Matrix
+	for i := 0; i < 6; i++ {
+		fv, ok := it.resolveFloat(arr[i])
+		if !ok {
+			return displaylist.Identity(), false
+		}
+		m[i] = fv
+	}
+	return m, true
+}
+
+func (it *interpreter) resolveRect(v cos.Value) (displaylist.Rect, bool) {
+	rv, err := it.file.Resolve(it.ctx, v)
+	if err != nil {
+		return displaylist.Rect{}, false
+	}
+	arr, ok := rv.(cos.Array)
+	if !ok || len(arr) != 4 {
+		return displaylist.Rect{}, false
+	}
+	var c [4]float64
+	for i := 0; i < 4; i++ {
+		fv, ok := it.resolveFloat(arr[i])
+		if !ok {
+			return displaylist.Rect{}, false
+		}
+		c[i] = fv
+	}
+	return displaylist.Rect{X0: c[0], Y0: c[1], X1: c[2], Y1: c[3]}, true
+}
+
+func clonePath(p displaylist.Path) displaylist.Path {
+	return displaylist.Path{
+		Verbs:  slices.Clone(p.Verbs),
+		Points: slices.Clone(p.Points),
+	}
+}
+
+func readOperandArray(lex *cos.Lexer, maxDepth int) ([]operand, error) {
+	if maxDepth <= 0 {
+		return nil, errors.New("native/content: operand array exceeds MaxDepth")
+	}
+	var out []operand
+	for {
+		t, err := lex.Next()
+		if err != nil {
+			return nil, err
+		}
+		if t.Kind == cos.TokEOF {
+			return nil, errors.New("native/content: unterminated operand array")
+		}
+		if t.Kind == cos.TokArrayEnd {
+			return out, nil
+		}
+		if t.Kind == cos.TokArrayStart {
+			sub, err := readOperandArray(lex, maxDepth-1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, operand{tok: t, array: sub})
+			continue
+		}
+		if t.Kind == cos.TokDictStart {
+			if err := skipInlineDict(lex, maxDepth-1); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if len(out) < 4096 {
+			out = append(out, operand{tok: t})
+		}
+	}
+}
+
+func skipInlineDict(lex *cos.Lexer, maxDepth int) error {
+	depth := 1
+	for depth > 0 {
+		t, err := lex.Next()
+		if err != nil {
+			return err
+		}
+		if t.Kind == cos.TokEOF {
+			return errors.New("native/content: unterminated inline dict")
+		}
+		if t.Kind == cos.TokDictStart {
+			depth++
+			if depth > maxDepth+1 {
+				return errors.New("native/content: inline dict exceeds MaxDepth")
+			}
+		} else if t.Kind == cos.TokDictEnd {
+			depth--
+		}
+	}
+	return nil
+}

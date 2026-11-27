@@ -46,19 +46,23 @@ func TestRendererSelectionAndProvenance(t *testing.T) {
 		t.Fatalf("Engine = %q, want native", res.Engine)
 	}
 
-	// 2. Stage-2 vector page declines in EngineNative under strict, and falls back
-	// to EnginePDFium in EngineAuto under safe while recording Declined provenance.
-	natVec, err := render.Open(render.EngineNative, "11-vector-fills.pdf", vecFills, native.StrictProfile())
+	// 2. Policy-denied feature declines in EngineNative, and falls back to
+	// EnginePDFium in EngineAuto when AllowPDFiumFallback=true while recording Declined provenance.
+	denyVec := native.StrictProfile()
+	denyVec.DenyFeatures = []native.Feature{native.FeaturePathFill}
+	natVec, err := render.Open(render.EngineNative, "11-vector-fills.pdf", vecFills, denyVec)
 	if err != nil {
 		t.Fatalf("Open(native, vec): %v", err)
 	}
 	defer natVec.Close()
 	var dec *native.DeclinedError
 	if _, err := natVec.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
-		t.Fatalf("expected DeclinedError from EngineNative on vector page, got %v", err)
+		t.Fatalf("expected DeclinedError from EngineNative on denied feature, got %v", err)
 	}
 
-	autoVec, err := render.Open(render.EngineAuto, "11-vector-fills.pdf", vecFills, safeProf)
+	safeDeny := safeProf
+	safeDeny.DenyFeatures = []native.Feature{native.FeaturePathFill}
+	autoVec, err := render.Open(render.EngineAuto, "11-vector-fills.pdf", vecFills, safeDeny)
 	if err != nil {
 		t.Fatalf("Open(auto, vec): %v", err)
 	}

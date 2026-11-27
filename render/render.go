@@ -20,13 +20,14 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"math"
 
 	"nimbleterminal.dev/ntpdf"
 	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/content"
 	"nimbleterminal.dev/ntpdf/native/displaylist"
 	"nimbleterminal.dev/ntpdf/native/doc"
 	"nimbleterminal.dev/ntpdf/native/inventory"
+	"nimbleterminal.dev/ntpdf/native/raster"
 )
 
 // Engine selects the PDF rendering implementation.
@@ -211,13 +212,7 @@ func (r *nativeRenderer) DisplayList(ctx context.Context, pageNum int) (displayl
 			return displaylist.Page{}, native.Decline("unsupported or disallowed page features", dec...)
 		}
 	}
-	pg := st.Pages[pageNum-1]
-	return displaylist.Page{
-		PageNum:  pageNum,
-		MediaBox: pg.MediaBox,
-		CropBox:  pg.CropBox,
-		Rotation: pg.Rotation,
-	}, nil
+	return content.InterpretPage(ctx, r.doc, pageNum, r.profile)
 }
 
 func (r *nativeRenderer) RenderPage(ctx context.Context, pageNum int, opts Options) (Result, error) {
@@ -255,33 +250,9 @@ func (r *nativeRenderer) RenderPage(ctx context.Context, pageNum int, opts Optio
 
 func (r *nativeRenderer) Close() error { return nil }
 
-// rasterizeDisplayList rasterizes a displaylist.Page at opts.DPI.
-// In Stage 1 only empty display lists (blank pages) reach here; any non-empty
-// Item declines until Stage 2+ rasterization lands.
+// rasterizeDisplayList rasterizes a displaylist.Page at opts.DPI using native/raster.
 func rasterizeDisplayList(ctx context.Context, dl displaylist.Page, opts Options, budget native.Budget) (*image.RGBA, error) {
-	if len(dl.Items) > 0 {
-		return nil, native.Decline("display-list rasterizer not yet enabled", native.FeaturePathFill)
-	}
-	dpi := opts.effectiveDPI()
-	wPt, hPt := dl.RotatedSizePoints()
-	if wPt <= 0 || hPt <= 0 || math.IsNaN(wPt) || math.IsNaN(hPt) || math.IsInf(wPt, 0) || math.IsInf(hPt, 0) {
-		return nil, errors.New("invalid PDF page dimensions")
-	}
-	scale := float64(dpi) / 72.0
-	wPx := max(1, int(math.Ceil(wPt*scale)))
-	hPx := max(1, int(math.Ceil(hPt*scale)))
-	if budget.MaxImagePixels > 0 && int64(wPx)*int64(hPx) > budget.MaxImagePixels {
-		maxScale := math.Sqrt(float64(budget.MaxImagePixels) / (wPt * hPt))
-		wPx = max(1, int(math.Ceil(wPt*maxScale)))
-		hPx = max(1, int(math.Ceil(hPt*maxScale)))
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, wPx, hPx))
-	bg := opts.effectiveBackground()
-	draw.Draw(dst, dst.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
-	return dst, nil
+	return raster.RenderPage(ctx, dl, opts.effectiveDPI(), opts.effectiveBackground(), budget)
 }
 
 // autoRenderer tries native first and falls back to pdfium on DeclinedError
