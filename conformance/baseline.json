@@ -1,3 +1,17 @@
 {
-  "passing_pages": []
+  "passing_pages": [
+    "micro/01-blank#1",
+    "micro/02-boxes-rotation#1",
+    "micro/02-boxes-rotation#2",
+    "micro/02-boxes-rotation#3",
+    "micro/03-outlines-links#1",
+    "micro/03-outlines-links#2",
+    "micro/04-filters-lossless#1",
+    "micro/05-xref-objstm#1",
+    "micro/06-incremental-update#1",
+    "micro/06-incremental-update#2",
+    "micro/07-crypt-rc4-empty#1",
+    "micro/08-crypt-aes128-empty#1",
+    "micro/09-crypt-aes256-empty#1"
+  ]
 }

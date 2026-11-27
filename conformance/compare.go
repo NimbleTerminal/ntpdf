@@ -348,7 +348,14 @@ func CompareStructure(got, want doc.Structure) []string {
 	for i := 0; i < want.PageCount && i < len(got.Pages) && i < len(want.Pages); i++ {
 		gp, wp := got.Pages[i], want.Pages[i]
 		p := fmt.Sprintf("page %d", i+1)
-		if !rectApproxEqual(gp.MediaBox, wp.MediaBox, 0.05) {
+		if wp.MediaBoxUnset {
+			// PDFium's C API does not expose an ancestor /Pages /MediaBox when a leaf
+			// /CropBox overrides it; verify that got.MediaBox intersected with got.CropBox
+			// equals PDFium's effective bounding box.
+			if inter := gp.MediaBox.Intersect(gp.CropBox); !rectApproxEqual(inter, wp.CropBox, 0.05) {
+				diffs = append(diffs, fmt.Sprintf("%s MediaBox∩CropBox: got %v, want %v", p, inter, wp.CropBox))
+			}
+		} else if !rectApproxEqual(gp.MediaBox, wp.MediaBox, 0.05) {
 			diffs = append(diffs, fmt.Sprintf("%s MediaBox: got %v, want %v", p, gp.MediaBox, wp.MediaBox))
 		}
 		if !rectApproxEqual(gp.CropBox, wp.CropBox, 0.05) {

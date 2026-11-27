@@ -54,12 +54,13 @@ type Metadata struct {
 
 // PageInfo holds resolved structural attributes for a single 1-indexed page.
 type PageInfo struct {
-	PageNum  int              `json:"page_num"` // 1-indexed
-	ObjectID int              `json:"object_id"`
-	MediaBox displaylist.Rect `json:"media_box"`
-	CropBox  displaylist.Rect `json:"crop_box"` // Effective CropBox (equals MediaBox when not separately specified)
-	Rotation int              `json:"rotation"` // Normalized to 0, 90, 180, or 270
-	Links    []Link           `json:"links,omitempty"`
+	PageNum       int              `json:"page_num"` // 1-indexed
+	ObjectID      int              `json:"object_id"`
+	MediaBox      displaylist.Rect `json:"media_box"`
+	MediaBoxUnset bool             `json:"media_box_unset,omitempty"` // Set by PDFium oracle when leaf /MediaBox is inherited and masked by leaf /CropBox
+	CropBox       displaylist.Rect `json:"crop_box"`                  // Effective CropBox (MediaBox ∩ CropBox)
+	Rotation      int              `json:"rotation"`                  // Normalized to 0, 90, 180, or 270
+	Links         []Link           `json:"links,omitempty"`
 }
 
 // Structure summarizes the document-level and per-page structural properties

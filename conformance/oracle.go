@@ -37,7 +37,7 @@ import (
 
 // PDFiumOracleVersion identifies the exact PDFium WASM engine + oracle schema
 // version used for disk-cache keys.
-const PDFiumOracleVersion = "pdfium-8111-v1"
+const PDFiumOracleVersion = "pdfium-8111-v2"
 
 // StandardDPIs are the fixed resolutions rendered for every page in the harness.
 var StandardDPIs = []int{72, 150}
@@ -267,7 +267,24 @@ func evaluatePDFium(ctx context.Context, name string, data []byte, dpis []int) (
 			},
 		}
 
-		mb := displaylist.Rect{X0: 0, Y0: 0, X1: 612, Y1: 792}
+		// Note: PDFium's FPDFPage_GetMediaBox and FPDFPage_GetCropBox inspect ONLY
+		// the leaf /Page dictionary and fail when /MediaBox is inherited from /Pages,
+		// whereas FPDF_GetPageBoundingBox resolves the full inherited MediaBox ∩ CropBox.
+		bbox := displaylist.Rect{X0: 0, Y0: 0, X1: 612, Y1: 792}
+		if bbResp, bberr := inst.FPDF_GetPageBoundingBox(&requests.FPDF_GetPageBoundingBox{Page: pgReq}); bberr == nil {
+			r := displaylist.Rect{
+				X0: float64(bbResp.Rect.Left),
+				Y0: float64(bbResp.Rect.Bottom),
+				X1: float64(bbResp.Rect.Right),
+				Y1: float64(bbResp.Rect.Top),
+			}.Normalize()
+			if !r.Empty() {
+				bbox = r
+			}
+		}
+
+		var hasLeafMedia, hasLeafCrop bool
+		mb := bbox
 		if mbResp, merr := inst.FPDFPage_GetMediaBox(&requests.FPDFPage_GetMediaBox{Page: pgReq}); merr == nil {
 			r := displaylist.Rect{
 				X0: float64(mbResp.Left),
@@ -277,10 +294,11 @@ func evaluatePDFium(ctx context.Context, name string, data []byte, dpis []int) (
 			}.Normalize()
 			if !r.Empty() {
 				mb = r
+				hasLeafMedia = true
 			}
 		}
 
-		cb := mb
+		cb := bbox
 		if cbResp, cerr := inst.FPDFPage_GetCropBox(&requests.FPDFPage_GetCropBox{Page: pgReq}); cerr == nil {
 			r := displaylist.Rect{
 				X0: float64(cbResp.Left),
@@ -289,11 +307,17 @@ func evaluatePDFium(ctx context.Context, name string, data []byte, dpis []int) (
 				Y1: float64(cbResp.Top),
 			}.Normalize()
 			if !r.Empty() {
-				if inter := mb.Intersect(r); !inter.Empty() {
-					cb = inter
+				hasLeafCrop = true
+				if hasLeafMedia {
+					if inter := mb.Intersect(r); !inter.Empty() {
+						cb = inter
+					}
+				} else {
+					cb = bbox
 				}
 			}
 		}
+		mediaUnset := !hasLeafMedia && hasLeafCrop
 
 		rot := 0
 		if rotResp, rerr := inst.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{Page: pgReq}); rerr == nil {
@@ -309,11 +333,12 @@ func evaluatePDFium(ctx context.Context, name string, data []byte, dpis []int) (
 
 		links := extractPDFiumLinks(inst, docRef, pgReq)
 		pinfo := doc.PageInfo{
-			PageNum:  pageNum,
-			MediaBox: mb,
-			CropBox:  cb,
-			Rotation: rot,
-			Links:    links,
+			PageNum:       pageNum,
+			MediaBox:      mb,
+			MediaBoxUnset: mediaUnset,
+			CropBox:       cb,
+			Rotation:      rot,
+			Links:         links,
 		}
 		structPages[idx] = pinfo
 

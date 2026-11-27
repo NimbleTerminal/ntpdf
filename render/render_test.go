@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Neomantra Corp
+// SPDX-License-Identifier: MIT
+
+package render_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/render"
+)
+
+func TestRendererSelectionAndProvenance(t *testing.T) {
+	ctx := context.Background()
+	microDir := filepath.Join("..", "conformance", "testdata", "micro")
+
+	blank, err := os.ReadFile(filepath.Join(microDir, "01-blank.pdf"))
+	if err != nil {
+		t.Fatalf("read 01-blank.pdf: %v", err)
+	}
+	vecFills, err := os.ReadFile(filepath.Join(microDir, "11-vector-fills.pdf"))
+	if err != nil {
+		t.Fatalf("read 11-vector-fills.pdf: %v", err)
+	}
+	jsXFA, err := os.ReadFile(filepath.Join(microDir, "24-declined-js-xfa.pdf"))
+	if err != nil {
+		t.Fatalf("read 24-declined-js-xfa.pdf: %v", err)
+	}
+
+	// 1. Supported Stage-1 blank page in EngineAuto uses EngineNative directly.
+	safeProf, _ := native.BuiltinProfile("safe")
+	autoBlank, err := render.Open(render.EngineAuto, "01-blank.pdf", blank, safeProf)
+	if err != nil {
+		t.Fatalf("Open(auto, blank): %v", err)
+	}
+	defer autoBlank.Close()
+	res, err := autoBlank.RenderPage(ctx, 1, render.Options{DPI: 72})
+	if err != nil {
+		t.Fatalf("RenderPage(auto, blank): %v", err)
+	}
+	if res.Engine != render.EngineNative {
+		t.Fatalf("Engine = %q, want native", res.Engine)
+	}
+
+	// 2. Stage-2 vector page declines in EngineNative under strict, and falls back
+	// to EnginePDFium in EngineAuto under safe while recording Declined provenance.
+	natVec, err := render.Open(render.EngineNative, "11-vector-fills.pdf", vecFills, native.StrictProfile())
+	if err != nil {
+		t.Fatalf("Open(native, vec): %v", err)
+	}
+	defer natVec.Close()
+	var dec *native.DeclinedError
+	if _, err := natVec.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
+		t.Fatalf("expected DeclinedError from EngineNative on vector page, got %v", err)
+	}
+
+	autoVec, err := render.Open(render.EngineAuto, "11-vector-fills.pdf", vecFills, safeProf)
+	if err != nil {
+		t.Fatalf("Open(auto, vec): %v", err)
+	}
+	defer autoVec.Close()
+	fbRes, err := autoVec.RenderPage(ctx, 1, render.Options{DPI: 72})
+	if err != nil {
+		t.Fatalf("RenderPage(auto fallback): %v", err)
+	}
+	if fbRes.Engine != render.EnginePDFium || fbRes.Declined == nil {
+		t.Fatalf("expected EnginePDFium with recorded Declined reason, got Engine=%q Declined=%v", fbRes.Engine, fbRes.Declined)
+	}
+
+	// 3. Active content (JS/XFA) under safe profile (RefuseActiveContent=true)
+	// MUST NOT fall back to PDFium even though AllowPDFiumFallback=true!
+	autoJS, err := render.Open(render.EngineAuto, "24-declined-js-xfa.pdf", jsXFA, safeProf)
+	if err != nil {
+		t.Fatalf("Open(auto, jsXFA): %v", err)
+	}
+	defer autoJS.Close()
+	if _, err := autoJS.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
+		t.Fatalf("expected RefuseActiveContent to block PDFium fallback on JS/XFA doc, got %v", err)
+	}
+}

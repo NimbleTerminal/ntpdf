@@ -74,3 +74,21 @@ composite rendered bitmaps over opaque white (`#FFFFFF`) by default (matching
 standard PDF viewer paper backdrop and `ntpicture` light-page presentation),
 ensuring pages with and without transparency groups compare in an identical
 opaque colour space.
+
+---
+
+## 2026-11-27 — Inherited `/MediaBox` vs `FPDFPage_GetMediaBox` in PDFium C API
+
+### Context
+Per ISO 32000-2 §7.7.3.4 (Table 31), `/MediaBox` and `/CropBox` are inheritable
+attributes that may be placed on an intermediate `/Pages` dictionary and omitted
+from leaf `/Page` dictionaries. PDFium's C export `FPDFPage_GetMediaBox(page)`
+(`fpdf_transformpage.cpp`) reads only the direct `"MediaBox"` entry on the leaf
+`/Page` dictionary and returns `false` whenever `/MediaBox` is inherited, whereas
+`FPDF_GetPageBoundingBox(page)` resolves the full inherited `MediaBox ∩ CropBox`.
+
+### Decision
+`conformance/oracle.go` (`pdfium-8111-v2`) queries `FPDF_GetPageBoundingBox` in
+addition to `FPDFPage_GetMediaBox` and `FPDFPage_GetCropBox`, using
+`FPDF_GetPageBoundingBox` when `/MediaBox` is inherited on `/Pages` so structure
+comparison validates inherited page geometry accurately.
