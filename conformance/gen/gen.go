@@ -308,6 +308,44 @@ func allSpecs() []FixtureSpec {
 			Notes: "Stage 3 micro-fixture: embedded PostScript Type 1 (/FontFile) and raw CFF (/FontFile3 /Type1C) fonts",
 			Build: build27TextType1AndCFF,
 		},
+		{
+			ID:   "micro/28-image-ccitt-smask",
+			File: "28-image-ccitt-smask.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureCCITT,
+				native.FeatureImageSMask,
+				native.FeatureImageRaw,
+				native.FeaturePathFill,
+				native.FeatureDeviceGray,
+				native.FeatureDeviceRGB,
+			},
+			Notes: "Stage 4 micro-fixture: CCITTFaxDecode Group 4 bi-level XObject and RGBA Image XObject with /SMask alpha ramp",
+			Build: build28ImageCCITTAndSMask,
+		},
+		{
+			ID:   "micro/29-color-cie-spot-funcs",
+			File: "29-color-cie-spot-funcs.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureCalGray,
+				native.FeatureCalRGB,
+				native.FeatureICC,
+				native.FeatureSeparation,
+				native.FeatureDeviceN,
+				native.FeatureFunc0,
+				native.FeatureFunc2,
+				native.FeatureFunc3,
+				native.FeatureFunc4,
+				native.FeatureDCT,
+				native.FeatureDCTCMYK,
+				native.FeaturePathFill,
+				native.FeatureDeviceRGB,
+				native.FeatureDeviceCMYK,
+			},
+			Notes: "Stage 4 micro-fixture: CalGray, CalRGB, ICCBased Matrix+TRC, Separation/DeviceN with Functions 0/2/3/4, and CMYK DCT JPEG",
+			Build: build29ColorCIESpotAndFuncs,
+		},
 	}
 }
 
@@ -1274,6 +1312,256 @@ func buildMinimalCFF() []byte {
 	full.Write(csIdx)
 	full.Write(privBytes)
 	return full.Bytes()
+}
+
+func build28ImageCCITTAndSMask() []byte {
+	// 16x16 Group 4 CCITT vertical stripe (4 white, 8 black, 4 white):
+	// Row 0: H-mode ("001") + white(4) ("1011") + black(8) ("000101") + V0 ("1")
+	// Rows 1..15: 3x V0 ("111") per row = 45 "1" bits
+	// EOFB: two 12-bit EOLs ("000000000001000000000001")
+	bitStr := "001" + "1011" + "000101" + "1" + strings.Repeat("111", 15) + "000000000001000000000001"
+	var bw msbBitWriter
+	for i := 0; i < len(bitStr); i++ {
+		if bitStr[i] == '1' {
+			bw.writeBits(1, 1)
+		} else {
+			bw.writeBits(0, 1)
+		}
+	}
+	ccittData := bw.bytes()
+
+	// 16x16 orange-red RGB image + 16x16 DeviceGray horizontal alpha gradient /SMask
+	rgbPix := make([]byte, 16*16*3)
+	smaskPix := make([]byte, 16*16)
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			off := (y*16 + x) * 3
+			rgbPix[off+0] = 230
+			rgbPix[off+1] = 65
+			rgbPix[off+2] = 35
+			smaskPix[y*16+x] = byte(x * 17)
+		}
+	}
+
+	content := strings.Join([]string{
+		"0.85 0.92 0.98 rg 12 12 176 156 re f",
+		"q 68 0 0 68 22 56 cm /ImFax Do Q",
+		"0.15 0.65 0.45 rg 108 56 68 68 re f",
+		"q 68 0 0 68 108 56 cm /ImRGBA Do Q",
+	}, "\n")
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 180] /Resources << /XObject << /ImFax 4 0 R /ImRGBA 5 0 R >> >> /Contents 7 0 R >>")
+	d.addStream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 16 /Rows 16 >>", ccittData)
+	d.addStream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R", rgbPix)
+	d.addStream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8", smaskPix)
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build29ColorCIESpotAndFuncs() []byte {
+	iccProfile := buildMinimalSRGBICCProfile()
+	cmykJPEG := buildSolidCMYKJPEG(190, 40, 80, 15)
+	// Type 0 2x2x3 RGB table for 2-ink DeviceN [/Teal /Amber]:
+	// (0,0)=white, (1,0)=teal, (0,1)=amber, (1,1)=forest
+	func0Samples := []byte{
+		255, 255, 255,
+		20, 155, 175,
+		235, 165, 30,
+		25, 115, 65,
+	}
+	func4Calc := []byte("{ dup 0.85 mul exch dup 0.25 mul exch 0.55 mul }")
+
+	content := strings.Join([]string{
+		"/CSCalG cs 0.55 sc 15 110 45 50 re f",
+		"/CSCalRGB cs 0.25 0.65 0.85 sc 70 110 45 50 re f",
+		"/CSICC cs 0.85 0.35 0.25 sc 125 110 45 50 re f",
+		"/CSSep4 cs 0.80 scn 15 35 35 55 re f",
+		"/CSSep3 cs 0.75 scn 60 35 35 55 re f",
+		"/CSDevN cs 0.85 0.65 scn 105 35 35 55 re f",
+		"q 35 0 0 55 150 35 cm /ImCMYK Do Q",
+	}, "\n")
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 180] /Resources << /ColorSpace << " +
+		"/CSCalG [/CalGray << /WhitePoint [0.9505 1.0 1.089] /Gamma 2.2 >>] " +
+		"/CSCalRGB [/CalRGB << /WhitePoint [0.9505 1.0 1.089] /Gamma [2.2 2.2 2.2] >>] " +
+		"/CSICC [/ICCBased 4 0 R] " +
+		"/CSSep4 [/Separation /SpotBerry /DeviceRGB 5 0 R] " +
+		"/CSSep3 [/Separation /SpotStitch /DeviceRGB 6 0 R] " +
+		"/CSDevN [/DeviceN [/Teal /Amber] /DeviceRGB 7 0 R] " +
+		">> /XObject << /ImCMYK 8 0 R >> >> /Contents 9 0 R >>")
+	d.addStream("/N 3 /Alternate /DeviceRGB", iccProfile)
+	d.addStream("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]", func4Calc)
+	d.addObj("<< /FunctionType 3 /Domain [0 1] /Range [0 1 0 1 0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [ " +
+		"<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.9 0.6 0.2] /N 1 >> " +
+		"<< /FunctionType 2 /Domain [0 1] /C0 [0.9 0.6 0.2] /C1 [0.2 0.5 0.85] /N 1 >> ] >>")
+	d.addStream("/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8", func0Samples)
+	d.addStream("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Decode [1 0 1 0 1 0 1 0] /Filter /DCTDecode", cmykJPEG)
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func buildMinimalSRGBICCProfile() []byte {
+	s15f16 := func(v float64) [4]byte {
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], uint32(int32(v*65536.0+0.5)))
+		return b
+	}
+	xyzTag := func(x, y, z float64) []byte {
+		var b [20]byte
+		copy(b[0:4], "XYZ ")
+		xb, yb, zb := s15f16(x), s15f16(y), s15f16(z)
+		copy(b[8:12], xb[:])
+		copy(b[12:16], yb[:])
+		copy(b[16:20], zb[:])
+		return b[:]
+	}
+	// Gamma 2.2 u8Fixed8Number curve tag: count=1, value = round(2.2 * 256) = 563
+	curvTag := []byte{'c', 'u', 'r', 'v', 0, 0, 0, 0, 0, 0, 0, 1, 0x02, 0x33, 0, 0}
+	descTag := make([]byte, 96)
+	copy(descTag[0:4], "desc")
+	binary.BigEndian.PutUint32(descTag[8:12], 5)
+	copy(descTag[12:17], "sRGB\x00")
+	cprtTag := []byte("text\x00\x00\x00\x00CC0\x00")
+
+	type tagSpec struct {
+		sig  string
+		data []byte
+	}
+	// D50-adapted sRGB primary XYZ columns (IEC 61966-2-1 / ICC sRGB v2)
+	tags := []tagSpec{
+		{"desc", descTag},
+		{"cprt", cprtTag},
+		{"wtpt", xyzTag(0.96420, 1.00000, 0.82491)},
+		{"rXYZ", xyzTag(0.43607, 0.22250, 0.01393)},
+		{"gXYZ", xyzTag(0.38508, 0.71687, 0.09710)},
+		{"bXYZ", xyzTag(0.14305, 0.06062, 0.71388)},
+		{"rTRC", curvTag},
+		{"gTRC", curvTag},
+		{"bTRC", curvTag},
+	}
+
+	dataStart := 128 + 4 + len(tags)*12
+	var body bytes.Buffer
+	offsets := make([]int, len(tags))
+	sizes := make([]int, len(tags))
+	for i, t := range tags {
+		for body.Len()%4 != 0 {
+			body.WriteByte(0)
+		}
+		offsets[i] = dataStart + body.Len()
+		sizes[i] = len(t.data)
+		body.Write(t.data)
+	}
+	for body.Len()%4 != 0 {
+		body.WriteByte(0)
+	}
+	totalSize := dataStart + body.Len()
+
+	var prof bytes.Buffer
+	hdr := make([]byte, 128)
+	binary.BigEndian.PutUint32(hdr[0:4], uint32(totalSize))
+	hdr[8] = 2
+	hdr[9] = 0x10 // ICC v2.1
+	copy(hdr[12:16], "mntr")
+	copy(hdr[16:20], "RGB ")
+	copy(hdr[20:24], "XYZ ")
+	hdr[25] = 1
+	hdr[27] = 1
+	copy(hdr[36:40], "acsp")
+	wtX, wtY, wtZ := s15f16(0.96420), s15f16(1.00000), s15f16(0.82491)
+	copy(hdr[68:72], wtX[:])
+	copy(hdr[72:76], wtY[:])
+	copy(hdr[76:80], wtZ[:])
+	prof.Write(hdr)
+
+	_ = binary.Write(&prof, binary.BigEndian, uint32(len(tags)))
+	for i, t := range tags {
+		prof.WriteString(t.sig)
+		_ = binary.Write(&prof, binary.BigEndian, uint32(offsets[i]))
+		_ = binary.Write(&prof, binary.BigEndian, uint32(sizes[i]))
+	}
+	prof.Write(body.Bytes())
+	return prof.Bytes()
+}
+
+// buildSolidCMYKJPEG constructs a deterministic 8x8 4-component Baseline DCT
+// JPEG with an Adobe APP14 (transform=0 inverted CMYK) marker.
+func buildSolidCMYKJPEG(cInk, mInk, yInk, kInk byte) []byte {
+	var out bytes.Buffer
+	// SOI
+	out.Write([]byte{0xFF, 0xD8})
+	// APP14 Adobe segment (length 14, transform 0 = inverted CMYK)
+	out.Write([]byte{0xFF, 0xEE, 0x00, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0})
+	// DQT (table 0, all 1s)
+	out.Write([]byte{0xFF, 0xDB, 0x00, 67, 0x00})
+	for i := 0; i < 64; i++ {
+		out.WriteByte(1)
+	}
+	// SOF0 (8x8, 4 components C/M/Y/K, 1x1 sampling, quant table 0)
+	out.Write([]byte{
+		0xFF, 0xC0, 0x00, 20, 8, 0, 8, 0, 8, 4,
+		1, 0x11, 0,
+		2, 0x11, 0,
+		3, 0x11, 0,
+		4, 0x11, 0,
+	})
+	// DHT DC table 0: 12 categories (0..11), all length 4 (codes 0000..1011)
+	out.Write([]byte{0xFF, 0xC4, 0x00, 31, 0x00})
+	countsDC := [16]byte{0, 0, 0, 12}
+	out.Write(countsDC[:])
+	out.Write([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+	// DHT AC table 0: 1 symbol (0x00 EOB) at length 1 (code '0')
+	out.Write([]byte{0xFF, 0xC4, 0x00, 20, 0x10})
+	countsAC := [16]byte{1}
+	out.Write(countsAC[:])
+	out.WriteByte(0x00)
+	// SOS
+	out.Write([]byte{0xFF, 0xDA, 0x00, 14, 4, 1, 0x00, 2, 0x00, 3, 0x00, 4, 0x00, 0, 63, 0})
+
+	// Encode 4 8x8 DC-only blocks for inverted Adobe CMYK values (255 - ink)
+	var scan msbBitWriter
+	samples := [4]byte{255 - cInk, 255 - mInk, 255 - yInk, 255 - kInk}
+	for _, sv := range samples {
+		dc := 8 * (int(sv) - 128)
+		if dc == 0 {
+			scan.writeBits(0, 4) // DC category 0
+		} else {
+			absDC := dc
+			if absDC < 0 {
+				absDC = -absDC
+			}
+			cat := 0
+			for tmp := absDC; tmp > 0; tmp >>= 1 {
+				cat++
+			}
+			scan.writeBits(uint32(cat), 4) // 4-bit Huffman code == cat
+			mag := uint32(dc)
+			if dc < 0 {
+				mag = uint32(dc + (1 << cat) - 1)
+			}
+			scan.writeBits(mag, cat)
+		}
+		scan.writeBits(0, 1) // AC EOB ('0')
+	}
+	if scan.bits > 0 {
+		pad := 8 - scan.bits
+		scan.writeBits((1<<pad)-1, pad)
+	}
+	for _, b := range scan.out {
+		out.WriteByte(b)
+		if b == 0xFF {
+			out.WriteByte(0x00)
+		}
+	}
+	// EOI
+	out.Write([]byte{0xFF, 0xD9})
+	return out.Bytes()
 }
 
 func zlibCompress(src []byte) []byte {

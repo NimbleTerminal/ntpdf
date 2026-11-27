@@ -928,7 +928,7 @@ func (f *File) extractFilterSteps(ctx context.Context, d Dict) ([]filter.Step, [
 		if i < len(parmsList) {
 			pd = parmsList[i]
 		}
-		fp := extractSingleFilterParams(pd)
+		fp := ExtractSingleFilterParams(pd)
 		steps[i] = filter.Step{Name: nm, Params: fp}
 		if feat, ok := filter.FeatureForFilter(nm, fp); ok {
 			feats = append(feats, feat)
@@ -940,13 +940,15 @@ func (f *File) extractFilterSteps(ctx context.Context, d Dict) ([]filter.Step, [
 	return steps, native.NormalizeFeatures(feats), nil
 }
 
-func extractSingleFilterParams(d Dict) filter.Params {
+// ExtractSingleFilterParams parses a /DecodeParms dictionary into filter.Params.
+func ExtractSingleFilterParams(d Dict) filter.Params {
 	var p filter.Params
 	if v, ok := d.IntValue("Predictor"); ok {
 		p.Predictor = int(v)
 	}
 	if v, ok := d.IntValue("Columns"); ok {
 		p.Columns = int(v)
+		p.HasColumns = true
 	}
 	if v, ok := d.IntValue("Colors"); ok {
 		p.Colors = int(v)
@@ -961,7 +963,111 @@ func extractSingleFilterParams(d Dict) filter.Params {
 	if nm := d.NameValue("Name"); nm != "" {
 		p.CryptName = nm
 	}
+	if v, ok := d.IntValue("K"); ok {
+		p.K = int(v)
+	}
+	if b, ok := d.BoolValue("EndOfLine"); ok {
+		p.EndOfLine = b
+	}
+	if b, ok := d.BoolValue("EncodedByteAlign"); ok {
+		p.EncodedByteAlign = b
+	}
+	if b, ok := d.BoolValue("EndOfBlock"); ok {
+		p.EndOfBlock = b
+		p.HasEndOfBlock = true
+	}
+	if b, ok := d.BoolValue("BlackIs1"); ok {
+		p.BlackIs1 = b
+	}
+	if v, ok := d.IntValue("Rows"); ok {
+		p.Rows = int(v)
+	}
+	if v, ok := d.IntValue("DamagedRowsBeforeError"); ok {
+		p.DamagedRowsBeforeError = int(v)
+	}
+	if v, ok := d.IntValue("ColorTransform"); ok {
+		p.ColorTransform = int(v)
+		p.HasColorTransform = true
+	}
 	return p
+}
+
+// DecodeImageStream decrypts st (when applicable) and runs all stream filters
+// except a trailing image-specific codec (DCTDecode, JBIG2Decode, or JPXDecode),
+// returning the decoded payload alongside any trailing codec name and params.
+func (f *File) DecodeImageStream(ctx context.Context, st *Stream, profile native.Profile) ([]byte, string, filter.Params, error) {
+	if st == nil {
+		return nil, "", filter.Params{}, nil
+	}
+	f.mu.Lock()
+	steps, _, err := f.extractFilterSteps(ctx, st.Dict)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, "", filter.Params{}, err
+	}
+
+	// If CCITT omits /Columns or /Rows in /DecodeParms, inherit Image /Width and /Height
+	imgW, _ := st.Dict.IntValue("Width")
+	imgH, _ := st.Dict.IntValue("Height")
+	for i := range steps {
+		if steps[i].Name == "CCITTFaxDecode" || steps[i].Name == "CCF" {
+			if !steps[i].Params.HasColumns && imgW > 0 {
+				steps[i].Params.Columns = int(imgW)
+				steps[i].Params.HasColumns = true
+			}
+			if steps[i].Params.Rows == 0 && imgH > 0 {
+				steps[i].Params.Rows = int(imgH)
+			}
+		}
+	}
+
+	// Check all filter & predictor gates up front
+	var declined []native.Feature
+	for _, s := range steps {
+		if feat, ok := filter.FeatureForFilter(s.Name, s.Params); ok && !profile.SupportsAndAllows(feat) {
+			declined = append(declined, feat)
+		}
+		if pfeat, ok := filter.FeatureForPredictor(s.Params); ok && !profile.SupportsAndAllows(pfeat) {
+			declined = append(declined, pfeat)
+		}
+	}
+	if len(declined) > 0 {
+		return nil, "", filter.Params{}, native.Decline("unsupported or disallowed image stream filter", declined...)
+	}
+
+	hasIdentityCrypt := false
+	for _, s := range steps {
+		if s.Name == "Crypt" && s.Params.Effective().CryptName == "Identity" {
+			hasIdentityCrypt = true
+			break
+		}
+	}
+
+	raw := st.Raw
+	if f.cryptHandler != nil {
+		raw, err = f.cryptHandler.DecryptStream(st.ObjID, st.Gen, raw, false, hasIdentityCrypt)
+		if err != nil {
+			return nil, "", filter.Params{}, err
+		}
+	}
+
+	var terminal string
+	var termParms filter.Params
+	pipeSteps := steps
+	if len(steps) > 0 {
+		last := steps[len(steps)-1]
+		switch last.Name {
+		case "DCTDecode", "DCT", "JBIG2Decode", "JPXDecode":
+			terminal = last.Name
+			termParms = last.Params
+			pipeSteps = steps[:len(steps)-1]
+		}
+	}
+	data, err := filter.DecodePipeline(ctx, raw, pipeSteps, profile, f.tracker)
+	if err != nil {
+		return nil, "", filter.Params{}, err
+	}
+	return data, terminal, termParms, nil
 }
 
 // DecodeStream decrypts (when applicable) and runs the filter pipeline on st.

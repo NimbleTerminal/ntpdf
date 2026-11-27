@@ -109,3 +109,38 @@ Per rule #6 (*"follow pdfium for rendering behaviour users would notice"*),
 `native/color/cmyk_lut.go` uses 4D multilinear interpolation over a 625-entry
 (`5×5×5×5`) grid sampled directly from `ntpdf`'s PDFium oracle, matching
 PDFium's `DeviceCMYK` output within `< 1/255` across the gamut.
+
+---
+
+## 2026-11-27 — Image Outer-Bounds Snapping, Moderate-Upscale Bilinear & Chroma Upsampling
+
+### Context
+Differential testing on Stage 4 image fixtures (`17-image-dct.pdf`,
+`18-image-mask-inline.pdf`, and `Example.pdf` pages 2–3) surfaced three PDFium
+image-rendering behaviours:
+1. **Axis-aligned outer bounds (`CFX_FloatRect::GetOuterRect`):** For
+   axis-aligned (`0/90/180/270°`) images, PDFium snaps destination bounds to
+   `[floor(min), ceil(max))` without anti-aliasing the outer quad perimeter,
+   while preserving the exact geometric `imgToDev` inverse for interior pixel
+   sampling.
+2. **Moderate upscale interpolation (`CPDF_ImageRenderer` / `CStretchEngine`):**
+   Even when `/Interpolate` is omitted (`false`), PDFium enables bilinear
+   interpolation for non-mask images upscaled by at most `2×` (`du, dv >= 0.5`),
+   preventing beat-frequency stair-stepping on 100–200 DPI document scans
+   rendered at 150 DPI while preserving crisp nearest-neighbor cells for small
+   pixel grids (`< 0.5`) and `/ImageMask` stencils.
+3. **4:2:0 / 4:2:2 JPEG chroma upsampling:** Go's `image.YCbCr.COffset` uses
+   box/nearest chroma lookup, whereas `libjpeg-turbo` in PDFium uses centered
+   bilinear (`[3, 1]/4`) chroma upsampling (`h2v2_fancy_upsample`).
+4. **4-channel CMYK / YCCK `DCTDecode` polarity vs Go `image/jpeg`:** Go's
+   `image/jpeg` (`applyBlack`) unconditionally inverts all 4 channels (`255 - v`)
+   for standalone JPEG viewers, whereas in PDF (`ISO 32000-2 §7.4.8` & PDFium
+   `CPDF_DIB`), `libjpeg` outputs raw `JCS_CMYK` samples and Adobe-created PDFs
+   specify `/Decode [1 0 1 0 1 0 1 0]` on the Image XObject dictionary.
+   `native/content/image.go` undoes Go's automatic inversion prior to applying
+   `/Decode` so `/Decode [1 0 1 0 1 0 1 0]` is applied once rather than twice.
+
+### Decision
+`native/raster/image.go` and `native/content/image.go` implement all three
+behaviours so axis-aligned scans, subsampled JPEGs, and tiny pixel-grid
+masks match PDFium within perceptual tolerance (`DIFF = 0`).

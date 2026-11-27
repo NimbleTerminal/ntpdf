@@ -19,7 +19,15 @@
     "micro/14-text-type1-std14#1",
     "micro/15-text-cid-tounicode#1",
     "micro/16-text-type3#1",
+    "micro/17-image-dct#1",
+    "micro/18-image-mask-inline#1",
+    "micro/19-color-indexed-lab#1",
+    "micro/25-example-wikimedia#1",
+    "micro/25-example-wikimedia#2",
+    "micro/25-example-wikimedia#3",
     "micro/26-text-truetype-tr#1",
-    "micro/27-text-type1-cff#1"
+    "micro/27-text-type1-cff#1",
+    "micro/28-image-ccitt-smask#1",
+    "micro/29-color-cie-spot-funcs#1"
   ]
 }

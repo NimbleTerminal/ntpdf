@@ -264,6 +264,26 @@ tags = ["cff", "device-rgb", "text", "type1", "xref-table"]
 notes = "Stage 3 micro-fixture: embedded PostScript Type 1 (/FontFile) and raw CFF (/FontFile3 /Type1C) fonts"
 
 [[file]]
+id = "micro/28-image-ccitt-smask"
+path = "conformance/testdata/micro/28-image-ccitt-smask.pdf"
+tier = "micro"
+sha256 = "6045431a7f0a7d176c5c760bd87b5466e8e51385945c27d31dd89865e9adab99"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["ccitt", "device-gray", "device-rgb", "image-raw", "image-smask", "path-fill", "xref-table"]
+notes = "Stage 4 micro-fixture: CCITTFaxDecode Group 4 bi-level XObject and RGBA Image XObject with /SMask alpha ramp"
+
+[[file]]
+id = "micro/29-color-cie-spot-funcs"
+path = "conformance/testdata/micro/29-color-cie-spot-funcs.pdf"
+tier = "micro"
+sha256 = "260fe9b5b65a707129c7f56e1aae1573253e269ec231da518b7bc27e1cb82f77"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["calgray", "calrgb", "dct", "dct-cmyk", "device-cmyk", "device-rgb", "devicen", "func-0", "func-2", "func-3", "func-4", "icc", "path-fill", "separation", "xref-table"]
+notes = "Stage 4 micro-fixture: CalGray, CalRGB, ICCBased Matrix+TRC, Separation/DeviceN with Functions 0/2/3/4, and CMYK DCT JPEG"
+
+[[file]]
 id = "micro/25-example-wikimedia"
 path = "examples/pdfview/testdata/Example.pdf"
 tier = "micro"

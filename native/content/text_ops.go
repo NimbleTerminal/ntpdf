@@ -410,18 +410,6 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 					Y1: max(pageAfter.Y, topPt.Y),
 				}.Normalize()
 			}
-			if dg.Unicode != "" && strings.TrimSpace(dg.Unicode) != "" {
-				if firstBox {
-					runBBox = gBox
-					firstBox = false
-				} else {
-					runBBox.X0 = min(runBBox.X0, gBox.X0)
-					runBBox.Y0 = min(runBBox.Y0, gBox.Y0)
-					runBBox.X1 = max(runBBox.X1, gBox.X1)
-					runBBox.Y1 = max(runBBox.Y1, gBox.Y1)
-				}
-			}
-
 			uniBuf.WriteString(dg.Unicode)
 			placed = append(placed, displaylist.PlacedGlyph{
 				GID:      dg.GID,
@@ -438,6 +426,24 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 
 	if len(placed) == 0 {
 		return nil, nil
+	}
+
+	fullText := uniBuf.String()
+	if strings.TrimSpace(fullText) != "" {
+		for _, pg := range placed {
+			if pg.BBox.Empty() {
+				continue
+			}
+			if firstBox {
+				runBBox = pg.BBox
+				firstBox = false
+			} else {
+				runBBox.X0 = min(runBBox.X0, pg.BBox.X0)
+				runBBox.Y0 = min(runBBox.Y0, pg.BBox.Y0)
+				runBBox.X1 = max(runBBox.X1, pg.BBox.X1)
+				runBBox.Y1 = max(runBBox.Y1, pg.BBox.Y1)
+			}
+		}
 	}
 
 	effSizePt := math.Hypot(gs.ctm[0], gs.ctm[1]) * math.Hypot(startTM[0], startTM[1]) * math.Abs(tfs)

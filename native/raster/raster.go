@@ -119,6 +119,12 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 					return err
 				}
 			}
+		case displaylist.ItemImage:
+			if it.Image != nil {
+				if err := s.drawImage(dst, *it.Image); err != nil {
+					return err
+				}
+			}
 		default:
 			return native.Decline("display-list item not yet enabled in rasterizer", native.FeatureImageRaw)
 		}

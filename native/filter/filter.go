@@ -20,6 +20,8 @@ import (
 	"io"
 	"sync/atomic"
 
+	"golang.org/x/image/ccitt"
+
 	"nimbleterminal.dev/ntpdf/native"
 )
 
@@ -30,20 +32,35 @@ var ErrBudgetExceeded = errors.New("native/filter: decompression budget exceeded
 // Params holds decoded /DecodeParms entries for a single stream filter step.
 type Params struct {
 	Predictor        int    // 1 (none), 2 (TIFF), 10..15 (PNG)
-	Columns          int    // Pixels per row (default 1)
+	Columns          int    // Pixels per row (default 1 for predictors, 1728 for CCITT)
+	HasColumns       bool   // True if /Columns was explicitly present
 	Colors           int    // Components per pixel (default 1)
 	BitsPerComponent int    // Bits per component (default 8)
 	EarlyChange      int    // LZW code-width transition offset: 1 (default) or 0
 	HasEarlyChange   bool   // True if /EarlyChange was explicitly present
 	CryptName        string // /Name for /Crypt filter (default "Identity")
+
+	// CCITTFaxDecode parameters (ISO 32000-2 Table 11)
+	K                      int
+	EndOfLine              bool
+	EncodedByteAlign       bool
+	EndOfBlock             bool
+	HasEndOfBlock          bool
+	BlackIs1               bool
+	Rows                   int
+	DamagedRowsBeforeError int
+
+	// DCTDecode parameters (ISO 32000-2 Table 12)
+	ColorTransform    int
+	HasColorTransform bool
 }
 
-// Effective fills PDF default values per ISO 32000-2 Table 8 & Table 9.
+// Effective fills PDF default values per ISO 32000-2 Table 8, Table 9 & Table 11.
 func (p Params) Effective() Params {
 	if p.Predictor == 0 {
 		p.Predictor = 1
 	}
-	if p.Columns == 0 {
+	if !p.HasColumns && p.Columns == 0 {
 		p.Columns = 1
 	}
 	if p.Colors == 0 {
@@ -54,6 +71,9 @@ func (p Params) Effective() Params {
 	}
 	if !p.HasEarlyChange {
 		p.EarlyChange = 1
+	}
+	if !p.HasEndOfBlock {
+		p.EndOfBlock = true
 	}
 	if p.CryptName == "" {
 		p.CryptName = "Identity"
@@ -222,6 +242,8 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 			next, err = decodeASCIIHex(ctx, cur, maxStream, tracker)
 		case "RunLengthDecode", "RL":
 			next, err = decodeRunLength(ctx, cur, maxStream, tracker)
+		case "CCITTFaxDecode", "CCF":
+			next, err = decodeCCITT(ctx, cur, st.Params, maxStream, tracker)
 		case "Crypt":
 			if parms.CryptName != "Identity" {
 				return nil, native.Decline("non-Identity Crypt stream filter", native.FeatureEncrypted)
@@ -491,4 +513,37 @@ func decodeRunLength(ctx context.Context, src []byte, maxStream int64, tracker *
 		}
 	}
 	return nil, errors.New("native/filter RunLengthDecode: missing EOD (128) byte")
+}
+
+func decodeCCITT(ctx context.Context, src []byte, rawParms Params, maxStream int64, tracker *Tracker) ([]byte, error) {
+	p := rawParms.Effective()
+	cols := 1728
+	if rawParms.HasColumns && rawParms.Columns > 0 {
+		cols = rawParms.Columns
+	} else if rawParms.Columns > 1 {
+		cols = rawParms.Columns
+	}
+	if cols <= 0 || cols > 65536 {
+		return nil, fmt.Errorf("native/filter CCITTFaxDecode: invalid /Columns=%d", cols)
+	}
+	subFmt := ccitt.Group3
+	if p.K < 0 {
+		subFmt = ccitt.Group4
+	}
+	height := ccitt.AutoDetectHeight
+	if p.Rows > 0 {
+		height = p.Rows
+	}
+	r := ccitt.NewReader(bytes.NewReader(src), ccitt.MSB, subFmt, cols, height, &ccitt.Options{
+		Align:  p.EncodedByteAlign,
+		Invert: p.BlackIs1,
+	})
+	out, err := readBounded(ctx, r, maxStream, tracker, "CCITTFaxDecode")
+	if err != nil && p.Rows > 0 {
+		wantBytes := p.Rows * ((cols + 7) / 8)
+		if len(out) >= wantBytes {
+			return out[:wantBytes], nil
+		}
+	}
+	return out, err
 }

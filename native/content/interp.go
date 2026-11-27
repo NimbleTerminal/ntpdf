@@ -350,7 +350,15 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 		localOpIdx++
 
 		if op == "BI" {
-			return nil, native.Decline("inline image operator BI", native.FeatureInlineImage)
+			imgItem, ierr := it.parseAndEmitInlineImage(lex, src, resources, gs, span)
+			ops = ops[:0]
+			if ierr != nil {
+				return nil, ierr
+			}
+			if imgItem != nil {
+				items = append(items, *imgItem)
+			}
+			continue
 		}
 
 		err = func() error {
@@ -962,84 +970,11 @@ func (it *interpreter) applyExtGState(name string, resources cos.Dict, gs *graph
 }
 
 func (it *interpreter) resolveColorSpaceByName(name string, resources cos.Dict) (color.Space, error) {
-	switch name {
-	case "DeviceGray", "G":
-		if err := it.requireFeature(native.FeatureDeviceGray); err != nil {
-			return nil, err
-		}
-		return color.DeviceGray(), nil
-	case "DeviceRGB", "RGB":
-		if err := it.requireFeature(native.FeatureDeviceRGB); err != nil {
-			return nil, err
-		}
-		return color.DeviceRGB(), nil
-	case "DeviceCMYK", "CMYK":
-		if err := it.requireFeature(native.FeatureDeviceCMYK); err != nil {
-			return nil, err
-		}
-		return color.DeviceCMYK(), nil
-	case "Pattern":
-		return nil, native.Decline("Pattern colour space", native.FeatureTilingPattern)
-	}
-
-	if csDictVal, ok := resources.Get("ColorSpace"); ok {
-		if rv, err := it.file.Resolve(it.ctx, csDictVal); err == nil {
-			if d, ok := rv.(cos.Dict); ok {
-				if entry, ok := d.Get(name); ok {
-					return it.resolveColorSpaceValue(entry)
-				}
-			}
-		}
-	}
-	return nil, fmt.Errorf("native/content: unknown ColorSpace %q", name)
+	return color.ResolveSpace(it.ctx, it.file, cos.Name(name), resources, it.profile, 0)
 }
 
-func (it *interpreter) resolveColorSpaceValue(v cos.Value) (color.Space, error) {
-	rv, err := it.file.Resolve(it.ctx, v)
-	if err != nil {
-		return nil, err
-	}
-	switch cv := rv.(type) {
-	case cos.Name:
-		return it.resolveColorSpaceByName(string(cv), cos.Dict{})
-	case cos.Array:
-		if len(cv) == 0 {
-			return nil, errors.New("native/content: empty ColorSpace array")
-		}
-		head, err := it.file.Resolve(it.ctx, cv[0])
-		if err != nil {
-			return nil, err
-		}
-		nm, _ := head.(cos.Name)
-		switch string(nm) {
-		case "DeviceGray", "G":
-			return it.resolveColorSpaceByName("DeviceGray", cos.Dict{})
-		case "DeviceRGB", "RGB":
-			return it.resolveColorSpaceByName("DeviceRGB", cos.Dict{})
-		case "DeviceCMYK", "CMYK":
-			return it.resolveColorSpaceByName("DeviceCMYK", cos.Dict{})
-		case "CalGray":
-			return nil, native.Decline("CalGray", native.FeatureCalGray)
-		case "CalRGB":
-			return nil, native.Decline("CalRGB", native.FeatureCalRGB)
-		case "Lab":
-			return nil, native.Decline("Lab", native.FeatureLab)
-		case "ICCBased":
-			return nil, native.Decline("ICCBased", native.FeatureICC)
-		case "Indexed", "I":
-			return nil, native.Decline("Indexed", native.FeatureIndexed)
-		case "Separation":
-			return nil, native.Decline("Separation", native.FeatureSeparation)
-		case "DeviceN":
-			return nil, native.Decline("DeviceN", native.FeatureDeviceN)
-		case "Pattern":
-			return nil, native.Decline("Pattern", native.FeatureTilingPattern)
-		default:
-			return nil, fmt.Errorf("native/content: unsupported ColorSpace %q", nm)
-		}
-	default:
-		return nil, errors.New("native/content: invalid ColorSpace object")
-	}
+func (it *interpreter) resolveColorSpaceValue(v cos.Value, resources cos.Dict) (color.Space, error) {
+	return color.ResolveSpace(it.ctx, it.file, v, resources, it.profile, 0)
 }
 
 func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS graphicsState, depth int) ([]displaylist.Item, error) {
@@ -1152,7 +1087,14 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 		return out, nil
 
 	case "Image":
-		return nil, native.Decline("Image XObject", native.FeatureImageRaw)
+		imgItem, err := it.invokeImageXObject(name, st, resources, parentGS, depth)
+		if err != nil {
+			return nil, err
+		}
+		if imgItem == nil {
+			return nil, nil
+		}
+		return []displaylist.Item{*imgItem}, nil
 
 	default:
 		return nil, native.Decline(fmt.Sprintf("XObject subtype %q", subtype), native.FeatureUnknownOperator)
