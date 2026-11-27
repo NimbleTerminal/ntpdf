@@ -1,0 +1,76 @@
+# Architectural & Oracle Decisions (`DECISIONS.md`)
+
+This log records conformance calibration parameters, deliberate oracle overrides
+where PDFium diverges from ISO 32000-2, and any baseline adjustments.
+
+---
+
+## 2026-11-27 — Perceptual Pixel Comparison & PDFium Self-Calibration
+
+### Context
+Two independent PDF rasterizers (`ntpdf/native` using pure-Go scanline/analytic
+coverage and PDFium's AGG/Skia rasterizer inside `pdfium.wasm` build 8111) never
+produce byte-identical anti-aliased edge coverage or subpixel hint rounding.
+Byte-for-byte comparison produces false `DIFF` failures on 100% of vector curves
+and text runs, while overly loose RMSE thresholds hide missing glyphs or broken
+clipping paths on mostly-white pages.
+
+### Method
+`conformance.ComparePixels` compares rendered RGBA bitmaps (composited over
+opaque `#FFFFFF` paper) at **72 DPI** and **150 DPI**:
+1. Convert sRGB `[0..255]` pixels to linear light.
+2. Apply a separable 5×5 binomial Gaussian blur (`[1, 4, 6, 4, 1] / 16` in X and
+   Y, $\sigma \approx 1.0\text{ px}$) to attenuate 1-pixel anti-aliasing phase
+   offsets.
+3. Convert blurred linear RGB to **Oklab** $(L, a, b)$ and compute per-pixel
+   Euclidean perceptual distance $\Delta E_{\text{OK}} = \sqrt{\Delta L^2 + \Delta a^2 + \Delta b^2}$.
+4. Flag any pixel with $\Delta E_{\text{OK}} > \tau_{\text{pixel}}$ and measure:
+   - **(a) Bad-pixel fraction:** `badPixels / totalPixels`.
+   - **(b) Worst connected region:** pixel area of the largest 8-connected
+     component of bad pixels.
+
+### Calibration Run (`ntpdf-conform calibrate`)
+Rendering vector, dashed-stroke, Type 1 text, and multi-page table/JPEG fixtures
+through PDFium WASM (`pdfium-8111-v1`) at `150 DPI` vs `151 DPI` bilinearly
+resampled back to `150 DPI` dimensions (measuring subpixel anti-aliasing phase
+shift across long straight edges and glyph stems after the 5×5 linear-light
+Gaussian blur):
+
+| Fixture | 150 vs 151 DPI Max $\Delta E_{\text{OK}}$ | Notes |
+| --- | ---: | --- |
+| `12-vector-strokes-dashes.pdf` | `0.0489` | Diagonal/joined strokes & dashes |
+| `14-text-type1-std14.pdf` | `0.0890` | 12–18 pt Helvetica & Courier stems |
+| `11-vector-fills.pdf` | `0.1275` | Long axis-aligned high-contrast fill edges |
+| `Example.pdf` | `0.1437` | High-contrast table rules across 1275×1650 px page |
+
+Along a long axis-aligned step edge (e.g. a 400 px table rule or rectangle
+border), a ~0.5 px subpixel phase difference shifts every pixel along that edge
+simultaneously, producing an 8-connected 1 px ribbon with blurred
+$\Delta E_{\text{OK}}$ up to `0.1437`. Setting $\tau_{\text{pixel}} = 0.150$
+places pure subpixel phase shifts below threshold (`0` false-positive bad pixels
+across all four calibration documents), while a missing 12×12 shape or missing
+glyph interior produces $\Delta E_{\text{OK}} \approx 0.45\text{–}0.75$ over a
+contiguous `100–400+ px` connected region (`> 64 px`).
+
+### Adopted Thresholds (`conformance.DefaultThresholds()`)
+- `PixelDeltaOKLab = 0.150`
+- `MaxBadFraction = 0.005` (`0.5%` of page pixels)
+- `MaxClusterPixels = 64` (`8×8 px` connected component ceiling)
+
+---
+
+## 2026-11-27 — White Paper Backdrop Normalization on Transparent PDFium Pages
+
+### Context
+In `github.com/klippa-app/go-pdfium v1.21.4` (`implementation_webassembly/render.go`),
+`RenderPageInDPI` checks `FPDFPage_HasTransparency(page)`: when `0`, it fills the
+page bitmap with `0xFFFFFFFF` (opaque white), whereas when `1` (any page carrying
+a `/Group /S /Transparency` or non-unit alpha), it fills the bitmap with
+`0x00000000` (transparent black).
+
+### Decision
+Both the conformance oracle (`conformance/oracle.go`) and `render.OpenPDFium`
+composite rendered bitmaps over opaque white (`#FFFFFF`) by default (matching
+standard PDF viewer paper backdrop and `ntpicture` light-page presentation),
+ensuring pages with and without transparency groups compare in an identical
+opaque colour space.

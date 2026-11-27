@@ -1,0 +1,54 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Names << /Dests << /Names [(sec2) [4 0 R /Fit]] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Annots [8 0 R 9 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /Annots [10 0 R] >>
+endobj
+5 0 obj
+<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>
+endobj
+6 0 obj
+<< /Title (Chapter 1) /Parent 5 0 R /Next 7 0 R /First 11 0 R /Last 11 0 R /Count 1 /Dest [3 0 R /XYZ 0 200 0] >>
+endobj
+7 0 obj
+<< /Title (Chapter 2) /Parent 5 0 R /Prev 6 0 R /A << /S /GoTo /D (sec2) >> >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Link /Rect [20 140 180 180] /Border [0 0 0] /Dest [4 0 R /Fit] >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Link /Rect [20 80 180 120] /Border [0 0 0] /A << /S /URI /URI (https://nimbleterminal.dev) >> >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Link /Rect [10 10 100 40] /Border [0 0 0] /A << /S /GoTo /D [3 0 R /Fit] >> >>
+endobj
+11 0 obj
+<< /Title (Project Site) /Parent 6 0 R /A << /S /URI /URI (https://nimbleterminal.dev/ntpdf) >> >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000135 00000 n 
+0000000222 00000 n 
+0000000291 00000 n 
+0000000355 00000 n 
+0000000426 00000 n 
+0000000555 00000 n 
+0000000649 00000 n 
+0000000756 00000 n 
+0000000894 00000 n 
+0000001015 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+1130
+%%EOF

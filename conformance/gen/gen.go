@@ -1,0 +1,1084 @@
+// Copyright (c) 2026 Neomantra Corp
+// SPDX-License-Identifier: MIT
+
+// Package gen deterministically generates the committed micro-fixture corpus
+// in conformance/testdata/micro/ and builds conformance/corpus.toml.
+//
+// Each micro-fixture isolates one PDF operator, stream filter, xref encoding,
+// encryption revision, font subtype, image codec, shading, transparency mode,
+// or permanently declined construct.
+package gen
+
+import (
+	"bytes"
+	"compress/zlib"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/md5"
+	"crypto/rc4"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/ascii85"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"nimbleterminal.dev/ntpdf/conformance"
+	"nimbleterminal.dev/ntpdf/native"
+)
+
+// FixtureSpec defines one deterministic micro-fixture to generate.
+type FixtureSpec struct {
+	ID    string
+	File  string
+	Tags  []native.Feature
+	Notes string
+	Build func() []byte
+}
+
+// GenerateAll writes all deterministic micro-fixtures under repoRoot and
+// updates conformance/corpus.toml (including the existing Example.pdf fixture).
+func GenerateAll(repoRoot string) (*conformance.Manifest, error) {
+	microDir := filepath.Join(repoRoot, "conformance", "testdata", "micro")
+	if err := os.MkdirAll(microDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	specs := allSpecs()
+	var entries []conformance.CorpusEntry
+
+	for _, sp := range specs {
+		pdfBytes := sp.Build()
+		relPath := filepath.ToSlash(filepath.Join("conformance", "testdata", "micro", sp.File))
+		fullPath := filepath.Join(repoRoot, filepath.FromSlash(relPath))
+		if err := os.WriteFile(fullPath, pdfBytes, 0o644); err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(pdfBytes)
+		entries = append(entries, conformance.CorpusEntry{
+			ID:        sp.ID,
+			Path:      relPath,
+			Tier:      conformance.TierMicro,
+			SHA256:    hex.EncodeToString(sum[:]),
+			SourceURL: "generated://ntpdf/conformance/gen",
+			License:   "MIT",
+			Tags:      native.NormalizeFeatures(sp.Tags),
+			Notes:     sp.Notes,
+		})
+	}
+
+	// Include existing repo fixture Example.pdf (3-page table + embedded DCT images).
+	exampleRel := "examples/pdfview/testdata/Example.pdf"
+	if exBytes, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(exampleRel))); err == nil {
+		sum := sha256.Sum256(exBytes)
+		entries = append(entries, conformance.CorpusEntry{
+			ID:        "micro/25-example-wikimedia",
+			Path:      exampleRel,
+			Tier:      conformance.TierMicro,
+			SHA256:    hex.EncodeToString(sum[:]),
+			SourceURL: "https://commons.wikimedia.org/wiki/File:Example.pdf",
+			License:   "AGPL-3.0 (standalone test document)",
+			Tags: native.NormalizeFeatures([]native.Feature{
+				native.FeatureXRefStream,
+				native.FeatureObjStm,
+				native.FeatureFlate,
+				native.FeatureText,
+				native.FeatureTrueType,
+				native.FeatureDCT,
+			}),
+			Notes: "Existing 3-page ntpdf fixture with colorimetric table text and embedded JPEG images",
+		})
+	}
+
+	manifest := &conformance.Manifest{Entries: entries}
+	manifestPath := filepath.Join(repoRoot, "conformance", "corpus.toml")
+	if err := os.WriteFile(manifestPath, []byte(conformance.FormatManifestTOML(manifest)), 0o644); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
+func allSpecs() []FixtureSpec {
+	return []FixtureSpec{
+		{
+			ID:    "micro/01-blank",
+			File:  "01-blank.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable},
+			Notes: "Minimal 1-page blank US Letter PDF with classic xref table",
+			Build: build01Blank,
+		},
+		{
+			ID:    "micro/02-boxes-rotation",
+			File:  "02-boxes-rotation.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable},
+			Notes: "3-page PDF exercising inherited MediaBox, CropBox, and /Rotate (0, 90, 180)",
+			Build: build02BoxesRotation,
+		},
+		{
+			ID:    "micro/03-outlines-links",
+			File:  "03-outlines-links.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureOutlines, native.FeatureLinks},
+			Notes: "2-page PDF with nested /Outlines bookmarks, /GoTo page link, named dest, and /URI link",
+			Build: build03OutlinesLinks,
+		},
+		{
+			ID:   "micro/04-filters-lossless",
+			File: "04-filters-lossless.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureFlate,
+				native.FeatureLZW,
+				native.FeatureASCII85,
+				native.FeatureASCIIHex,
+				native.FeatureRunLength,
+				native.FeaturePredictorPNG,
+				native.FeaturePredictorTIFF,
+			},
+			Notes: "Blank-visual pages whose content streams exercise Flate+PNG, LZW+TIFF, ASCII85, ASCIIHex, and RunLength filters",
+			Build: build04FiltersLossless,
+		},
+		{
+			ID:    "micro/05-xref-objstm",
+			File:  "05-xref-objstm.pdf",
+			Tags:  []native.Feature{native.FeatureXRefStream, native.FeatureObjStm, native.FeatureFlate, native.FeaturePredictorPNG},
+			Notes: "PDF 1.5 compressed /Type /ObjStm object stream and PNG-predicted /Type /XRef stream",
+			Build: build05XRefObjStm,
+		},
+		{
+			ID:    "micro/06-incremental-update",
+			File:  "06-incremental-update.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureIncrementalUpdate},
+			Notes: "PDF with appended incremental update (/Prev xref section adding a second page)",
+			Build: build06IncrementalUpdate,
+		},
+		{
+			ID:    "micro/07-crypt-rc4-empty",
+			File:  "07-crypt-rc4-empty.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureEncrypted, native.FeatureCryptRC4},
+			Notes: "Standard Security Handler V=2 R=3 (128-bit RC4) encrypted PDF with empty user password",
+			Build: build07CryptRC4Empty,
+		},
+		{
+			ID:    "micro/08-crypt-aes128-empty",
+			File:  "08-crypt-aes128-empty.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureEncrypted, native.FeatureCryptAES128},
+			Notes: "Standard Security Handler V=4 R=4 (AESV2 AES-128-CBC) encrypted PDF with empty user password",
+			Build: build08CryptAES128Empty,
+		},
+		{
+			ID:    "micro/09-crypt-aes256-empty",
+			File:  "09-crypt-aes256-empty.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureEncrypted, native.FeatureCryptAES256},
+			Notes: "Standard Security Handler V=5 R=6 (AESV3 AES-256-CBC, Algorithm 2.B) encrypted PDF with empty user password",
+			Build: build09CryptAES256Empty,
+		},
+		{
+			ID:    "micro/10-crypt-user-password",
+			File:  "10-crypt-user-password.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureEncrypted, native.FeatureEncryptedPassword, native.FeatureCryptAES128},
+			Notes: "AES-128 encrypted PDF locked with non-empty user password 'secret' (must decline cleanly)",
+			Build: build10CryptUserPassword,
+		},
+		{
+			ID:    "micro/11-vector-fills",
+			File:  "11-vector-fills.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeaturePathFill, native.FeaturePathEvenOdd, native.FeatureDeviceRGB, native.FeatureDeviceGray},
+			Notes: "Stage 2 micro-fixture: non-zero (f) and even-odd (f*) nested path fills in DeviceRGB and DeviceGray",
+			Build: build11VectorFills,
+		},
+		{
+			ID:    "micro/12-vector-strokes-dashes",
+			File:  "12-vector-strokes-dashes.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeaturePathStroke, native.FeatureDash, native.FeatureDeviceCMYK, native.FeatureDeviceRGB},
+			Notes: "Stage 2 micro-fixture: dashed strokes, line caps (butt/round/square), line joins (miter/round/bevel), and DeviceCMYK",
+			Build: build12VectorStrokesDashes,
+		},
+		{
+			ID:    "micro/13-clip-form-xobject",
+			File:  "13-clip-form-xobject.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureClip, native.FeatureFormXObject, native.FeaturePathFill, native.FeatureDeviceRGB},
+			Notes: "Stage 2 micro-fixture: W clipping path intersecting a transformed Form XObject (Do)",
+			Build: build13ClipFormXObject,
+		},
+		{
+			ID:    "micro/14-text-type1-std14",
+			File:  "14-text-type1-std14.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureText, native.FeatureType1, native.FeatureStandard14, native.FeatureDeviceRGB},
+			Notes: "Stage 3 micro-fixture: Standard-14 Type 1 glyph runs (Helvetica & Courier, Tj and TJ kerning)",
+			Build: build14TextType1Std14,
+		},
+		{
+			ID:    "micro/15-text-cid-tounicode",
+			File:  "15-text-cid-tounicode.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureText, native.FeatureCID, native.FeatureCMap, native.FeatureToUnicode, native.FeatureDeviceGray},
+			Notes: "Stage 3 micro-fixture: Type 0 composite CIDFont with Identity-H CMap and /ToUnicode stream",
+			Build: build15TextCIDToUnicode,
+		},
+		{
+			ID:    "micro/16-text-type3",
+			File:  "16-text-type3.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureText, native.FeatureType3, native.FeaturePathFill},
+			Notes: "Stage 3 micro-fixture: Type 3 font with custom vector /CharProcs glyph",
+			Build: build16TextType3,
+		},
+		{
+			ID:    "micro/17-image-dct",
+			File:  "17-image-dct.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureDCT},
+			Notes: "Stage 4 micro-fixture: DCTDecode JPEG Image XObject drawn via cm + Do",
+			Build: build17ImageDCT,
+		},
+		{
+			ID:    "micro/18-image-mask-inline",
+			File:  "18-image-mask-inline.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureImageMask, native.FeatureInlineImage, native.FeatureDeviceRGB},
+			Notes: "Stage 4 micro-fixture: 1-bit /ImageMask stencil XObject and inline BI/ID/EI image",
+			Build: build18ImageMaskInline,
+		},
+		{
+			ID:    "micro/19-color-indexed-lab",
+			File:  "19-color-indexed-lab.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureIndexed, native.FeatureLab, native.FeatureImageRaw, native.FeaturePathFill},
+			Notes: "Stage 4 micro-fixture: /Indexed palette image and /Lab colour space fill",
+			Build: build19ColorIndexedLab,
+		},
+		{
+			ID:    "micro/20-shading-axial",
+			File:  "20-shading-axial.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureShading2, native.FeatureFunc2},
+			Notes: "Stage 5 micro-fixture: axial gradient shading (ShadingType 2) with Type 2 exponential function",
+			Build: build20ShadingAxial,
+		},
+		{
+			ID:    "micro/21-shading-tensor-7",
+			File:  "21-shading-tensor-7.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureShading7},
+			Notes: "Stage 5 micro-fixture: tensor-product patch mesh shading (ShadingType 7)",
+			Build: build21ShadingTensor7,
+		},
+		{
+			ID:   "micro/22-transparency-group-smask",
+			File: "22-transparency-group-smask.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureExtGState,
+				native.FeatureTransparency,
+				native.FeatureBlendMode,
+				native.FeatureTransparencyGroup,
+				native.FeatureSoftMask,
+				native.FeaturePathFill,
+				native.FeatureDeviceRGB,
+			},
+			Notes: "Stage 6 micro-fixture: constant alpha, Multiply blend mode, isolated transparency group, and /SMask",
+			Build: build22TransparencyGroupSMask,
+		},
+		{
+			ID:    "micro/23-broken-xref",
+			File:  "23-broken-xref.pdf",
+			Tags:  []native.Feature{native.FeatureBrokenXRef},
+			Notes: "Stage 7 micro-fixture: damaged xref byte offsets requiring repair mode (declined in strict mode)",
+			Build: build23BrokenXRef,
+		},
+		{
+			ID:    "micro/24-declined-js-xfa",
+			File:  "24-declined-js-xfa.pdf",
+			Tags:  []native.Feature{native.FeatureXRefTable, native.FeatureJavaScript, native.FeatureXFA, native.FeatureAcroForm},
+			Notes: "Out-of-scope fixture carrying Catalog JavaScript OpenAction and AcroForm XFA stream",
+			Build: build24DeclinedJSXFA,
+		},
+	}
+}
+
+// rawDoc assembles numbered indirect objects into a clean PDF 1.4 file with an
+// exact classic cross-reference table.
+type rawDoc struct {
+	version string
+	objs    []string // 1-indexed: objs[0] is object 1
+	trailer string   // extra trailer entries (e.g. "/Encrypt 5 0 R /ID [...]")
+}
+
+func newRawDoc(version string) *rawDoc {
+	if version == "" {
+		version = "1.4"
+	}
+	return &rawDoc{version: version}
+}
+
+func (d *rawDoc) addObj(body string) int {
+	d.objs = append(d.objs, body)
+	return len(d.objs)
+}
+
+func (d *rawDoc) addStream(dictEntries string, payload []byte) int {
+	var b bytes.Buffer
+	if strings.TrimSpace(dictEntries) == "" {
+		fmt.Fprintf(&b, "<< /Length %d >>\nstream\n", len(payload))
+	} else {
+		fmt.Fprintf(&b, "<< %s /Length %d >>\nstream\n", strings.TrimSpace(dictEntries), len(payload))
+	}
+	b.Write(payload)
+	b.WriteString("\nendstream")
+	return d.addObj(b.String())
+}
+
+func (d *rawDoc) bytes(rootID int) []byte {
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "%%PDF-%s\n%%\xE2\xE3\xCF\xD3\n", d.version)
+	offsets := make([]int, len(d.objs)+1)
+	for i, body := range d.objs {
+		id := i + 1
+		offsets[id] = out.Len()
+		fmt.Fprintf(&out, "%d 0 obj\n%s\nendobj\n", id, body)
+	}
+	xrefOff := out.Len()
+	fmt.Fprintf(&out, "xref\n0 %d\n0000000000 65535 f \n", len(d.objs)+1)
+	for id := 1; id <= len(d.objs); id++ {
+		fmt.Fprintf(&out, "%010d 00000 n \n", offsets[id])
+	}
+	extra := ""
+	if d.trailer != "" {
+		extra = " " + strings.TrimSpace(d.trailer)
+	}
+	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root %d 0 R%s >>\nstartxref\n%d\n%%%%EOF\n",
+		len(d.objs)+1, rootID, extra, xrefOff)
+	return out.Bytes()
+}
+
+func build01Blank() []byte {
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>")
+	return d.bytes(1)
+}
+
+func build02BoxesRotation() []byte {
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	// Inherited MediaBox [0 0 400 600] on parent Pages node
+	d.addObj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 400 600] >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /Rotate 0 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /CropBox [20 30 380 570] /Rotate 90 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate 180 >>")
+	return d.bytes(1)
+}
+
+func build03OutlinesLinks() []byte {
+	d := newRawDoc("1.4")
+	// 1: Catalog with Outlines + Names/Dests
+	d.addObj("<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Names << /Dests << /Names [(sec2) [4 0 R /Fit]] >> >> >>")
+	// 2: Pages
+	d.addObj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>")
+	// 3: Page 1 with two borderless Link annotations (internal GoTo + external URI)
+	d.addObj("<< /Type /Page /Parent 2 0 R /Annots [8 0 R 9 0 R] >>")
+	// 4: Page 2 with named-dest Link back to Page 1
+	d.addObj("<< /Type /Page /Parent 2 0 R /Annots [10 0 R] >>")
+	// 5: Outlines root
+	d.addObj("<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>")
+	// 6: Bookmark 1 (with child 11)
+	d.addObj("<< /Title (Chapter 1) /Parent 5 0 R /Next 7 0 R /First 11 0 R /Last 11 0 R /Count 1 /Dest [3 0 R /XYZ 0 200 0] >>")
+	// 7: Bookmark 2 (via GoTo named destination "sec2")
+	d.addObj("<< /Title (Chapter 2) /Parent 5 0 R /Prev 6 0 R /A << /S /GoTo /D (sec2) >> >>")
+	// 8: Link 1 -> Page 2 direct Dest
+	d.addObj("<< /Type /Annot /Subtype /Link /Rect [20 140 180 180] /Border [0 0 0] /Dest [4 0 R /Fit] >>")
+	// 9: Link 2 -> URI Action
+	d.addObj("<< /Type /Annot /Subtype /Link /Rect [20 80 180 120] /Border [0 0 0] /A << /S /URI /URI (https://nimbleterminal.dev) >> >>")
+	// 10: Link 3 on Page 2 -> Page 1 Action
+	d.addObj("<< /Type /Annot /Subtype /Link /Rect [10 10 100 40] /Border [0 0 0] /A << /S /GoTo /D [3 0 R /Fit] >> >>")
+	// 11: Child bookmark under Chapter 1 -> URI
+	d.addObj("<< /Title (Project Site) /Parent 6 0 R /A << /S /URI /URI (https://nimbleterminal.dev/ntpdf) >> >>")
+	return d.bytes(1)
+}
+
+func build04FiltersLossless() []byte {
+	// Plain content is harmless balanced q/Q whitespace ("q Q\n" padded to 16 bytes for predictor rows).
+	plain := []byte("q   Q   q   Q  \n") // 16 bytes = 4 rows of 4 cols
+
+	// 1. Flate + PNG Up predictor (Predictor 12, Columns 4): each 4-byte row prefixed by filter byte 2 (Up)
+	var pngPred bytes.Buffer
+	var prev [4]byte
+	for row := 0; row < 4; row++ {
+		pngPred.WriteByte(2) // PNG Up
+		cur := plain[row*4 : (row+1)*4]
+		for c := 0; c < 4; c++ {
+			pngPred.WriteByte(cur[c] - prev[c])
+		}
+		copy(prev[:], cur)
+	}
+	flatePNG := zlibCompress(pngPred.Bytes())
+
+	// 2. LZW + TIFF Predictor 2 (Columns 4, Colors 1, BitsPerComponent 8)
+	tiffPred := make([]byte, len(plain))
+	for row := 0; row < 4; row++ {
+		base := row * 4
+		tiffPred[base] = plain[base]
+		for c := 1; c < 4; c++ {
+			tiffPred[base+c] = plain[base+c] - plain[base+c-1]
+		}
+	}
+	lzwBytes := pdfLZWEncode(tiffPred)
+
+	// 3. ASCII85
+	var a85 bytes.Buffer
+	enc85 := ascii85.NewEncoder(&a85)
+	_, _ = enc85.Write([]byte("q Q\n"))
+	_ = enc85.Close()
+	a85.WriteString("~>")
+
+	// 4. ASCIIHex
+	ahex := []byte("7120510A>")
+
+	// 5. RunLength (literal 4 bytes "q Q\n" -> length byte 3, 4 bytes, EOD 128)
+	rle := []byte{3, 'q', ' ', 'Q', '\n', 128}
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 144 144] >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>")
+	d.addStream("/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 4 >>", flatePNG)
+	d.addStream("/Filter /LZWDecode /DecodeParms << /Predictor 2 /Columns 4 /Colors 1 /BitsPerComponent 8 >>", lzwBytes)
+	d.addStream("/Filter /ASCII85Decode", a85.Bytes())
+	d.addStream("/Filter /ASCIIHexDecode", ahex)
+	d.addStream("/Filter /RunLengthDecode", rle)
+	return d.bytes(1)
+}
+
+func build05XRefObjStm() []byte {
+	// Object 1 (Catalog), Object 2 (Pages), Object 3 (Page) stored inside ObjStm (Object 4);
+	// Object 5 is the /Type /XRef stream with PNG Up predictor!
+	o1 := "<< /Type /Catalog /Pages 2 0 R >>"
+	o2 := "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+	o3 := "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] >>"
+
+	var body bytes.Buffer
+	off1 := body.Len()
+	body.WriteString(o1 + "\n")
+	off2 := body.Len()
+	body.WriteString(o2 + "\n")
+	off3 := body.Len()
+	body.WriteString(o3 + "\n")
+
+	header := fmt.Sprintf("1 %d 2 %d 3 %d\n", off1, off2, off3)
+	var objStmRaw bytes.Buffer
+	objStmRaw.WriteString(header)
+	objStmRaw.Write(body.Bytes())
+	objStmCompressed := zlibCompress(objStmRaw.Bytes())
+
+	var out bytes.Buffer
+	out.WriteString("%PDF-1.5\n%\xE2\xE3\xCF\xD3\n")
+
+	off4 := out.Len()
+	fmt.Fprintf(&out, "4 0 obj\n<< /Type /ObjStm /N 3 /First %d /Filter /FlateDecode /Length %d >>\nstream\n",
+		len(header), len(objStmCompressed))
+	out.Write(objStmCompressed)
+	out.WriteString("\nendstream\nendobj\n")
+
+	off5 := out.Len()
+	// XRef entries for objects 0..5, W = [1 4 1] (6 bytes per row):
+	// 0: free  [0, 0, 255]
+	// 1: type 2 in objstm 4 index 0 -> [2, 4, 0]
+	// 2: type 2 in objstm 4 index 1 -> [2, 4, 1]
+	// 3: type 2 in objstm 4 index 2 -> [2, 4, 2]
+	// 4: type 1 at off4 gen 0       -> [1, off4, 0]
+	// 5: type 1 at off5 gen 0       -> [1, off5, 0]
+	packRow := func(typ byte, f2 uint32, f3 byte) [6]byte {
+		var r [6]byte
+		r[0] = typ
+		binary.BigEndian.PutUint32(r[1:5], f2)
+		r[5] = f3
+		return r
+	}
+	rows := [][6]byte{
+		packRow(0, 0, 0xff),
+		packRow(2, 4, 0),
+		packRow(2, 4, 1),
+		packRow(2, 4, 2),
+		packRow(1, uint32(off4), 0),
+		packRow(1, uint32(off5), 0),
+	}
+	var xrefPred bytes.Buffer
+	var prev [6]byte
+	for _, r := range rows {
+		xrefPred.WriteByte(2) // PNG Up predictor
+		for i := 0; i < 6; i++ {
+			xrefPred.WriteByte(r[i] - prev[i])
+		}
+		prev = r
+	}
+	xrefComp := zlibCompress(xrefPred.Bytes())
+	fmt.Fprintf(&out, "5 0 obj\n<< /Type /XRef /Size 6 /Root 1 0 R /W [1 4 1] /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 6 >> /Length %d >>\nstream\n",
+		len(xrefComp))
+	out.Write(xrefComp)
+	out.WriteString("\nendstream\nendobj\n")
+	fmt.Fprintf(&out, "startxref\n%d\n%%%%EOF\n", off5)
+	return out.Bytes()
+}
+
+func build06IncrementalUpdate() []byte {
+	// Revision 1: 1 page
+	var out bytes.Buffer
+	out.WriteString("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")
+	off1 := out.Len()
+	out.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	off2 := out.Len()
+	out.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>\nendobj\n")
+	off3 := out.Len()
+	out.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n")
+	xref1 := out.Len()
+	fmt.Fprintf(&out, "xref\n0 4\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n", off1, off2, off3)
+	fmt.Fprintf(&out, "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xref1)
+
+	// Revision 2 (incremental update): replace Pages (2) to add Page 4!
+	off2New := out.Len()
+	out.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n")
+	off4 := out.Len()
+	out.WriteString("4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 250 150] >>\nendobj\n")
+	xref2 := out.Len()
+	fmt.Fprintf(&out, "xref\n2 1\n%010d 00000 n \n4 1\n%010d 00000 n \n", off2New, off4)
+	fmt.Fprintf(&out, "trailer\n<< /Size 5 /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n", xref1, xref2)
+	return out.Bytes()
+}
+
+var pdfCryptPadding = [32]byte{
+	0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41,
+	0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+	0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80,
+	0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
+}
+
+func padPDFPassword(pw string) [32]byte {
+	var out [32]byte
+	n := copy(out[:], []byte(pw))
+	copy(out[n:], pdfCryptPadding[:32-n])
+	return out
+}
+
+func computeOwnerHashR3(ownerPW, userPW string) ([32]byte, [16]byte) {
+	if ownerPW == "" {
+		ownerPW = userPW
+	}
+	op := padPDFPassword(ownerPW)
+	sum := md5.Sum(op[:])
+	for i := 0; i < 50; i++ {
+		sum = md5.Sum(sum[:])
+	}
+	up := padPDFPassword(userPW)
+	buf := up
+	c, _ := rc4.NewCipher(sum[:])
+	c.XORKeyStream(buf[:], buf[:])
+	var xk [16]byte
+	for step := 1; step <= 19; step++ {
+		for j := 0; j < 16; j++ {
+			xk[j] = sum[j] ^ byte(step)
+		}
+		c2, _ := rc4.NewCipher(xk[:])
+		c2.XORKeyStream(buf[:], buf[:])
+	}
+	return buf, sum
+}
+
+func computeFileKeyR3(userPW string, oHash [32]byte, perms int32, id0 []byte) [16]byte {
+	up := padPDFPassword(userPW)
+	h := md5.New()
+	h.Write(up[:])
+	h.Write(oHash[:])
+	var pBuf [4]byte
+	binary.LittleEndian.PutUint32(pBuf[:], uint32(perms))
+	h.Write(pBuf[:])
+	h.Write(id0)
+	var digest [16]byte
+	copy(digest[:], h.Sum(nil))
+	for i := 0; i < 50; i++ {
+		digest = md5.Sum(digest[:])
+	}
+	return digest
+}
+
+func computeUserHashR3(ek [16]byte, id0 []byte) [32]byte {
+	h := md5.New()
+	h.Write(pdfCryptPadding[:])
+	h.Write(id0)
+	var block [16]byte
+	copy(block[:], h.Sum(nil))
+	c, _ := rc4.NewCipher(ek[:])
+	c.XORKeyStream(block[:], block[:])
+	var xk [16]byte
+	for step := 1; step <= 19; step++ {
+		for j := 0; j < 16; j++ {
+			xk[j] = ek[j] ^ byte(step)
+		}
+		c2, _ := rc4.NewCipher(xk[:])
+		c2.XORKeyStream(block[:], block[:])
+	}
+	var out [32]byte
+	copy(out[:16], block[:])
+	return out
+}
+
+func deriveObjKey(ek [16]byte, objNum, genNum int, isAES bool) []byte {
+	h := md5.New()
+	h.Write(ek[:])
+	h.Write([]byte{byte(objNum), byte(objNum >> 8), byte(objNum >> 16)})
+	h.Write([]byte{byte(genNum), byte(genNum >> 8)})
+	if isAES {
+		h.Write([]byte{'s', 'A', 'l', 'T'})
+	}
+	return h.Sum(nil) // min(16+5, 16) == 16 bytes
+}
+
+func aesCBCEncryptDeterministic(key, iv, plain []byte) []byte {
+	padLen := 16 - (len(plain) % 16)
+	padded := make([]byte, len(plain)+padLen)
+	copy(padded, plain)
+	for i := len(plain); i < len(padded); i++ {
+		padded[i] = byte(padLen)
+	}
+	blk, _ := aes.NewCipher(key)
+	out := make([]byte, 16+len(padded))
+	copy(out[:16], iv)
+	cipher.NewCBCEncrypter(blk, iv).CryptBlocks(out[16:], padded)
+	return out
+}
+
+func build07CryptRC4Empty() []byte {
+	id0 := []byte("ntpdf-rc4-128bit")
+	perms := int32(-4)
+	oHash, _ := computeOwnerHashR3("owner-secret", "")
+	ek := computeFileKeyR3("", oHash, perms, id0)
+	uHash := computeUserHashR3(ek, id0)
+
+	plainStream := []byte("q Q\n")
+	encStream := make([]byte, len(plainStream))
+	objKey := deriveObjKey(ek, 4, 0, false)
+	rc, _ := rc4.NewCipher(objKey)
+	rc.XORKeyStream(encStream, plainStream)
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 180 180] >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+	d.addStream("", encStream)
+	d.addObj(fmt.Sprintf("<< /Filter /Standard /V 2 /R 3 /Length 128 /P %d /O <%x> /U <%x> >>", perms, oHash, uHash))
+	d.trailer = fmt.Sprintf("/Encrypt 5 0 R /ID [<%x> <%x>]", id0, id0)
+	return d.bytes(1)
+}
+
+func buildEncryptedAES128(userPW string) []byte {
+	id0 := []byte("ntpdf-aes-128bit")
+	perms := int32(-4)
+	oHash, _ := computeOwnerHashR3("owner-aes128", userPW)
+	ek := computeFileKeyR3(userPW, oHash, perms, id0)
+	uHash := computeUserHashR3(ek, id0)
+
+	plainStream := []byte("q Q\n")
+	objKey := deriveObjKey(ek, 4, 0, true)
+	iv := []byte("0123456789abcdef")
+	encStream := aesCBCEncryptDeterministic(objKey, iv, plainStream)
+
+	d := newRawDoc("1.6")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 180 180] >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+	d.addStream("", encStream)
+	d.addObj(fmt.Sprintf(
+		"<< /Filter /Standard /V 4 /R 4 /Length 128 /P %d /O <%x> /U <%x> /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF >>",
+		perms, oHash, uHash))
+	d.trailer = fmt.Sprintf("/Encrypt 5 0 R /ID [<%x> <%x>]", id0, id0)
+	return d.bytes(1)
+}
+
+func build08CryptAES128Empty() []byte  { return buildEncryptedAES128("") }
+func build10CryptUserPassword() []byte { return buildEncryptedAES128("secret") }
+
+// alg2BR6 implements ISO 32000-2 §7.6.4.3.4 Algorithm 2.B (Revision 6 iterative hash).
+func alg2BR6(pw []byte, salt []byte, userKey []byte) [32]byte {
+	if len(pw) > 127 {
+		pw = pw[:127]
+	}
+	initH := sha256.New()
+	initH.Write(pw)
+	initH.Write(salt)
+	initH.Write(userKey)
+	K := initH.Sum(nil)
+
+	for round := 0; ; round++ {
+		unitLen := len(pw) + len(K) + len(userKey)
+		K1 := make([]byte, 0, unitLen*64)
+		for r := 0; r < 64; r++ {
+			K1 = append(K1, pw...)
+			K1 = append(K1, K...)
+			K1 = append(K1, userKey...)
+		}
+		blk, _ := aes.NewCipher(K[:16])
+		E := make([]byte, len(K1))
+		cipher.NewCBCEncrypter(blk, K[16:32]).CryptBlocks(E, K1)
+
+		sumMod3 := 0
+		for i := 0; i < 16; i++ {
+			sumMod3 += int(E[i])
+		}
+		switch sumMod3 % 3 {
+		case 0:
+			s := sha256.Sum256(E)
+			K = s[:]
+		case 1:
+			s := sha512.Sum384(E)
+			K = s[:]
+		case 2:
+			s := sha512.Sum512(E)
+			K = s[:]
+		}
+		lastByte := int(E[len(E)-1])
+		if round >= 63 && lastByte <= round-31 {
+			break
+		}
+	}
+	var out [32]byte
+	copy(out[:], K[:32])
+	return out
+}
+
+func build09CryptAES256Empty() []byte {
+	id0 := []byte("ntpdf-aes-256-r6")
+	fek := []byte("0123456789ABCDEF0123456789abcdef") // 32-byte deterministic FEK
+	uValSalt := []byte("uvalsalt")
+	uKeySalt := []byte("ukeysalt")
+	oValSalt := []byte("ovalsalt")
+	oKeySalt := []byte("okeysalt")
+	var zeroIV [16]byte
+
+	uHash := alg2BR6(nil, uValSalt, nil)
+	var U [48]byte
+	copy(U[0:32], uHash[:])
+	copy(U[32:40], uValSalt)
+	copy(U[40:48], uKeySalt)
+
+	uKey := alg2BR6(nil, uKeySalt, nil)
+	uBlk, _ := aes.NewCipher(uKey[:])
+	var UE [32]byte
+	cipher.NewCBCEncrypter(uBlk, zeroIV[:]).CryptBlocks(UE[:], fek)
+
+	ownerPW := []byte("owner-r6")
+	oHash := alg2BR6(ownerPW, oValSalt, U[:])
+	var O [48]byte
+	copy(O[0:32], oHash[:])
+	copy(O[32:40], oValSalt)
+	copy(O[40:48], oKeySalt)
+
+	oKey := alg2BR6(ownerPW, oKeySalt, U[:])
+	oBlk, _ := aes.NewCipher(oKey[:])
+	var OE [32]byte
+	cipher.NewCBCEncrypter(oBlk, zeroIV[:]).CryptBlocks(OE[:], fek)
+
+	perms := int32(-4)
+	var permsPlain [16]byte
+	binary.LittleEndian.PutUint32(permsPlain[0:4], uint32(perms))
+	copy(permsPlain[4:8], []byte{0xff, 0xff, 0xff, 0xff})
+	permsPlain[8] = 'T'
+	copy(permsPlain[9:12], []byte{'a', 'd', 'b'})
+	copy(permsPlain[12:16], []byte{1, 2, 3, 4})
+	fekBlk, _ := aes.NewCipher(fek)
+	var Perms [16]byte
+	fekBlk.Encrypt(Perms[:], permsPlain[:])
+
+	iv := []byte("abcdef0123456789")
+	encStream := aesCBCEncryptDeterministic(fek, iv, []byte("q Q\n"))
+
+	d := newRawDoc("2.0")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 180 180] >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+	d.addStream("", encStream)
+	d.addObj(fmt.Sprintf(
+		"<< /Filter /Standard /V 5 /R 6 /Length 256 /P %d /O <%x> /U <%x> /OE <%x> /UE <%x> /Perms <%x> /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /StmF /StdCF /StrF /StdCF >>",
+		perms, O, U, OE, UE, Perms))
+	d.trailer = fmt.Sprintf("/Encrypt 5 0 R /ID [<%x> <%x>]", id0, id0)
+	return d.bytes(1)
+}
+
+func build11VectorFills() []byte {
+	content := strings.Join([]string{
+		"0.92 g 12 12 176 176 re f",
+		"0.15 0.45 0.82 rg 30 30 m 170 30 l 170 170 l 30 170 l h 60 60 m 140 60 l 140 140 l 60 140 l h f*",
+		"0.88 0.32 0.24 rg 80 80 40 40 re f",
+	}, "\n")
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>")
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build12VectorStrokesDashes() []byte {
+	content := strings.Join([]string{
+		"q 6 w 0 J [10 5] 2 d 0.1 0.2 0.7 RG 20 160 m 180 160 l S Q",
+		"q 8 w 1 J 1 j 0.8 0.1 0.2 0.0 K 25 90 m 100 135 l 175 90 l S Q",
+		"q 6 w 2 J 2 j 0.1 0.6 0.3 RG 30 30 m 100 65 l 170 30 l s Q",
+	}, "\n")
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>")
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build13ClipFormXObject() []byte {
+	pageContent := "q 40 40 120 120 re W n 1 0 0 1 20 20 cm /Fm1 Do Q\n"
+	formContent := "0.2 0.6 0.9 rg 0 0 160 160 re f 0.95 0.55 0.15 rg 20 20 120 120 re f\n"
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>")
+	d.addStream("", []byte(pageContent))
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 160 160]", []byte(formContent))
+	return d.bytes(1)
+}
+
+func build14TextType1Std14() []byte {
+	content := strings.Join([]string{
+		"BT /F1 18 Tf 0.1 0.15 0.25 rg 20 150 Td (Hello ntpdf!) Tj ET",
+		"BT /F2 12 Tf 0.2 0.4 0.7 rg 20 110 Td [(AV) 80 (atar ) -40 (Test)] TJ ET",
+	}, "\n")
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 200] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>")
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build15TextCIDToUnicode() []byte {
+	toUni := strings.Join([]string{
+		"/CIDInit /ProcSet findresource begin",
+		"12 dict begin",
+		"begincmap",
+		"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+		"/CMapName /Adobe-Identity-UCS def",
+		"/CMapType 2 def",
+		"1 begincodespacerange",
+		"<0000> <FFFF>",
+		"endcodespacerange",
+		"2 beginbfchar",
+		"<0024> <0041>",
+		"<0025> <0042>",
+		"endbfchar",
+		"endcmap",
+		"CMapName currentdict /CMap defineresource pop",
+		"end end",
+	}, "\n")
+	content := "BT 0.1 g /F0 20 Tf 24 100 Td <00240025> Tj ET\n"
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << /Font << /F0 4 0 R >> >> /Contents 7 0 R >>")
+	d.addObj("<< /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 6 0 R >>")
+	d.addObj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 >>")
+	d.addStream("", []byte(toUni))
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build16TextType3() []byte {
+	glyphA := "600 0 0 0 600 700 d1 50 0 500 650 re f\n"
+	content := "BT /F3 24 Tf 30 60 Td (A) Tj ET\n"
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 160] /Resources << /Font << /F3 4 0 R >> >> /Contents 6 0 R >>")
+	d.addObj("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 600 700] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 5 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [600] >>")
+	d.addStream("", []byte(glyphA))
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build17ImageDCT() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(x * 16),
+				G: uint8(y * 16),
+				B: 180,
+				A: 255,
+			})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	_ = jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 92})
+
+	content := "q 120 0 0 120 20 20 cm /Im1 Do Q\n"
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 160] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>")
+	d.addStream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpgBuf.Bytes())
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build18ImageMaskInline() []byte {
+	// 8x8 1-bit checkerboard stencil mask (0 = paint current nonstroking colour)
+	maskBits := []byte{0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55}
+	content := strings.Join([]string{
+		"q 0.15 0.55 0.85 rg 64 0 0 64 20 80 cm /M1 Do Q",
+		"q 48 0 0 48 96 20 cm BI /W 2 /H 2 /BPC 8 /CS /RGB /F /AHx ID FF0000 00FF00 0000FF FFFF00> EI Q",
+	}, "\n")
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 180] /Resources << /XObject << /M1 4 0 R >> >> /Contents 5 0 R >>")
+	d.addStream("/Type /XObject /Subtype /Image /ImageMask true /Width 8 /Height 8 /BitsPerComponent 1", maskBits)
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build19ColorIndexedLab() []byte {
+	// 4-colour RGB palette: red, green, blue, gold
+	palette := []byte{220, 40, 40, 40, 180, 80, 40, 90, 220, 240, 190, 40}
+	pixels := []byte{0, 1, 2, 3}
+	content := strings.Join([]string{
+		"/CSLab cs 65 30 40 sc 20 100 120 50 re f",
+		"q 60 0 0 60 20 20 cm /ImIdx Do Q",
+	}, "\n")
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 180] /Resources << /ColorSpace << /CSLab [/Lab << /WhitePoint [0.9505 1.0 1.089] /Range [-100 100 -100 100] >>] /CSIdx [/Indexed /DeviceRGB 3 4 0 R] >> /XObject << /ImIdx 5 0 R >> >> /Contents 6 0 R >>")
+	d.addStream("", palette)
+	d.addStream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /CSIdx /BitsPerComponent 8", pixels)
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build20ShadingAxial() []byte {
+	content := "/Sh1 sh\n"
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 180] /Resources << /Shading << /Sh1 4 0 R >> >> /Contents 5 0 R >>")
+	d.addObj("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [20 20 160 160] /Function << /FunctionType 2 /Domain [0 1] /C0 [0.1 0.2 0.8] /C1 [0.9 0.4 0.1] /N 1 >> /Extend [true true] >>")
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func build21ShadingTensor7() []byte {
+	// Single Type 7 tensor-product patch: 1 flag byte (0) + 16*(x,y) 8-bit coords + 4*RGB 8-bit colours = 1 + 32 + 12 = 45 bytes
+	var patch bytes.Buffer
+	patch.WriteByte(0)
+	gridX := [4]byte{20, 80, 140, 200}
+	gridY := [4]byte{20, 80, 140, 200}
+	// 16 control points in spiral/patch order (0..11 perimeter + 12..15 interior)
+	pts := [16][2]byte{
+		{gridX[0], gridY[0]}, {gridX[0], gridY[1]}, {gridX[0], gridY[2]}, {gridX[0], gridY[3]},
+		{gridX[1], gridY[3]}, {gridX[2], gridY[3]}, {gridX[3], gridY[3]}, {gridX[3], gridY[2]},
+		{gridX[3], gridY[1]}, {gridX[3], gridY[0]}, {gridX[2], gridY[0]}, {gridX[1], gridY[0]},
+		{gridX[1], gridY[1]}, {gridX[1], gridY[2]}, {gridX[2], gridY[2]}, {gridX[2], gridY[1]},
+	}
+	for _, p := range pts {
+		patch.WriteByte(p[0])
+		patch.WriteByte(p[1])
+	}
+	patch.Write([]byte{
+		230, 50, 50,
+		50, 180, 80,
+		50, 80, 230,
+		240, 200, 40,
+	})
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 180] /Resources << /Shading << /Sh7 4 0 R >> >> /Contents 5 0 R >>")
+	d.addStream("/ShadingType 7 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 180 0 180 0 1 0 1 0 1]", patch.Bytes())
+	d.addStream("", []byte("/Sh7 sh\n"))
+	return d.bytes(1)
+}
+
+func build22TransparencyGroupSMask() []byte {
+	maskContent := "0.5 g 0 0 180 180 re f\n"
+	pageContent := strings.Join([]string{
+		"0.2 0.5 0.9 rg 20 20 100 100 re f",
+		"q /GS1 gs 0.9 0.2 0.3 rg 60 60 100 100 re f Q",
+	}, "\n")
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /Group << /Type /Group /S /Transparency /I true /CS /DeviceRGB >> /MediaBox [0 0 180 180] /Resources << /ExtGState << /GS1 4 0 R >> >> /Contents 6 0 R >>")
+	d.addObj("<< /Type /ExtGState /ca 0.65 /CA 0.65 /BM /Multiply /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >>")
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 180 180] /Group << /Type /Group /S /Transparency /CS /DeviceGray >>", []byte(maskContent))
+	d.addStream("", []byte(pageContent))
+	return d.bytes(1)
+}
+
+func build23BrokenXRef() []byte {
+	// Start from valid blank PDF and corrupt xref byte offsets so strict mode
+	// rejects/declines with broken-xref while PDFium's xref scanner recovers it.
+	valid := build01Blank()
+	return bytes.Replace(valid, []byte("0000000015 00000 n "), []byte("0000009999 00000 n "), 1)
+}
+
+func build24DeclinedJSXFA() []byte {
+	d := newRawDoc("1.6")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert('hi');) >> /AcroForm << /Fields [] /XFA 4 0 R >> >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 180 180] >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R >>")
+	d.addStream("", []byte("<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"/>"))
+	return d.bytes(1)
+}
+
+func zlibCompress(src []byte) []byte {
+	var buf bytes.Buffer
+	zw, _ := zlib.NewWriterLevel(&buf, zlib.BestCompression)
+	_, _ = zw.Write(src)
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+// pdfLZWEncode encodes data using PDF's MSB-first LZW convention (Clear=256,
+// EOD=257, EarlyChange=1, initial 9-bit code width).
+func pdfLZWEncode(src []byte) []byte {
+	var bw msbBitWriter
+	bw.writeBits(256, 9) // Clear table
+	for _, b := range src {
+		// Emit single-byte literals with Clear resets every 200 symbols so code
+		// width stays cleanly at 9 bits and is trivially verifiable.
+		bw.writeBits(uint32(b), 9)
+	}
+	bw.writeBits(257, 9) // EOD
+	return bw.bytes()
+}
+
+type msbBitWriter struct {
+	out   []byte
+	accum uint32
+	bits  int
+}
+
+func (w *msbBitWriter) writeBits(code uint32, width int) {
+	w.accum = (w.accum << width) | (code & ((1 << width) - 1))
+	w.bits += width
+	for w.bits >= 8 {
+		w.bits -= 8
+		w.out = append(w.out, byte(w.accum>>w.bits))
+	}
+}
+
+func (w *msbBitWriter) bytes() []byte {
+	if w.bits > 0 {
+		w.out = append(w.out, byte(w.accum<<(8-w.bits)))
+		w.bits = 0
+	}
+	return w.out
+}

@@ -1,0 +1,255 @@
+# ntpdf conformance corpus manifest.
+# Every entry records its exact SHA-256, provenance URL, licence, and feature tags.
+# Tier 'public' files live in conformance/.corpora/ (fetched by script, not committed).
+# Tier 'private' files are discovered at runtime via NTPDF_PRIVATE_CORPUS and never written here.
+
+[[file]]
+id = "micro/01-blank"
+path = "conformance/testdata/micro/01-blank.pdf"
+tier = "micro"
+sha256 = "acc942fe9ab0d83bf1f751204f80183b8beef8fd7f331c6f31bff4e43b97af10"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["xref-table"]
+notes = "Minimal 1-page blank US Letter PDF with classic xref table"
+
+[[file]]
+id = "micro/02-boxes-rotation"
+path = "conformance/testdata/micro/02-boxes-rotation.pdf"
+tier = "micro"
+sha256 = "4eda07407b88697bafd004923b5d4472516800627c548089d698625ff303d217"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["xref-table"]
+notes = "3-page PDF exercising inherited MediaBox, CropBox, and /Rotate (0, 90, 180)"
+
+[[file]]
+id = "micro/03-outlines-links"
+path = "conformance/testdata/micro/03-outlines-links.pdf"
+tier = "micro"
+sha256 = "75d59ea5162f25087c3062518836d2f8c2c2c3231cfb8edfd8054ecbb6491602"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["links", "outlines", "xref-table"]
+notes = "2-page PDF with nested /Outlines bookmarks, /GoTo page link, named dest, and /URI link"
+
+[[file]]
+id = "micro/04-filters-lossless"
+path = "conformance/testdata/micro/04-filters-lossless.pdf"
+tier = "micro"
+sha256 = "cfc158d12c7b90585d486a1bf3370ac3c9d32b7df52b9f12c830e28d19bb9996"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["ascii85", "asciihex", "flate", "lzw", "predictor-png", "predictor-tiff", "runlength", "xref-table"]
+notes = "Blank-visual pages whose content streams exercise Flate+PNG, LZW+TIFF, ASCII85, ASCIIHex, and RunLength filters"
+
+[[file]]
+id = "micro/05-xref-objstm"
+path = "conformance/testdata/micro/05-xref-objstm.pdf"
+tier = "micro"
+sha256 = "9f9a5927db9b57e31a27e0cefe614c486e56f117d1ac4665f77294372f0002bc"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["flate", "objstm", "predictor-png", "xref-stream"]
+notes = "PDF 1.5 compressed /Type /ObjStm object stream and PNG-predicted /Type /XRef stream"
+
+[[file]]
+id = "micro/06-incremental-update"
+path = "conformance/testdata/micro/06-incremental-update.pdf"
+tier = "micro"
+sha256 = "2e006da034a60c12e7da405e3b97d4266390e9c6c3f63b1a9b1994da9a0d7c89"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["incremental-update", "xref-table"]
+notes = "PDF with appended incremental update (/Prev xref section adding a second page)"
+
+[[file]]
+id = "micro/07-crypt-rc4-empty"
+path = "conformance/testdata/micro/07-crypt-rc4-empty.pdf"
+tier = "micro"
+sha256 = "ffdf7652ded209ad3253f99e1faf967d4d70de9fde579165c51ba1d02551668f"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["crypt-rc4", "encrypted", "xref-table"]
+notes = "Standard Security Handler V=2 R=3 (128-bit RC4) encrypted PDF with empty user password"
+
+[[file]]
+id = "micro/08-crypt-aes128-empty"
+path = "conformance/testdata/micro/08-crypt-aes128-empty.pdf"
+tier = "micro"
+sha256 = "ceef0a491ec3b0c7c42c5394f5f7eb8a8896c1efe15933604f7343009370c53c"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["crypt-aes128", "encrypted", "xref-table"]
+notes = "Standard Security Handler V=4 R=4 (AESV2 AES-128-CBC) encrypted PDF with empty user password"
+
+[[file]]
+id = "micro/09-crypt-aes256-empty"
+path = "conformance/testdata/micro/09-crypt-aes256-empty.pdf"
+tier = "micro"
+sha256 = "4a4f9adb181ac4d385d56f575b4c39f296627f8c897a5e32021497fac04f2a09"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["crypt-aes256", "encrypted", "xref-table"]
+notes = "Standard Security Handler V=5 R=6 (AESV3 AES-256-CBC, Algorithm 2.B) encrypted PDF with empty user password"
+
+[[file]]
+id = "micro/10-crypt-user-password"
+path = "conformance/testdata/micro/10-crypt-user-password.pdf"
+tier = "micro"
+sha256 = "cb1e794d3e95c6144c02a3a8c250ad87ff9196f48603c631b15f9274b397fcb6"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["crypt-aes128", "encrypted", "encrypted-password", "xref-table"]
+notes = "AES-128 encrypted PDF locked with non-empty user password 'secret' (must decline cleanly)"
+
+[[file]]
+id = "micro/11-vector-fills"
+path = "conformance/testdata/micro/11-vector-fills.pdf"
+tier = "micro"
+sha256 = "84adfd665b5fbbfa2febe6295a902ed03d2d7ca4781be7bb1e496c879b8619c7"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["device-gray", "device-rgb", "path-evenodd", "path-fill", "xref-table"]
+notes = "Stage 2 micro-fixture: non-zero (f) and even-odd (f*) nested path fills in DeviceRGB and DeviceGray"
+
+[[file]]
+id = "micro/12-vector-strokes-dashes"
+path = "conformance/testdata/micro/12-vector-strokes-dashes.pdf"
+tier = "micro"
+sha256 = "2e3b8267b15b26129b4c3ffc479cb22f1b24329bc4b065b3c9029e73e3a05f08"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["dash", "device-cmyk", "device-rgb", "path-stroke", "xref-table"]
+notes = "Stage 2 micro-fixture: dashed strokes, line caps (butt/round/square), line joins (miter/round/bevel), and DeviceCMYK"
+
+[[file]]
+id = "micro/13-clip-form-xobject"
+path = "conformance/testdata/micro/13-clip-form-xobject.pdf"
+tier = "micro"
+sha256 = "a635e0d5ce0dc8f3ee03246e58be3bcc5405492256788782f85d41b292b206da"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["clip", "device-rgb", "form-xobject", "path-fill", "xref-table"]
+notes = "Stage 2 micro-fixture: W clipping path intersecting a transformed Form XObject (Do)"
+
+[[file]]
+id = "micro/14-text-type1-std14"
+path = "conformance/testdata/micro/14-text-type1-std14.pdf"
+tier = "micro"
+sha256 = "671003b107556d146b3bfca1e6d9f8294e117796424fa3bcc61d63fd8ae04ca7"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["device-rgb", "standard14", "text", "type1", "xref-table"]
+notes = "Stage 3 micro-fixture: Standard-14 Type 1 glyph runs (Helvetica & Courier, Tj and TJ kerning)"
+
+[[file]]
+id = "micro/15-text-cid-tounicode"
+path = "conformance/testdata/micro/15-text-cid-tounicode.pdf"
+tier = "micro"
+sha256 = "804f95f847df8efba0a52534718097e748c504f9bd4066b76c88cea6554bf17a"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["cid", "cmap", "device-gray", "text", "tounicode", "xref-table"]
+notes = "Stage 3 micro-fixture: Type 0 composite CIDFont with Identity-H CMap and /ToUnicode stream"
+
+[[file]]
+id = "micro/16-text-type3"
+path = "conformance/testdata/micro/16-text-type3.pdf"
+tier = "micro"
+sha256 = "23c199bcee8ab0b0b4c123cec1219bbfeb04673be660efe7a0f87852498e2b38"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["path-fill", "text", "type3", "xref-table"]
+notes = "Stage 3 micro-fixture: Type 3 font with custom vector /CharProcs glyph"
+
+[[file]]
+id = "micro/17-image-dct"
+path = "conformance/testdata/micro/17-image-dct.pdf"
+tier = "micro"
+sha256 = "7acdefa85b0a94c52a5d167e650a99f231d69010647442f5df19c1ef2f56497b"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["dct", "xref-table"]
+notes = "Stage 4 micro-fixture: DCTDecode JPEG Image XObject drawn via cm + Do"
+
+[[file]]
+id = "micro/18-image-mask-inline"
+path = "conformance/testdata/micro/18-image-mask-inline.pdf"
+tier = "micro"
+sha256 = "348bc37d1e14442f4ff2f0e9ad7e0b40c1a59065ff34190345ebbbb577d60626"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["device-rgb", "image-mask", "inline-image", "xref-table"]
+notes = "Stage 4 micro-fixture: 1-bit /ImageMask stencil XObject and inline BI/ID/EI image"
+
+[[file]]
+id = "micro/19-color-indexed-lab"
+path = "conformance/testdata/micro/19-color-indexed-lab.pdf"
+tier = "micro"
+sha256 = "a6c6fc3e45acc4da54a3b9ba0747af097544e5661c9f2ff5b22043e6fb58aefb"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["image-raw", "indexed", "lab", "path-fill", "xref-table"]
+notes = "Stage 4 micro-fixture: /Indexed palette image and /Lab colour space fill"
+
+[[file]]
+id = "micro/20-shading-axial"
+path = "conformance/testdata/micro/20-shading-axial.pdf"
+tier = "micro"
+sha256 = "64ea36ceeb47ca841e8a853394a8370afc424253104f99a84fc3df62ae935f88"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["func-2", "shading-2", "xref-table"]
+notes = "Stage 5 micro-fixture: axial gradient shading (ShadingType 2) with Type 2 exponential function"
+
+[[file]]
+id = "micro/21-shading-tensor-7"
+path = "conformance/testdata/micro/21-shading-tensor-7.pdf"
+tier = "micro"
+sha256 = "b038001d973c5b269bc9a7e18eb987fa957bc35ee29b27997f725dc26aa5e23d"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["shading-7", "xref-table"]
+notes = "Stage 5 micro-fixture: tensor-product patch mesh shading (ShadingType 7)"
+
+[[file]]
+id = "micro/22-transparency-group-smask"
+path = "conformance/testdata/micro/22-transparency-group-smask.pdf"
+tier = "micro"
+sha256 = "1ab4786120ba13c5a17df284700d9b7041b022e1d67e0682991250da9179469c"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["blend-mode", "device-rgb", "extgstate", "path-fill", "soft-mask", "transparency", "transparency-group", "xref-table"]
+notes = "Stage 6 micro-fixture: constant alpha, Multiply blend mode, isolated transparency group, and /SMask"
+
+[[file]]
+id = "micro/23-broken-xref"
+path = "conformance/testdata/micro/23-broken-xref.pdf"
+tier = "micro"
+sha256 = "2d9d83bcb936962c46535a002d59c573d2ff19205babbd49a5cde8886efcc05f"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["broken-xref"]
+notes = "Stage 7 micro-fixture: damaged xref byte offsets requiring repair mode (declined in strict mode)"
+
+[[file]]
+id = "micro/24-declined-js-xfa"
+path = "conformance/testdata/micro/24-declined-js-xfa.pdf"
+tier = "micro"
+sha256 = "98c25f9ce04e5625a63d64dafab8395effe7f5b2564f8087051bfe97dcb608c3"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["acroform", "javascript", "xfa", "xref-table"]
+notes = "Out-of-scope fixture carrying Catalog JavaScript OpenAction and AcroForm XFA stream"
+
+[[file]]
+id = "micro/25-example-wikimedia"
+path = "examples/pdfview/testdata/Example.pdf"
+tier = "micro"
+sha256 = "efb246547345f06e85137b966088ea237005d0adb87a0cbddb10f3d3d1a25d19"
+source_url = "https://commons.wikimedia.org/wiki/File:Example.pdf"
+license = "AGPL-3.0 (standalone test document)"
+tags = ["dct", "flate", "objstm", "text", "truetype", "xref-stream"]
+notes = "Existing 3-page ntpdf fixture with colorimetric table text and embedded JPEG images"
+

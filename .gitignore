@@ -11,3 +11,6 @@ web/ghostty-web/
 web/ntwebterm/
 web/ntshim/
 web/LICENSE
+conformance/.cache/
+conformance/.corpora/
+conformance/report.json
