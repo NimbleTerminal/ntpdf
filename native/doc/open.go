@@ -721,3 +721,77 @@ func (d *Document) extractInfoMetadata(ctx context.Context) Metadata {
 		ModDate:      strField("ModDate"),
 	}
 }
+
+const maxMetadataStringBytes = 64 << 10
+
+func clampAndSanitize(s string) string {
+	if len(s) > maxMetadataStringBytes {
+		s = s[:maxMetadataStringBytes]
+	}
+	return native.SanitizeForTerminal(s)
+}
+
+// Sanitized returns a deep copy of st with all untrusted PDF string fields
+// (Info metadata, Outlines titles, Link/Outline URIs, and Repair log messages)
+// scrubbed of C0/C1 control sequences, ANSI escapes, and Unicode Bidi overrides.
+func (st Structure) Sanitized() Structure {
+	out := Structure{
+		Version:   clampAndSanitize(st.Version),
+		PageCount: st.PageCount,
+		Info: Metadata{
+			Title:        clampAndSanitize(st.Info.Title),
+			Author:       clampAndSanitize(st.Info.Author),
+			Subject:      clampAndSanitize(st.Info.Subject),
+			Keywords:     clampAndSanitize(st.Info.Keywords),
+			Creator:      clampAndSanitize(st.Info.Creator),
+			Producer:     clampAndSanitize(st.Info.Producer),
+			CreationDate: clampAndSanitize(st.Info.CreationDate),
+			ModDate:      clampAndSanitize(st.Info.ModDate),
+		},
+		Pages:    make([]PageInfo, len(st.Pages)),
+		Outlines: sanitizeOutlines(st.Outlines),
+	}
+	if len(st.Repairs) > 0 {
+		out.Repairs = make([]string, len(st.Repairs))
+		for i, r := range st.Repairs {
+			out.Repairs[i] = clampAndSanitize(r)
+		}
+	}
+	for i, p := range st.Pages {
+		cp := p
+		if len(p.Links) > 0 {
+			cp.Links = make([]Link, len(p.Links))
+			for j, lk := range p.Links {
+				cp.Links[j] = Link{
+					Rect: lk.Rect,
+					Dest: Dest{
+						Kind: lk.Dest.Kind,
+						Page: lk.Dest.Page,
+						URI:  clampAndSanitize(lk.Dest.URI),
+					},
+				}
+			}
+		}
+		out.Pages[i] = cp
+	}
+	return out
+}
+
+func sanitizeOutlines(in []OutlineItem) []OutlineItem {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]OutlineItem, len(in))
+	for i, it := range in {
+		out[i] = OutlineItem{
+			Title: clampAndSanitize(it.Title),
+			Dest: Dest{
+				Kind: it.Dest.Kind,
+				Page: it.Dest.Page,
+				URI:  clampAndSanitize(it.Dest.URI),
+			},
+			Children: sanitizeOutlines(it.Children),
+		}
+	}
+	return out
+}

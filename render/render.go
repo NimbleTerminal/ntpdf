@@ -144,7 +144,12 @@ type nativeRenderer struct {
 // the DeclinedError so RenderPage surfaces it per page (and OpenAuto can
 // decide whether fallback is permitted). Hard syntax errors in strict mode
 // return an error immediately.
-func OpenNative(name string, data []byte, profile native.Profile) (Renderer, error) {
+func OpenNative(name string, data []byte, profile native.Profile) (renderer Renderer, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = native.RecoverPanic("render.OpenNative", rec)
+		}
+	}()
 	budget := profile.Budget.Effective()
 	if len(data) == 0 {
 		return nil, fmt.Errorf("native Open %q: empty PDF data", name)
@@ -196,7 +201,12 @@ func (r *nativeRenderer) Structure() doc.Structure {
 
 func (r *nativeRenderer) Inventory() *inventory.Report { return r.inv }
 
-func (r *nativeRenderer) DisplayList(ctx context.Context, pageNum int) (displaylist.Page, error) {
+func (r *nativeRenderer) DisplayList(ctx context.Context, pageNum int) (dl displaylist.Page, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = native.RecoverPanic("render.DisplayList", rec)
+		}
+	}()
 	if r.openDec != nil {
 		return displaylist.Page{}, r.openDec
 	}
@@ -215,7 +225,13 @@ func (r *nativeRenderer) DisplayList(ctx context.Context, pageNum int) (displayl
 	return content.InterpretPage(ctx, r.doc, pageNum, r.profile)
 }
 
-func (r *nativeRenderer) RenderPage(ctx context.Context, pageNum int, opts Options) (Result, error) {
+func (r *nativeRenderer) RenderPage(ctx context.Context, pageNum int, opts Options) (res Result, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			res = Result{Engine: EngineNative}
+			err = native.RecoverPanic("render.RenderPage", rec)
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}

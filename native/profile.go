@@ -314,9 +314,11 @@ func (p Profile) SupportsAndAllows(f Feature) bool {
 	return p.AllowsFeature(f)
 }
 
-// Intersect returns the monotonic intersection of a serving/worker profile and
-// a caller-requested profile: a gate is open only if open in both, budgets use
-// TighterBudget, and AllowPDFiumFallback requires both to permit it.
+// IntersectProfiles returns the monotonic intersection of a serving/worker
+// profile and a caller-requested profile: a feature or gate is enabled only if
+// enabled in both, budgets use TighterBudget (never allowing negative values in
+// requested to disable serving caps), RefuseActiveContent is monotonic OR, and
+// AllowPDFiumFallback requires both to permit it.
 func IntersectProfiles(serving, requested Profile) Profile {
 	out := Profile{
 		Name:                serving.Name,
@@ -330,6 +332,20 @@ func IntersectProfiles(serving, requested Profile) Profile {
 			out.Gates[g] = true
 		}
 	}
+	var allow []Feature
+	candidates := append([]Feature{}, serving.AllowFeatures...)
+	candidates = append(candidates, requested.AllowFeatures...)
+	for _, f := range NormalizeFeatures(candidates) {
+		info, ok := Lookup(f)
+		if !ok || info.Gate == GateForbidden || info.Status == StatusPermanentlyDeclined {
+			continue
+		}
+		if serving.AllowsFeature(f) && requested.AllowsFeature(f) && !out.Gates[info.Gate] {
+			allow = append(allow, f)
+		}
+	}
+	out.AllowFeatures = allow
+
 	deny := append([]Feature{}, serving.DenyFeatures...)
 	deny = append(deny, requested.DenyFeatures...)
 	out.DenyFeatures = NormalizeFeatures(deny)

@@ -24,19 +24,31 @@ import (
 func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA, budget native.Budget) (*image.RGBA, error) {
 	if dpi <= 0 {
 		dpi = 150
+	} else if dpi > 10_000 {
+		dpi = 10_000
 	}
 	wPt, hPt := dl.RotatedSizePoints()
-	if wPt <= 0 || hPt <= 0 || math.IsNaN(wPt) || math.IsNaN(hPt) || math.IsInf(wPt, 0) || math.IsInf(hPt, 0) {
+	if wPt <= 0 || hPt <= 0 || wPt > 1e7 || hPt > 1e7 || math.IsNaN(wPt) || math.IsNaN(hPt) || math.IsInf(wPt, 0) || math.IsInf(hPt, 0) {
 		return nil, errors.New("native/raster: invalid PDF page dimensions")
 	}
 
+	maxPixels := budget.MaxImagePixels
+	if maxPixels <= 0 || maxPixels > 400_000_000 {
+		maxPixels = 400_000_000
+	}
+
 	scale := float64(dpi) / 72.0
-	wPx := max(1, int(math.Ceil(wPt*scale)))
-	hPx := max(1, int(math.Ceil(hPt*scale)))
-	if budget.MaxImagePixels > 0 && int64(wPx)*int64(hPx) > budget.MaxImagePixels {
-		maxScale := math.Sqrt(float64(budget.MaxImagePixels) / (wPt * hPt))
-		wPx = max(1, int(math.Ceil(wPt*maxScale)))
-		hPx = max(1, int(math.Ceil(hPt*maxScale)))
+	rawW := math.Ceil(wPt * scale)
+	rawH := math.Ceil(hPt * scale)
+	if rawW*rawH > float64(maxPixels) {
+		maxScale := math.Sqrt(float64(maxPixels) / (wPt * hPt))
+		rawW = math.Max(1, math.Floor(wPt*maxScale))
+		rawH = math.Max(1, math.Floor(hPt*maxScale))
+	}
+	wPx := max(1, int(rawW))
+	hPx := max(1, int(rawH))
+	if int64(wPx) > maxPixels/int64(hPx) {
+		return nil, errors.New("native/raster: page dimensions exceed MaxImagePixels")
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

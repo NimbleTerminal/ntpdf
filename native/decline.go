@@ -5,8 +5,10 @@ package native
 
 import (
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // DeclinedError is returned whenever the native renderer encounters one or more
@@ -78,4 +80,56 @@ func NormalizeFeatures(in []Feature) []Feature {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// PanicError wraps an unexpected runtime panic recovered at a public native/render
+// entry point so host processes and confined workers fail closed with an ordinary
+// error rather than crashing, while conformance and fuzz harnesses can still
+// distinguish panics (OutcomePanic) from ordinary parse errors.
+type PanicError struct {
+	Where string
+	Value any
+	Stack []byte
+}
+
+func (e *PanicError) Error() string {
+	if e == nil {
+		return "native pdf panic"
+	}
+	return fmt.Sprintf("native pdf panic in %s: %v", e.Where, e.Value)
+}
+
+// RecoverPanic wraps a non-nil recover() value into a *PanicError with stack trace.
+func RecoverPanic(where string, rec any) error {
+	if rec == nil {
+		return nil
+	}
+	return &PanicError{
+		Where: where,
+		Value: rec,
+		Stack: debug.Stack(),
+	}
+}
+
+// SanitizeForTerminal removes C0/C1 control codes, DEL, ANSI escape introducers,
+// and Unicode format/bidi override characters (Trojan Source LRE/RLO/PDI, etc.),
+// replacing line breaks and tabs with single spaces to match ntpdf.SanitizeForTerminal.
+func SanitizeForTerminal(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\n', '\r', '\t', '\v', '\f':
+			b.WriteByte(' ')
+			continue
+		}
+		if !unicode.IsPrint(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

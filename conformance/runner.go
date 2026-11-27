@@ -247,14 +247,19 @@ func evaluateFile(ctx context.Context, entry CorpusEntry, data []byte, cfg RunCo
 		nr, openErr = render.OpenNative(entry.ID, data, cfg.Profile)
 	}()
 
-	if panicked != nil {
+	var perr *native.PanicError
+	if panicked != nil || errors.As(openErr, &perr) {
+		detail := fmt.Sprintf("panic in OpenNative: %v", panicked)
+		if perr != nil {
+			detail = perr.Error()
+		}
 		fres.Pages = []PageResult{{
 			FileID:  entry.ID,
 			Tier:    entry.Tier,
 			PageNum: 1,
 			Outcome: OutcomePanic,
 			Label:   string(OutcomePanic),
-			Detail:  fmt.Sprintf("panic in OpenNative: %v", panicked),
+			Detail:  detail,
 		}}
 		return fres
 	}
@@ -496,6 +501,13 @@ func evaluateSinglePage(
 }
 
 func classifyPageError(pr PageResult, err error) PageResult {
+	var perr *native.PanicError
+	if errors.As(err, &perr) {
+		pr.Outcome = OutcomePanic
+		pr.Label = string(OutcomePanic)
+		pr.Detail = perr.Error()
+		return pr
+	}
 	var dec *native.DeclinedError
 	if errors.As(err, &dec) {
 		pr.Outcome = OutcomeDeclined

@@ -59,10 +59,10 @@ func (it *interpreter) buildImageDraw(
 	d := st.Dict
 	w64, okW := it.dictInt(d, "Width", "W")
 	h64, okH := it.dictInt(d, "Height", "H")
-	if !okW || !okH || w64 <= 0 || h64 <= 0 {
+	if !okW || !okH || w64 <= 0 || h64 <= 0 || w64 > 1<<24 || h64 > 1<<24 {
 		return nil, errors.New("native/content: Image missing positive /Width or /Height")
 	}
-	if it.budget.MaxImagePixels > 0 && w64*h64 > it.budget.MaxImagePixels {
+	if it.budget.MaxImagePixels > 0 && w64 > it.budget.MaxImagePixels/h64 {
 		return nil, fmt.Errorf("native/content: image %dx%d exceeds MaxImagePixels=%d", w64, h64, it.budget.MaxImagePixels)
 	}
 	w, h := int(w64), int(h64)
@@ -93,7 +93,7 @@ func (it *interpreter) buildImageDraw(
 		if err := it.requireFeature(native.FeatureJBIG2); err != nil {
 			return nil, err
 		}
-		payload, err = filter.DecodeJBIG2(it.ctx, codecParms.JBIG2Globals, payload, w, h, it.budget.MaxImagePixels, nil)
+		payload, err = filter.DecodeJBIG2(it.ctx, codecParms.JBIG2Globals, payload, w, h, it.budget.MaxImagePixels, it.file.Tracker())
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +141,7 @@ func (it *interpreter) buildImageDraw(
 		if err := it.requireFeature(native.FeatureJPX); err != nil {
 			return nil, err
 		}
-		jpxDecoded, err = filter.DecodeJPX(it.ctx, payload, it.budget.MaxImagePixels, nil)
+		jpxDecoded, err = filter.DecodeJPX(it.ctx, payload, it.budget.MaxImagePixels, it.file.Tracker())
 		if err != nil {
 			return nil, err
 		}
@@ -515,7 +515,10 @@ func (it *interpreter) decodeDCTImage(
 	if err != nil {
 		return nil, fmt.Errorf("native/content DCTDecode config: %w", err)
 	}
-	if it.budget.MaxImagePixels > 0 && int64(cfg.Width)*int64(cfg.Height) > it.budget.MaxImagePixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 1<<24 || cfg.Height > 1<<24 {
+		return nil, fmt.Errorf("native/content: invalid DCT image dimensions %dx%d", cfg.Width, cfg.Height)
+	}
+	if it.budget.MaxImagePixels > 0 && int64(cfg.Width) > it.budget.MaxImagePixels/int64(cfg.Height) {
 		return nil, fmt.Errorf("native/content: DCT image %dx%d exceeds MaxImagePixels", cfg.Width, cfg.Height)
 	}
 
@@ -755,10 +758,10 @@ func (it *interpreter) decodeSMaskStream(smSt *cos.Stream, depth int) (*displayl
 	d := smSt.Dict
 	w64, okW := it.dictInt(d, "Width", "W")
 	h64, okH := it.dictInt(d, "Height", "H")
-	if !okW || !okH || w64 <= 0 || h64 <= 0 {
+	if !okW || !okH || w64 <= 0 || h64 <= 0 || w64 > 1<<24 || h64 > 1<<24 {
 		return nil, nil, errors.New("native/content: /SMask missing dimensions")
 	}
-	if it.budget.MaxImagePixels > 0 && w64*h64 > it.budget.MaxImagePixels {
+	if it.budget.MaxImagePixels > 0 && w64 > it.budget.MaxImagePixels/h64 {
 		return nil, nil, errors.New("native/content: /SMask exceeds MaxImagePixels")
 	}
 	w, h := int(w64), int(h64)
@@ -1032,8 +1035,11 @@ func locateInlineImageEnd(stream []byte, start int, d cos.Dict, it *interpreter,
 				nComp = sp.NumComponents()
 			}
 		}
-		if w > 0 && h > 0 {
-			minBytes = int(h) * ((int(w)*nComp*int(bpc) + 7) / 8)
+		if w > 0 && h > 0 && w <= 1<<16 && h <= 1<<16 && bpc <= 16 && nComp > 0 && nComp <= 32 {
+			rowBytes := (int(w)*nComp*int(bpc) + 7) / 8
+			if int64(h)*int64(rowBytes) <= int64(len(stream)-start) {
+				minBytes = int(h) * rowBytes
+			}
 		}
 	}
 

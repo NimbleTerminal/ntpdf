@@ -100,7 +100,12 @@ func sortedUsages(m map[native.Feature]*FeatureUsage) []FeatureUsage {
 // DeclinedForPage or OpenNative enforces policy gates. If opening the COS layer
 // itself declines (e.g. broken-xref or encrypted-password), Inspect still
 // returns the partial Report alongside the DeclinedError.
-func Inspect(ctx context.Context, data []byte, profile native.Profile) (*Report, error) {
+func Inspect(ctx context.Context, data []byte, profile native.Profile) (_ *Report, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = native.RecoverPanic("inventory.Inspect", rec)
+		}
+	}()
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
