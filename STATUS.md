@@ -1,36 +1,32 @@
 # `ntpdf` Native Renderer Status (`STATUS.md`)
 
-Snapshot after **Stage 4** (COS syntax, lossless & fax filters, Standard Security Handler R2–R6, document structure, vector graphics, fonts/text/ToUnicode, sampled/DCT/CCITT/inline images, masks, PDF Functions 0/2/3/4, and CIE/ICC/Indexed/Separation/DeviceN colour spaces).
+Snapshot after **Stages 1–7** (`cos` syntax & `GateRepair` recovery, lossless/fax/`JBIG2`/`JPX` filters, Standard Security Handler R2–R6, document structure, vector graphics, fonts/text/`ToUnicode`, sampled/DCT/CCITT/JBIG2/JPX/inline images & masks, PDF Functions 0/2/3/4, CIE/ICC/Indexed/Separation/DeviceN colour spaces, tiling patterns, Shadings 1–7, 16-mode transparency/groups/soft masks, and annotation/AcroForm appearances).
 
 ---
 
-## 1. Scoreboard by Corpus Tier (`strict` Profile vs `pdfium-8111-v2`)
+## 1. Scoreboard by Corpus Tier (`strict` Profile vs `pdfium-8111-v3`)
 
 | Tier | Files | Pages | `PASS` | `DECLINED` | `DIFF` | `ERROR` | `PANIC` | `TIMEOUT` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `micro` (committed + `Example.pdf`) | 29 | 35 | **29 (82.9%)** | **6 (17.1%)** | **0** | **0** | **0** | **0** |
+| `micro` (committed + `Example.pdf`) | 35 | 41 | **38 (92.7%)** | **3 (7.3%)** | **0** | **0** | **0** | **0** |
 | `public` (`conformance/.corpora/`) | 0 fetched | 0 | — | — | 0 | 0 | 0 | 0 |
 
+> Under `default` profile (`GateRepair` open, `AllowPDFiumFallback: false`), `micro/23-broken-xref.pdf` also repairs and renders natively (`39 / 41` pages, `95.1%`), leaving only password-locked `10-crypt-user-password.pdf` (when opened with empty password) and permanently out-of-scope `24-declined-js-xfa.pdf` declined.
+
 ### Structural & Preflight Agreement
-- **Structure (`CompareStructure`):** `27 / 29` exact match on page count, `MediaBox`, `CropBox`, `/Rotate`, `/Outlines`, and `/Link` rects/destinations; `2 / 29` expected declines (`micro/10-crypt-user-password` → `DECLINED(encrypted-password)`, `micro/23-broken-xref` → `DECLINED(broken-xref)`). `0` mismatches.
-- **Inventory (`CompareInventory`):** `29 / 29` (`100%`) corpus feature tags detected upfront by `native/inventory`.
+- **Structure (`CompareStructure`):** `33 / 33` valid documents match on page count, `MediaBox`, `CropBox`, `/Rotate`, `/Outlines`, and `/Link` rects/destinations; `2 / 35` expected declines under `strict` (`micro/10-crypt-user-password` → `DECLINED(encrypted-password)`, `micro/23-broken-xref` → `DECLINED(broken-xref)`). `0` mismatches.
+- **Inventory (`CompareInventory`):** `35 / 35` (`100%`) corpus feature tags detected upfront by `native/inventory` (including recursive Form XObject and annotation `/AP` scanning).
 - **Text (`CompareText`):** `100%` exact normalized Unicode text and union bounding-box match across every passing page containing text.
 
 ---
 
-## 2. Top Declined Features (Ranked by Pages Blocked)
+## 2. Remaining Declined Features in `strict` Mode
 
 | Rank | Feature | Stage | ISO 32000-2 Clause | Pages Blocked | Sole Blocker | Disposition |
 | ---: | --- | ---: | --- | ---: | ---: | --- |
-| 1 | `shading-2` | 5 | §8.7.4.5.3 | 1 | 1 | Stage 5 (Axial & Radial gradients) |
-| 2 | `shading-7` | 5 | §8.7.4.5.8 | 1 | 1 | Stage 5 (Coons & Tensor-product meshes) |
-| 3 | `blend-mode` | 6 | §11.3.5 | 1 | 0 | Stage 6 (16 blend modes) |
-| 4 | `soft-mask` | 6 | §11.6.5 | 1 | 0 | Stage 6 (`/SMask` `/Alpha` & `/Luminosity`) |
-| 5 | `transparency` | 6 | §11.6.4 | 1 | 0 | Stage 6 (`/CA`, `/ca`, `/AIS`) |
-| 6 | `transparency-group` | 6 | §11.4 | 1 | 0 | Stage 6 (Isolated & knockout groups) |
-| 7 | `broken-xref` | 7 | §7.5.4 | 1 | 1 | Stage 7 (`GateRepair`, `default` profile only) |
-| 8 | `encrypted-password` | 1 | §7.6.4 | 1 | 1 | Clean decline until caller supplies password |
-| 9 | `xfa` | 0 | Annex K | 1 | 1 | Permanently declined by design |
+| 1 | `broken-xref` | 7 | §7.5.4 | 1 | 1 | Implemented behind `GateRepair` (`default` profile repairs & renders natively; `strict` declines intentionally) |
+| 2 | `encrypted-password` | 1 | §7.6.4 | 1 | 1 | Clean decline when document requires a non-empty user password not supplied by caller |
+| 3 | `xfa` / `javascript` | 0 | Annex K / §12.6.4.17 | 1 | 1 | Permanently declined by design (active content) |
 
 ---
 
@@ -38,7 +34,7 @@ Snapshot after **Stage 4** (COS syntax, lossless & fax filters, Standard Securit
 
 | Profile | Ready for `EngineAuto` Default? | Rationale |
 | --- | --- | --- |
-| **`locked`** | **Yes (ready now)** | `locked` (`AllowPDFiumFallback: false`, `RefuseActiveContent: true`) permits only `GateCore`, `GateNavigation`, `GateVector`, `GateText`, `GateImages`, and `GateColor`. Every feature in those gates is implemented through Stage 4 with `DIFF == 0`, giving confined previewers (`ntmediabox`, `GOOS=wasip1`) pure-Go memory-safe rendering with zero WASM/C++ attack surface. |
-| **`safe`** | **Yes (ready now)** | `safe` (`AllowPDFiumFallback: true`, `RefuseActiveContent: true`) blocks active content (`javascript`, `xfa`, `launch-action`, `multimedia`, `annot-3d`) before touching PDFium, renders Stage 1–4 pages natively in pure Go (`82.9%` of micro-corpus including all 3 pages of `Example.pdf`), and falls back cleanly to confined PDFium on Stage 5–7 declines without misrendering (`DIFF == 0`). |
-| **`default`** | **Yes (with Stages 5–7 reducing fallback rate)** | Safe to enable `EngineAuto` today because unsupported Stage 5–7 pages decline deterministically to PDFium; completing Stages 5–7 next will eliminate PDFium fallback on gradients, transparency groups, damaged xrefs, widget appearances, JBIG2, and JPX. |
-| **`strict`** | **After Stage 6** | `strict` disables PDFium fallback (`AllowPDFiumFallback: false`) while opening `GateShading` and `GateTransparency`; completing Stages 5 and 6 brings native coverage across standard PDF 1.4–2.0 visual features before making native-only `strict` the default for general documents. |
+| **`locked`** | **Yes (ready)** | `locked` (`AllowPDFiumFallback: false`, `RefuseActiveContent: true`) restricts rendering to pure-Go `GateCore`, `GateNavigation`, `GateVector`, `GateText`, `GateImages`, and `GateColor` with `DIFF == 0` and zero WASM/C++ attack surface (`ntmediabox`, `GOOS=wasip1`). |
+| **`safe`** | **Yes (ready)** | `safe` (`AllowPDFiumFallback: true`, `RefuseActiveContent: true`) blocks active content (`javascript`, `xfa`, `launch-action`, `multimedia`, `annot-3d`) before PDFium sees the bytes, renders standard PDFs natively in pure Go (`92.7%` of corpus), and falls back cleanly with `Result.Declined` provenance on any unsupported extension (`DIFF == 0`). |
+| **`default`** | **Yes (ready)** | `default` (`AllowPDFiumFallback: true`, `RefuseActiveContent: false`, all visual gates + `GateRepair` open) repairs damaged xrefs/streams natively (`Repairs` audit log on `render.Result`) and renders Stages 1–7 natively with `DIFF == 0`. |
+| **`strict`** | **Yes (ready)** | `strict` (`AllowPDFiumFallback: false`, all visual gates open except `GateRepair`) renders `38 / 41` corpus pages (`100%` of well-formed, unencrypted/empty-password, non-XFA pages) purely in Go with `DIFF == 0`. |

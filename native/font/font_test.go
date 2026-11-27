@@ -5,10 +5,13 @@ package font_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"fmt"
 	"testing"
 
+	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/cos"
 	"nimbleterminal.dev/ntpdf/native/font"
 )
 
@@ -50,6 +53,54 @@ func FuzzType1Font(f *testing.F) {
 		for gid := uint32(0); gid < uint32(min(8, len(p.GlyphOrder))); gid++ {
 			_, _, _ = p.OutlineByGID(gid)
 		}
+	})
+}
+
+func FuzzEmbeddedFontPrograms(f *testing.F) {
+	f.Add(uint8(0), []byte{0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	f.Add(uint8(1), []byte{1, 0, 4, 1})
+	f.Add(uint8(2), []byte("OTTO\x00\x00\x00\x00\x00\x00\x00\x00"))
+	f.Fuzz(func(t *testing.T, mode uint8, prog []byte) {
+		if len(prog) > 128<<10 {
+			return
+		}
+		subtype := "TrueType"
+		ffKey := "FontFile2"
+		if mode%2 == 1 {
+			subtype = "Type1C"
+			ffKey = "FontFile3"
+		}
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.4\n")
+		o1 := buf.Len()
+		buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+		o2 := buf.Len()
+		buf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>\nendobj\n")
+		o3 := buf.Len()
+		buf.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n")
+		o4 := buf.Len()
+		fmt.Fprintf(&buf, "4 0 obj\n<< /Type /Font /Subtype /%s /BaseFont /FuzzFont /Encoding /WinAnsiEncoding /FontDescriptor 5 0 R >>\nendobj\n", subtype)
+		o5 := buf.Len()
+		fmt.Fprintf(&buf, "5 0 obj\n<< /Type /FontDescriptor /FontName /FuzzFont /%s 6 0 R >>\nendobj\n", ffKey)
+		o6 := buf.Len()
+		fmt.Fprintf(&buf, "6 0 obj\n<< /Length %d >>\nstream\n", len(prog))
+		buf.Write(prog)
+		buf.WriteString("\nendstream\nendobj\n")
+		xref := buf.Len()
+		fmt.Fprintf(&buf, "xref\n0 7\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n", o1, o2, o3, o4, o5, o6)
+		fmt.Fprintf(&buf, "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xref)
+
+		ctx := context.Background()
+		prof := native.StrictProfile()
+		cf, err := cos.Open(ctx, buf.Bytes(), prof)
+		if err != nil {
+			return
+		}
+		fn, err := font.Load(ctx, cf, cos.Ref{Obj: 4, Gen: 0}, prof)
+		if err != nil || fn == nil {
+			return
+		}
+		_ = fn.DecodeString([]byte("ABC012"))
 	})
 }
 

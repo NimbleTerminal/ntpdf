@@ -33,6 +33,7 @@ import (
 	"nimbleterminal.dev/ntfonts"
 	"nimbleterminal.dev/ntpdf/conformance"
 	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/filter"
 )
 
 // FixtureSpec defines one deterministic micro-fixture to generate.
@@ -397,6 +398,48 @@ func allSpecs() []FixtureSpec {
 			Notes:          "Stage 6 micro-fixture: Screen/Overlay/Difference/Luminosity blend modes, /S /Alpha soft mask with /TR, and isolated /K true knockout group",
 			OracleOverride: true,
 			Build:          build32TransparencyBlendKnockout,
+		},
+		{
+			ID:   "micro/33-annot-acroform",
+			File: "33-annot-acroform.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureAnnotAppearance,
+				native.FeatureAcroForm,
+				native.FeatureFormXObject,
+				native.FeatureText,
+				native.FeatureStandard14,
+				native.FeaturePathFill,
+				native.FeaturePathStroke,
+				native.FeatureDeviceRGB,
+			},
+			Notes: "Stage 7 micro-fixture: Stamp annotation /AP /N with BBox->Rect scaling and AcroForm text & checkbox Widget fields",
+			Build: build33AnnotAcroForm,
+		},
+		{
+			ID:   "micro/34-image-jbig2",
+			File: "34-image-jbig2.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureJBIG2,
+				native.FeatureDeviceGray,
+				native.FeatureDeviceRGB,
+				native.FeaturePathFill,
+			},
+			Notes: "Stage 7 micro-fixture: JBIG2Decode MQ-arithmetic Generic Region and /JBIG2Globals Symbol Dictionary + Text Region",
+			Build: build34ImageJBIG2,
+		},
+		{
+			ID:   "micro/35-image-jpx",
+			File: "35-image-jpx.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureJPX,
+				native.FeatureDeviceRGB,
+				native.FeaturePathFill,
+			},
+			Notes: "Stage 7 micro-fixture: JPXDecode JP2 sRGB 5/3 reversible DWT + RCT + EBCOT MQ-coded image and J2K codestream",
+			Build: build35ImageJPX,
 		},
 	}
 }
@@ -1755,6 +1798,528 @@ func build32TransparencyBlendKnockout() []byte {
 		"/Resources << /ExtGState << /GSKO 12 0 R >> >>", []byte(koStream))
 	d.addObj("<< /Type /ExtGState /BM /Multiply /ca 1.0 >>")
 	d.addStream("", []byte(pageContent))
+	return d.bytes(1)
+}
+
+func build33AnnotAcroForm() []byte {
+	// Stamp annotation /AP /N stream with BBox [0 0 100 40] scaled into Rect [20 115 170 163]
+	stampAP := strings.Join([]string{
+		"0.92 0.96 1.0 rg 0 0 100 40 re f",
+		"2 w 0.15 0.42 0.80 RG 2 2 96 36 re S",
+		"BT /F1 10 Tf 0.12 0.35 0.72 rg 20 16 Td (APPROVED) Tj ET",
+	}, "\n")
+	// AcroForm Text Widget /AP /N stream in Rect [20 62 170 92]
+	txAP := strings.Join([]string{
+		"0.98 0.98 0.94 rg 0 0 150 30 re f",
+		"1 w 0.35 0.35 0.40 RG 0.5 0.5 149 29 re S",
+		"BT /F1 13 Tf 0.10 0.12 0.18 rg 8 9 Td (Evan / NT) Tj ET",
+	}, "\n")
+	// AcroForm Checkbox Widget /AP /N << /Yes 10 0 R /Off 11 0 R >> with /AS /Yes in Rect [20 20 46 46]
+	chkYesAP := strings.Join([]string{
+		"0.90 0.98 0.92 rg 0 0 26 26 re f",
+		"1.5 w 0.15 0.60 0.30 RG 1 1 24 24 re S",
+		"2.5 w 0.12 0.55 0.28 RG 5 13 m 11 6 l 21 20 l S",
+	}, "\n")
+	chkOffAP := "1 1 1 rg 0 0 26 26 re f\n"
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 8 0 R] /DR << /Font << /F1 11 0 R >> >> >> >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 180] /Annots [4 0 R 6 0 R 8 0 R] /Contents 12 0 R >>")
+	// 4: Stamp annotation
+	d.addObj("<< /Type /Annot /Subtype /Stamp /Rect [20 115 170 163] /F 4 /AP << /N 5 0 R >> >>")
+	// 5: Stamp AP Form XObject
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 100 40] /Resources << /Font << /F1 11 0 R >> >>", []byte(stampAP))
+	// 6: Text Widget annotation
+	d.addObj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (user) /V (Evan / NT) /Rect [20 62 170 92] /F 4 /AP << /N 7 0 R >> >>")
+	// 7: Text Widget AP Form XObject
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 150 30] /Resources << /Font << /F1 11 0 R >> >>", []byte(txAP))
+	// 8: Checkbox Widget annotation (/AS /Yes selects /Yes from /AP /N dictionary)
+	d.addObj("<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Yes /AS /Yes /Rect [20 20 46 46] /F 4 /AP << /N << /Yes 9 0 R /Off 10 0 R >> >> >>")
+	// 9: Checkbox /Yes AP
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 26 26]", []byte(chkYesAP))
+	// 10: Checkbox /Off AP
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 26 26]", []byte(chkOffAP))
+	// 11: Helvetica Font, 12: Page Contents
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+	d.addStream("", []byte("0.96 0.97 0.98 rg 8 8 184 164 re f\n"))
+	return d.bytes(1)
+}
+
+func buildJBIG2SegHeader(segNum uint32, segType byte, refs []uint32, page byte, dataLen uint32) []byte {
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.BigEndian, segNum)
+	b.WriteByte(segType & 0x3F)
+	b.WriteByte(byte(len(refs) << 5))
+	for _, r := range refs {
+		b.WriteByte(byte(r))
+	}
+	b.WriteByte(page)
+	_ = binary.Write(&b, binary.BigEndian, dataLen)
+	return b.Bytes()
+}
+
+func encodeJBIG2GenericMQ(grid [][]int, gbTemplate int) []byte {
+	h := len(grid)
+	w := len(grid[0])
+	get := func(x, y int) int {
+		if x < 0 || x >= w || y < 0 || y >= h {
+			return 0
+		}
+		return grid[y][x]
+	}
+	enc := filter.NewMQEncoder(65536)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			// Template 1 with default AT0 = (3, -1)
+			cx := (get(x-1, y-2) << 12) |
+				(get(x, y-2) << 11) |
+				(get(x+1, y-2) << 10) |
+				(get(x+2, y-2) << 9) |
+				(get(x-2, y-1) << 8) |
+				(get(x-1, y-1) << 7) |
+				(get(x, y-1) << 6) |
+				(get(x+1, y-1) << 5) |
+				(get(x+2, y-1) << 4) |
+				(get(x+3, y-1) << 3) |
+				(get(x-3, y) << 2) |
+				(get(x-2, y) << 1) |
+				get(x-1, y)
+			_ = gbTemplate
+			enc.EncodeBit(cx, get(x, y))
+		}
+	}
+	return append(enc.Flush(), 0xFF, 0xAC)
+}
+
+func build34ImageJBIG2() []byte {
+	// 1. Build 16x16 JBIG2 MQ-coded Immediate Lossless Generic Region (Template 1)
+	grid := make([][]int, 16)
+	for y := 0; y < 16; y++ {
+		grid[y] = make([]int, 16)
+		for x := 0; x < 16; x++ {
+			if x < 2 || x >= 14 || y < 2 || y >= 14 || (x >= 5 && x < 11 && y >= 5 && y < 11) {
+				grid[y][x] = 1
+			}
+		}
+	}
+	mqGen := encodeJBIG2GenericMQ(grid, 1)
+
+	var pageInfo bytes.Buffer
+	_ = binary.Write(&pageInfo, binary.BigEndian, uint32(16)) // width
+	_ = binary.Write(&pageInfo, binary.BigEndian, uint32(16)) // height
+	_ = binary.Write(&pageInfo, binary.BigEndian, uint32(72)) // xres
+	_ = binary.Write(&pageInfo, binary.BigEndian, uint32(72)) // yres
+	pageInfo.Write([]byte{0x00, 0x00, 0x00})                  // flags=0 (defPix=0, OR), striping=0
+
+	var genSeg bytes.Buffer
+	_ = binary.Write(&genSeg, binary.BigEndian, uint32(16)) // w
+	_ = binary.Write(&genSeg, binary.BigEndian, uint32(16)) // h
+	_ = binary.Write(&genSeg, binary.BigEndian, uint32(0))  // x
+	_ = binary.Write(&genSeg, binary.BigEndian, uint32(0))  // y
+	genSeg.WriteByte(0)                                     // combOp = OR
+	genSeg.WriteByte(1 << 1)                                // MMR=0, GBTEMPLATE=1, TPGDON=0
+	genSeg.Write([]byte{3, 0xFF})                           // AT0 = (+3, -1)
+	genSeg.Write(mqGen)
+
+	var jb1 bytes.Buffer
+	jb1.Write(buildJBIG2SegHeader(1, 48, nil, 1, uint32(pageInfo.Len())))
+	jb1.Write(pageInfo.Bytes())
+	jb1.Write(buildJBIG2SegHeader(2, 39, nil, 1, uint32(genSeg.Len())))
+	jb1.Write(genSeg.Bytes())
+	jb1.Write(buildJBIG2SegHeader(3, 49, nil, 1, 0)) // End of Page
+
+	// 2. Build /JBIG2Globals Symbol Dictionary (seg 0, 2 exported 8x8 symbols) + Text Region (seg 6)
+	const (
+		ctxIADH = 0
+		ctxIADW = 512
+		ctxIAEX = 1024
+		ctxGB   = 2048
+	)
+	sdEnc := filter.NewMQEncoder(ctxGB + 8192)
+	filter.EncodeJBIG2Int(sdEnc, ctxIADH, 8, false) // DH = 8 -> HCHEIGHT = 8
+	symCross := [8][8]int{
+		{0, 0, 1, 1, 1, 1, 0, 0},
+		{0, 0, 1, 1, 1, 1, 0, 0},
+		{1, 1, 1, 1, 1, 1, 1, 1},
+		{1, 1, 1, 1, 1, 1, 1, 1},
+		{1, 1, 1, 1, 1, 1, 1, 1},
+		{1, 1, 1, 1, 1, 1, 1, 1},
+		{0, 0, 1, 1, 1, 1, 0, 0},
+		{0, 0, 1, 1, 1, 1, 0, 0},
+	}
+	symBox := [8][8]int{
+		{1, 1, 1, 1, 1, 1, 1, 1},
+		{1, 1, 1, 1, 1, 1, 1, 1},
+		{1, 1, 0, 0, 0, 0, 1, 1},
+		{1, 1, 0, 0, 0, 0, 1, 1},
+		{1, 1, 0, 0, 0, 0, 1, 1},
+		{1, 1, 0, 0, 0, 0, 1, 1},
+		{1, 1, 1, 1, 1, 1, 1, 1},
+		{1, 1, 1, 1, 1, 1, 1, 1},
+	}
+	encodeSym8x8 := func(dw int, g [8][8]int) {
+		filter.EncodeJBIG2Int(sdEnc, ctxIADW, dw, false)
+		getSym := func(x, y int) int {
+			if x < 0 || x >= 8 || y < 0 || y >= 8 {
+				return 0
+			}
+			return g[y][x]
+		}
+		for y := 0; y < 8; y++ {
+			for x := 0; x < 8; x++ {
+				cx := (getSym(x-1, y-2) << 12) | (getSym(x, y-2) << 11) | (getSym(x+1, y-2) << 10) | (getSym(x+2, y-2) << 9) |
+					(getSym(x-2, y-1) << 8) | (getSym(x-1, y-1) << 7) | (getSym(x, y-1) << 6) | (getSym(x+1, y-1) << 5) |
+					(getSym(x+2, y-1) << 4) | (getSym(x+3, y-1) << 3) | (getSym(x-3, y) << 2) | (getSym(x-2, y) << 1) | getSym(x-1, y)
+				sdEnc.EncodeBit(ctxGB+cx, getSym(x, y))
+			}
+		}
+	}
+	encodeSym8x8(8, symCross)                       // DW = 8 -> width 8
+	encodeSym8x8(0, symBox)                         // DW = 0 -> width 8
+	filter.EncodeJBIG2Int(sdEnc, ctxIADW, 0, true)  // OOB end of height class
+	filter.EncodeJBIG2Int(sdEnc, ctxIAEX, 0, false) // 0 non-exported
+	filter.EncodeJBIG2Int(sdEnc, ctxIAEX, 2, false) // 2 exported
+	sdMQ := append(sdEnc.Flush(), 0xFF, 0xAC)
+
+	var sdPayload bytes.Buffer
+	_ = binary.Write(&sdPayload, binary.BigEndian, uint16(1<<10)) // SDHUFF=0, SDTEMPLATE=1
+	sdPayload.Write([]byte{3, 0xFF})                              // SDAT = (+3, -1)
+	_ = binary.Write(&sdPayload, binary.BigEndian, uint32(2))     // SDNUMEXSYMS = 2
+	_ = binary.Write(&sdPayload, binary.BigEndian, uint32(2))     // SDNUMNEWSYMS = 2
+	sdPayload.Write(sdMQ)
+
+	var jbGlobals bytes.Buffer
+	jbGlobals.Write(buildJBIG2SegHeader(0, 0, nil, 0, uint32(sdPayload.Len())))
+	jbGlobals.Write(sdPayload.Bytes())
+
+	// Text Region (24x16) placing symbol 0 at (2, 4) and symbol 1 at (14, 4)
+	const (
+		trIADT = 0
+		trIAFS = 512
+		trIADS = 1024
+		trIAID = 1536
+	)
+	trEnc := filter.NewMQEncoder(trIAID + 8)
+	filter.EncodeJBIG2Int(trEnc, trIADT, 0, false) // initial STRIPT = 0
+	filter.EncodeJBIG2Int(trEnc, trIADT, 4, false) // DT = 4 -> STRIPT = 4 (TOPLEFT refCorner=1)
+	filter.EncodeJBIG2Int(trEnc, trIAFS, 2, false) // DFS = 2 -> FIRSTS = 2, x=2, y=4 (after sym: CURS = 2 + 7 = 9)
+	trEnc.EncodeBit(trIAID+1, 0)                   // ID = 0 (1-bit IAID, prev=1)
+	filter.EncodeJBIG2Int(trEnc, trIADS, 5, false) // IDS = 5 -> CURS = 9 + 5 = 14, x=14, y=4
+	trEnc.EncodeBit(trIAID+1, 1)                   // ID = 1 (1-bit IAID, prev=1)
+	filter.EncodeJBIG2Int(trEnc, trIADS, 0, true)  // OOB end of strip
+	trMQ := append(trEnc.Flush(), 0xFF, 0xAC)
+
+	var pInfo2 bytes.Buffer
+	_ = binary.Write(&pInfo2, binary.BigEndian, uint32(24))
+	_ = binary.Write(&pInfo2, binary.BigEndian, uint32(16))
+	_ = binary.Write(&pInfo2, binary.BigEndian, uint32(72))
+	_ = binary.Write(&pInfo2, binary.BigEndian, uint32(72))
+	pInfo2.Write([]byte{0x00, 0x00, 0x00})
+
+	var trSeg bytes.Buffer
+	_ = binary.Write(&trSeg, binary.BigEndian, uint32(24))
+	_ = binary.Write(&trSeg, binary.BigEndian, uint32(16))
+	_ = binary.Write(&trSeg, binary.BigEndian, uint32(0))
+	_ = binary.Write(&trSeg, binary.BigEndian, uint32(0))
+	trSeg.WriteByte(0)                                             // region combOp = OR
+	_ = binary.Write(&trSeg, binary.BigEndian, uint16(1<<4))       // SBHUFF=0, SBSTRIPS=1, REFCORNER=1 (TOPLEFT), SBCOMBOP=OR
+	_ = binary.Write(&trSeg, binary.BigEndian, uint32(2))          // SBNUMINSTANCES = 2
+	trSeg.Write(trMQ)
+
+	var jb2 bytes.Buffer
+	jb2.Write(buildJBIG2SegHeader(1, 48, nil, 1, uint32(pInfo2.Len())))
+	jb2.Write(pInfo2.Bytes())
+	jb2.Write(buildJBIG2SegHeader(2, 6, []uint32{0}, 1, uint32(trSeg.Len())))
+	jb2.Write(trSeg.Bytes())
+	jb2.Write(buildJBIG2SegHeader(3, 49, nil, 1, 0))
+
+	content := strings.Join([]string{
+		"0.93 0.95 0.98 rg 12 12 176 136 re f",
+		"q 64 0 0 64 24 48 cm /ImJB1 Do Q",
+		"q 72 0 0 48 108 56 cm /ImJB2 Do Q",
+	}, "\n")
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << /XObject << /ImJB1 4 0 R /ImJB2 5 0 R >> >> /Contents 7 0 R >>")
+	d.addStream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode", jb1.Bytes())
+	d.addStream("/Type /XObject /Subtype /Image /Width 24 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>", jb2.Bytes())
+	d.addStream("", jbGlobals.Bytes())
+	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func encodeEBCOTSinglePassBlock(vals []int32, w, h int, bitVal int32) []byte {
+	// Encodes a single Cleanup Pass (CUP) where all non-zero samples have magnitude == bitVal (1 coding pass!)
+	enc := filter.NewMQEncoder(19)
+	enc.SetContextState(0, 4, 0)
+	enc.SetContextState(17, 3, 0)
+	enc.SetContextState(18, 46, 0)
+
+	sig := make([]bool, w*h)
+	sign := make([]int32, w*h)
+	isSig := func(x, y int) int {
+		if x < 0 || x >= w || y < 0 || y >= h || !sig[y*w+x] {
+			return 0
+		}
+		return 1
+	}
+	getSign := func(x, y int) int {
+		if x < 0 || x >= w || y < 0 || y >= h || !sig[y*w+x] {
+			return 0
+		}
+		if sign[y*w+x] != 0 {
+			return -1
+		}
+		return 1
+	}
+	zcCtx := func(x, y int) int {
+		hs := isSig(x-1, y) + isSig(x+1, y)
+		vs := isSig(x, y-1) + isSig(x, y+1)
+		ds := isSig(x-1, y-1) + isSig(x+1, y-1) + isSig(x-1, y+1) + isSig(x+1, y+1)
+		if hs == 2 {
+			return 8
+		}
+		if hs == 1 {
+			if vs >= 1 {
+				return 7
+			}
+			if ds >= 1 {
+				return 6
+			}
+			return 5
+		}
+		if vs == 2 {
+			return 4
+		}
+		if vs == 1 {
+			return 3
+		}
+		if ds >= 2 {
+			return 2
+		}
+		if ds == 1 {
+			return 1
+		}
+		return 0
+	}
+	encSign := func(x, y int, sBit int) {
+		hc := min(1, max(-1, getSign(x-1, y)+getSign(x+1, y)))
+		vc := min(1, max(-1, getSign(x, y-1)+getSign(x, y+1)))
+		xorBit := 0
+		if hc < 0 {
+			hc, vc = -hc, -vc
+			xorBit = 1
+		} else if hc == 0 && vc < 0 {
+			vc = -vc
+			xorBit = 1
+		}
+		cx := 9
+		switch {
+		case hc == 1 && vc == 1:
+			cx = 13
+		case hc == 1 && vc == 0:
+			cx = 12
+		case hc == 1 && vc == -1:
+			cx = 11
+		case hc == 0 && vc == 1:
+			cx = 10
+		}
+		enc.EncodeBit(cx, sBit^xorBit)
+	}
+
+	for sy := 0; sy < h; sy += 4 {
+		sh := min(4, h-sy)
+		for x := 0; x < w; x++ {
+			canRLC := sh == 4
+			for dy := 0; dy < sh && canRLC; dy++ {
+				y := sy + dy
+				if (isSig(x-1, y)+isSig(x+1, y)+isSig(x, y-1)+isSig(x, y+1)+
+					isSig(x-1, y-1)+isSig(x+1, y-1)+isSig(x-1, y+1)+isSig(x+1, y+1)) > 0 {
+					canRLC = false
+				}
+			}
+			startDY := 0
+			if canRLC {
+				first := -1
+				for dy := 0; dy < 4; dy++ {
+					if vals[(sy+dy)*w+x] != 0 {
+						first = dy
+						break
+					}
+				}
+				if first < 0 {
+					enc.EncodeBit(17, 0)
+					continue
+				}
+				enc.EncodeBit(17, 1)
+				enc.EncodeBit(18, (first>>1)&1)
+				enc.EncodeBit(18, first&1)
+				y := sy + first
+				idx := y*w + x
+				sig[idx] = true
+				sBit := 0
+				if vals[idx] < 0 {
+					sBit = 1
+					sign[idx] = 1
+				}
+				encSign(x, y, sBit)
+				startDY = first + 1
+			}
+			for dy := startDY; dy < sh; dy++ {
+				y := sy + dy
+				idx := y*w + x
+				v := vals[idx]
+				cx := zcCtx(x, y)
+				if v == 0 {
+					enc.EncodeBit(cx, 0)
+				} else {
+					enc.EncodeBit(cx, 1)
+					sig[idx] = true
+					sBit := 0
+					if v < 0 {
+						sBit = 1
+						sign[idx] = 1
+					}
+					encSign(x, y, sBit)
+				}
+			}
+		}
+	}
+	var _ = bitVal
+	return enc.Flush()
+}
+
+func buildJ2KCodestreamRGB8x8() []byte {
+	// 0-decomposition-level (numDecomp=0) 8x8 3-component 8-bit lossless J2K codestream:
+	// Unsigned [0..255] DC-shifted by -128 -> samples at {-64, 0, +64} -> {64, 128, 192}!
+	// Since |v| in {0, 64} (single bitplane bit 6!), 1 Cleanup Pass with zeroBitPlanes = (Mb - 1 - 6) = (9 - 1 - 6) = 2 encodes exact {64, 128, 192} colours!
+	const w, h = 8, 8
+	planes := [3][]int32{make([]int32, w*h), make([]int32, w*h), make([]int32, w*h)}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			idx := y*w + x
+			switch {
+			case x < 4 && y < 4: // Coral red (192, 64, 64)
+				planes[0][idx], planes[1][idx], planes[2][idx] = 64, -64, -64
+			case x >= 4 && y < 4: // Sea green (64, 192, 128)
+				planes[0][idx], planes[1][idx], planes[2][idx] = -64, 64, 0
+			case x < 4 && y >= 4: // Royal blue (64, 128, 192)
+				planes[0][idx], planes[1][idx], planes[2][idx] = -64, 0, 64
+			default: // Warm gold (192, 192, 64)
+				planes[0][idx], planes[1][idx], planes[2][idx] = 64, 64, -64
+			}
+		}
+	}
+
+	var packets bytes.Buffer
+	// Mb = guardBits(2) + qExp(8) - 1 = 9 -> bit 6 has zeroBitPlanes = 9 - 1 - 6 = 2!
+	for c := 0; c < 3; c++ {
+		cbBytes := encodeEBCOTSinglePassBlock(planes[c], w, h, 64)
+		// Packet header for 1 code-block:
+		// nonZero=1, inclTT(0->'1'), zbpTT(2 -> '0','0','1'), nPasses=1 ('0'),
+		// Lblock increment: lblock starts at 3; increase to 8 ('1','1','1','1','1','0') so lenBits = 8!
+		var bw msbBitWriter
+		bw.writeBits(1, 1) // non-empty packet
+		bw.writeBits(1, 1) // included in layer 0
+		bw.writeBits(0, 2) // 2 zero bitplanes ('0','0','1')
+		bw.writeBits(1, 1)
+		bw.writeBits(0, 1)    // 1 coding pass
+		bw.writeBits(0x3E, 6) // five '1's + '0' -> lblock = 3 + 5 = 8
+		bw.writeBits(uint32(len(cbBytes)), 8)
+		hdr := bw.bytes()
+		// Escape any 0xFF in packet header if needed (none here since first byte is 0b11001011 = 0xCB)
+		packets.Write(hdr)
+		packets.Write(cbBytes)
+	}
+
+	var cs bytes.Buffer
+	cs.Write([]byte{0xFF, 0x4F}) // SOC
+
+	// SIZ (38 + 3*3 = 47 bytes length)
+	var siz bytes.Buffer
+	_ = binary.Write(&siz, binary.BigEndian, uint16(47))
+	_ = binary.Write(&siz, binary.BigEndian, uint16(0)) // Rsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(w)) // Xsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(h)) // Ysiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(0)) // XOsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(0)) // YOsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(w)) // XTsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(h)) // YTsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(0)) // XTOsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(0)) // YTOsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint16(3)) // Csiz = 3
+	for c := 0; c < 3; c++ {
+		siz.Write([]byte{7, 1, 1}) // 8-bit unsigned, XRsiz=1, YRsiz=1
+	}
+	cs.Write([]byte{0xFF, 0x51})
+	cs.Write(siz.Bytes())
+
+	// COD (12 bytes): Scod=0, Prog=0(LRCP), Layers=1, MCT=0, numDecomp=0, cbW=4(64), cbH=4(64), cbStyle=0, Wavelet=1(5/3)
+	cs.Write([]byte{0xFF, 0x52, 0x00, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1})
+
+	// QCD (4 bytes): Sqcd = (2<<5)|0 (guardBits=2, no quant), SPqcd[0] = (8<<3)
+	cs.Write([]byte{0xFF, 0x5C, 0x00, 4, (2 << 5), (8 << 3)})
+
+	// SOT (12 bytes) + SOD (2 bytes) + tile packets
+	psot := uint32(12 + 2 + packets.Len())
+	cs.Write([]byte{0xFF, 0x90, 0x00, 10, 0x00, 0x00})
+	_ = binary.Write(&cs, binary.BigEndian, psot)
+	cs.Write([]byte{0x00, 0x01, 0xFF, 0x93}) // TPsot=0, TNsot=1, SOD
+	cs.Write(packets.Bytes())
+	cs.Write([]byte{0xFF, 0xD9}) // EOC
+	return cs.Bytes()
+}
+
+func wrapJP2Container(j2k []byte, w, h, nc int, enumCS uint32) []byte {
+	box := func(tag string, payload []byte) []byte {
+		var b bytes.Buffer
+		_ = binary.Write(&b, binary.BigEndian, uint32(8+len(payload)))
+		b.WriteString(tag)
+		b.Write(payload)
+		return b.Bytes()
+	}
+	var out bytes.Buffer
+	out.Write(box("jP  ", []byte{0x0D, 0x0A, 0x87, 0x0A}))
+	out.Write(box("ftyp", []byte("jp2 \x00\x00\x00\x00jp2 ")))
+
+	var ihdr bytes.Buffer
+	_ = binary.Write(&ihdr, binary.BigEndian, uint32(h))
+	_ = binary.Write(&ihdr, binary.BigEndian, uint32(w))
+	_ = binary.Write(&ihdr, binary.BigEndian, uint16(nc))
+	ihdr.Write([]byte{7, 7, 0, 0}) // 8-bit, C=7, UnkC=0, IPR=0
+
+	var colr bytes.Buffer
+	colr.Write([]byte{1, 0, 0})
+	_ = binary.Write(&colr, binary.BigEndian, enumCS)
+
+	var jp2h bytes.Buffer
+	jp2h.Write(box("ihdr", ihdr.Bytes()))
+	jp2h.Write(box("colr", colr.Bytes()))
+	out.Write(box("jp2h", jp2h.Bytes()))
+	out.Write(box("jp2c", j2k))
+	return out.Bytes()
+}
+
+func build35ImageJPX() []byte {
+	j2k := buildJ2KCodestreamRGB8x8()
+	jp2 := wrapJP2Container(j2k, 8, 8, 3, 16) // EnumCS 16 = sRGB (omitting /ColorSpace on ImJP2 to test JP2 colr box!)
+
+	content := strings.Join([]string{
+		"0.94 0.95 0.97 rg 12 12 176 136 re f",
+		"q 68 0 0 68 22 46 cm /ImJP2 Do Q",
+		"q 68 0 0 68 110 46 cm /ImJ2K Do Q",
+	}, "\n")
+
+	d := newRawDoc("1.5")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << /XObject << /ImJP2 4 0 R /ImJ2K 5 0 R >> >> /Contents 6 0 R >>")
+	d.addStream("/Type /XObject /Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode", jp2)
+	d.addStream("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode", j2k)
+	d.addStream("", []byte(content))
 	return d.bytes(1)
 }
 

@@ -315,6 +315,36 @@ oracle_override = true
 notes = "Stage 6 micro-fixture: Screen/Overlay/Difference/Luminosity blend modes, /S /Alpha soft mask with /TR, and isolated /K true knockout group"
 
 [[file]]
+id = "micro/33-annot-acroform"
+path = "conformance/testdata/micro/33-annot-acroform.pdf"
+tier = "micro"
+sha256 = "fcfab43c301a2c20b8c3a9c8eecb3aa4c1dfaa1cf8c050849d4c1aff78213101"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["acroform", "annot-appearance", "device-rgb", "form-xobject", "path-fill", "path-stroke", "standard14", "text", "xref-table"]
+notes = "Stage 7 micro-fixture: Stamp annotation /AP /N with BBox->Rect scaling and AcroForm text & checkbox Widget fields"
+
+[[file]]
+id = "micro/34-image-jbig2"
+path = "conformance/testdata/micro/34-image-jbig2.pdf"
+tier = "micro"
+sha256 = "59d090303ceefad4f302a1a40c00328bffe6f08b695b7ea5a70fb34c117c52c8"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["device-gray", "device-rgb", "jbig2", "path-fill", "xref-table"]
+notes = "Stage 7 micro-fixture: JBIG2Decode MQ-arithmetic Generic Region and /JBIG2Globals Symbol Dictionary + Text Region"
+
+[[file]]
+id = "micro/35-image-jpx"
+path = "conformance/testdata/micro/35-image-jpx.pdf"
+tier = "micro"
+sha256 = "b3a8fba2b5388944c4c5244b4addc23e9646ff7abc65ed376c90b6339bec136d"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["device-rgb", "jpx", "path-fill", "xref-table"]
+notes = "Stage 7 micro-fixture: JPXDecode JP2 sRGB 5/3 reversible DWT + RCT + EBCOT MQ-coded image and J2K codestream"
+
+[[file]]
 id = "micro/25-example-wikimedia"
 path = "examples/pdfview/testdata/Example.pdf"
 tier = "micro"

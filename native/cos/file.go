@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -48,6 +49,7 @@ type File struct {
 	cache   map[int]Value
 	objStms map[int]map[int]Value
 	loading map[int]bool
+	repairs []string
 }
 
 // OpenResult carries partial syntax/encryption feature discoveries alongside
@@ -100,30 +102,46 @@ func OpenDetailed(ctx context.Context, data []byte, profile native.Profile) (Ope
 		loading: make(map[int]bool),
 	}
 
+	needXRefRepair := false
+	repairCause := ""
+
 	startOff, ok := findStartXRef(data)
 	if !ok || startOff <= 0 || startOff >= int64(len(data)) {
-		out.SyntaxFeats = []native.Feature{native.FeatureBrokenXRef}
-		return out, native.Decline("missing or out-of-range startxref", native.FeatureBrokenXRef)
+		f.syntaxFeats = append(f.syntaxFeats, native.FeatureBrokenXRef)
+		needXRefRepair = true
+		repairCause = "missing or out-of-range startxref"
+	} else if err := f.loadXRefChain(ctx, startOff); err != nil {
+		var dec *native.DeclinedError
+		if errors.As(err, &dec) && slices.Contains(dec.Features, native.FeatureBrokenXRef) {
+			needXRefRepair = true
+			repairCause = dec.Detail
+		} else {
+			out.SyntaxFeats = native.NormalizeFeatures(f.syntaxFeats)
+			return out, err
+		}
 	}
 
-	if err := f.loadXRefChain(ctx, startOff); err != nil {
-		out.SyntaxFeats = native.NormalizeFeatures(f.syntaxFeats)
-		return out, err
+	if !needXRefRepair {
+		if !f.trailer.Has("Root") {
+			f.syntaxFeats = append(f.syntaxFeats, native.FeatureBrokenXRef)
+			needXRefRepair = true
+			repairCause = "trailer missing /Root"
+		} else if err := f.verifyStrictXRefOffsets(ctx); err != nil {
+			f.syntaxFeats = append(f.syntaxFeats, native.FeatureBrokenXRef)
+			needXRefRepair = true
+			repairCause = err.Error()
+		}
 	}
+
 	out.SyntaxFeats = native.NormalizeFeatures(f.syntaxFeats)
 
-	// Strictly validate that /Root exists and all type-1 xref entries point to
-	// matching `<id> <gen> obj` headers (catches shifted/corrupted xref tables
-	// like 23-broken-xref.pdf up front).
-	if !f.trailer.Has("Root") {
-		f.syntaxFeats = append(f.syntaxFeats, native.FeatureBrokenXRef)
-		out.SyntaxFeats = native.NormalizeFeatures(f.syntaxFeats)
-		return out, native.Decline("trailer missing /Root", native.FeatureBrokenXRef)
-	}
-	if err := f.verifyStrictXRefOffsets(ctx); err != nil {
-		f.syntaxFeats = append(f.syntaxFeats, native.FeatureBrokenXRef)
-		out.SyntaxFeats = native.NormalizeFeatures(f.syntaxFeats)
-		return out, err
+	if needXRefRepair {
+		if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+			return out, native.Decline(repairCause, native.FeatureBrokenXRef)
+		}
+		if err := f.rebuildXRefFromBody(ctx, repairCause); err != nil {
+			return out, err
+		}
 	}
 
 	// Check syntax feature gates against profile
@@ -540,33 +558,57 @@ func (f *File) parseIndirectObjectAt(ctx context.Context, offset int, wantObj, w
 			return nil, 0, 0, fmt.Errorf("native/cos: stream keyword missing EOL in object %d", objID)
 		}
 
-		lenVal, ok := d.Get("Length")
-		if !ok {
-			return nil, 0, 0, fmt.Errorf("native/cos: stream object %d missing /Length", objID)
-		}
-		resolvedLen, err := f.resolveNoLock(ctx, lenVal, 0)
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("native/cos: resolving /Length of object %d: %w", objID, err)
-		}
-		streamLen, ok := AsInt(resolvedLen)
-		if !ok || streamLen < 0 || int64(pos)+streamLen > int64(len(f.data)) {
-			f.syntaxFeats = append(f.syntaxFeats, native.FeatureRepair)
-			return nil, 0, 0, native.Decline(fmt.Sprintf("stream object %d has invalid /Length %v", objID, resolvedLen), native.FeatureRepair)
+		lenVal, hasLen := d.Get("Length")
+		var streamLen int64 = -1
+		lenOK := false
+		if hasLen {
+			if resolvedLen, lerr := f.resolveNoLock(ctx, lenVal, 0); lerr == nil {
+				if sv, ok := AsInt(resolvedLen); ok && sv >= 0 && int64(pos)+sv <= int64(len(f.data)) {
+					streamLen = sv
+					lenOK = true
+				}
+			}
 		}
 
-		endPos := pos + int(streamLen)
-		rawSlice := f.data[pos:endPos]
-
-		lex.SetPos(endPos)
-		esTok, err := lex.Next()
-		if err != nil || esTok.Kind != TokKeyword || esTok.Str != "endstream" {
-			f.syntaxFeats = append(f.syntaxFeats, native.FeatureRepair)
-			return nil, 0, 0, native.Decline(fmt.Sprintf("stream object %d /Length does not align with endstream", objID), native.FeatureRepair)
+		var rawSlice []byte
+		repairedStream := false
+		if lenOK {
+			endPos := pos + int(streamLen)
+			lex.SetPos(endPos)
+			esTok, esErr := lex.Next()
+			if esErr == nil && esTok.Kind == TokKeyword && esTok.Str == "endstream" {
+				rawSlice = f.data[pos:endPos]
+			} else {
+				lenOK = false
+			}
 		}
+
+		if !lenOK {
+			f.syntaxFeats = append(f.syntaxFeats, native.FeatureRepair)
+			if !f.profile.SupportsAndAllows(native.FeatureRepair) {
+				return nil, 0, 0, native.Decline(fmt.Sprintf("stream object %d /Length invalid or misaligned with endstream", objID), native.FeatureRepair)
+			}
+			scanned, afterES, ok := scanStreamEnd(f.data, pos)
+			if !ok {
+				return nil, 0, 0, fmt.Errorf("native/cos: stream object %d missing endstream", objID)
+			}
+			rawSlice = scanned
+			lex.SetPos(afterES)
+			repairedStream = true
+			f.addRepairNoLock(fmt.Sprintf("repaired stream /Length on object %d (%d -> %d bytes)", objID, streamLen, len(rawSlice)))
+		}
+
 		eoTok, err := lex.Next()
 		if err != nil || eoTok.Kind != TokKeyword || eoTok.Str != "endobj" {
 			f.syntaxFeats = append(f.syntaxFeats, native.FeatureRepair)
-			return nil, 0, 0, native.Decline(fmt.Sprintf("stream object %d missing endobj", objID), native.FeatureRepair)
+			if !f.profile.SupportsAndAllows(native.FeatureRepair) {
+				return nil, 0, 0, native.Decline(fmt.Sprintf("stream object %d missing endobj", objID), native.FeatureRepair)
+			}
+			if !repairedStream {
+				f.addRepairNoLock(fmt.Sprintf("tolerated missing endobj on stream object %d", objID))
+			} else {
+				f.addRepairNoLock(fmt.Sprintf("tolerated missing endobj on stream object %d", objID))
+			}
 		}
 
 		return &Stream{
@@ -579,7 +621,10 @@ func (f *File) parseIndirectObjectAt(ctx context.Context, offset int, wantObj, w
 
 	if nt.Kind != TokKeyword || nt.Str != "endobj" {
 		f.syntaxFeats = append(f.syntaxFeats, native.FeatureRepair)
-		return nil, 0, 0, native.Decline(fmt.Sprintf("object %d missing endobj", objID), native.FeatureRepair)
+		if !f.profile.SupportsAndAllows(native.FeatureRepair) {
+			return nil, 0, 0, native.Decline(fmt.Sprintf("object %d missing endobj", objID), native.FeatureRepair)
+		}
+		f.addRepairNoLock(fmt.Sprintf("tolerated missing endobj on object %d", objID))
 	}
 	return val, objID, gen, nil
 }
@@ -929,6 +974,17 @@ func (f *File) extractFilterSteps(ctx context.Context, d Dict) ([]filter.Step, [
 			pd = parmsList[i]
 		}
 		fp := ExtractSingleFilterParams(pd)
+		if (nm == "JBIG2Decode") && pd.Has("JBIG2Globals") {
+			if gv, ok := pd.Get("JBIG2Globals"); ok {
+				if gRes, gerr := f.resolveNoLock(ctx, gv, 0); gerr == nil {
+					if gst, ok := gRes.(*Stream); ok {
+						if gBytes, derr := f.decodeStreamNoLock(ctx, gst); derr == nil {
+							fp.JBIG2Globals = gBytes
+						}
+					}
+				}
+			}
+		}
 		steps[i] = filter.Step{Name: nm, Params: fp}
 		if feat, ok := filter.FeatureForFilter(nm, fp); ok {
 			feats = append(feats, feat)

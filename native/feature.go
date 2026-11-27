@@ -259,12 +259,12 @@ var (
 		{FeatureSoftMask, 6, "ISO 32000-2 §11.6.5", GateTransparency, StatusSupported, true, "Graphics state soft masks (/SMask /Alpha or /Luminosity)"},
 
 		// Stage 7
-		{FeatureBrokenXRef, 7, "ISO 32000-2 §7.5.4", GateRepair, StatusDeclined, true, "Damaged or offset-shifted cross-reference table"},
-		{FeatureRepair, 7, "ISO 32000-2 §7.3.8", GateRepair, StatusDeclined, true, "Malformed object/stream syntax requiring repair"},
-		{FeatureAnnotAppearance, 7, "ISO 32000-2 §12.5.5", GateAnnotations, StatusDeclined, true, "Visible annotation appearance streams (/AP)"},
-		{FeatureAcroForm, 7, "ISO 32000-2 §12.7", GateAnnotations, StatusDeclined, true, "Interactive AcroForm widget fields"},
-		{FeatureJBIG2, 7, "ISO 32000-2 §7.4.7", GateHeavyCodec, StatusDeclined, true, "JBIG2Decode bi-level image compression"},
-		{FeatureJPX, 7, "ISO 32000-2 §7.4.9", GateHeavyCodec, StatusDeclined, true, "JPXDecode (JPEG 2000) image compression"},
+		{FeatureBrokenXRef, 7, "ISO 32000-2 §7.5.4", GateRepair, StatusSupported, true, "Damaged or offset-shifted cross-reference table"},
+		{FeatureRepair, 7, "ISO 32000-2 §7.3.8", GateRepair, StatusSupported, true, "Malformed object/stream syntax requiring repair"},
+		{FeatureAnnotAppearance, 7, "ISO 32000-2 §12.5.5", GateAnnotations, StatusSupported, true, "Visible annotation appearance streams (/AP)"},
+		{FeatureAcroForm, 7, "ISO 32000-2 §12.7", GateAnnotations, StatusSupported, true, "Interactive AcroForm widget fields"},
+		{FeatureJBIG2, 7, "ISO 32000-2 §7.4.7", GateHeavyCodec, StatusSupported, true, "JBIG2Decode bi-level image compression"},
+		{FeatureJPX, 7, "ISO 32000-2 §7.4.9", GateHeavyCodec, StatusSupported, true, "JPXDecode (JPEG 2000) image compression"},
 
 		// Permanently out-of-scope (Stage 0)
 		{FeatureJavaScript, 0, "ISO 32000-2 §12.6.4.17", GateForbidden, StatusPermanentlyDeclined, false, "Embedded JavaScript actions"},

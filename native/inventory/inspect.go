@@ -108,6 +108,9 @@ func Inspect(ctx context.Context, data []byte, profile native.Profile) (*Report,
 	}
 	inspectProf := native.StrictProfile()
 	inspectProf.Budget = profile.Budget
+	if profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+		inspectProf.Gates[native.GateRepair] = true
+	}
 
 	openRes, err := cos.OpenDetailed(ctx, data, inspectProf)
 	if err != nil {
@@ -486,6 +489,38 @@ func (s *scanner) scanPageAnnots(pageNum int, annotsVal cos.Value) {
 		default:
 			if ad.Has("AP") {
 				s.acc.add(pageNum, objID, "Annot/"+subtype+"/AP", native.FeatureAnnotAppearance)
+			}
+		}
+		if apVal, hasAP := ad.Get("AP"); hasAP {
+			s.scanAnnotAppearanceDict(pageNum, apVal, "Annot/"+subtype+"/AP")
+		}
+	}
+}
+
+func (s *scanner) scanAnnotAppearanceDict(pageNum int, apVal cos.Value, label string) {
+	rv, err := s.file.Resolve(s.ctx, apVal)
+	if err != nil {
+		return
+	}
+	apDict, ok := rv.(cos.Dict)
+	if !ok {
+		return
+	}
+	for _, key := range []string{"N", "R", "D"} {
+		subVal, ok := apDict.Get(key)
+		if !ok {
+			continue
+		}
+		sv, err := s.file.Resolve(s.ctx, subVal)
+		if err != nil {
+			continue
+		}
+		switch x := sv.(type) {
+		case *cos.Stream:
+			_ = s.scanXObject(pageNum, subVal, label+"/"+key, 1)
+		case cos.Dict:
+			for _, e := range x.Entries {
+				_ = s.scanXObject(pageNum, e.Val, label+"/"+key+"/"+string(e.Key), 1)
 			}
 		}
 	}
@@ -1173,6 +1208,20 @@ func (s *scanner) scanXObject(pageNum int, xoVal cos.Value, label string, depth 
 		}
 		if st.Dict.Has("OC") {
 			s.acc.add(pageNum, st.ObjID, label+"/OC", native.FeatureOptionalContent)
+		}
+
+		if dpVal, ok := st.Dict.Get("DecodeParms"); ok {
+			if dpr, err := s.file.Resolve(s.ctx, dpVal); err == nil {
+				if dpd, ok := dpr.(cos.Dict); ok {
+					if jbVal, ok := dpd.Get("JBIG2Globals"); ok {
+						if jbv, err := s.file.Resolve(s.ctx, jbVal); err == nil {
+							if jbst, ok := jbv.(*cos.Stream); ok {
+								_ = s.scanStreamFilters(pageNum, jbst, label+"/JBIG2Globals")
+							}
+						}
+					}
+				}
+			}
 		}
 
 		hasImageCodec := false

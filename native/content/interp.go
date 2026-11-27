@@ -153,9 +153,6 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 		CropBox:  pgInfo.CropBox,
 		Rotation: pgInfo.Rotation,
 	}
-	if len(streams) == 0 {
-		return out, nil
-	}
 
 	var combined []byte
 	streamObj := pageObjID
@@ -183,13 +180,26 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 		fontCache:   make(map[string]*font.Font),
 	}
 
-	gs := defaultGraphicsState()
-	items, err := it.runStream(streamObj, combined, resources, gs, 0)
+	var items []displaylist.Item
+	if len(combined) > 0 {
+		gs := defaultGraphicsState()
+		var err error
+		items, err = it.runStream(streamObj, combined, resources, gs, 0)
+		if err != nil {
+			return displaylist.Page{}, err
+		}
+	}
+
+	annotItems, err := it.interpretPageAnnotations(pageDict, resources)
 	if err != nil {
 		return displaylist.Page{}, err
 	}
+	if len(items) == 0 && len(annotItems) == 0 {
+		return out, nil
+	}
+
 	if hasPageGroup {
-		out.Items = []displaylist.Item{{
+		grp := displaylist.Item{
 			Kind:   displaylist.ItemGroup,
 			Source: displaylist.SourceSpan{StreamObj: pageObjID, Operator: "PageGroup"},
 			Group: &displaylist.Group{
@@ -202,9 +212,10 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 				Blend:      displaylist.BlendNormal,
 				Items:      items,
 			},
-		}}
+		}
+		out.Items = append([]displaylist.Item{grp}, annotItems...)
 	} else {
-		out.Items = items
+		out.Items = append(items, annotItems...)
 	}
 	return out, nil
 }

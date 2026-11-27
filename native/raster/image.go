@@ -61,12 +61,17 @@ func (s *surfaceState) drawImage(dst *image.RGBA, id displaylist.ImageDraw) erro
 	}
 
 	var x0, y0, x1, y1 int
+	var ox0, oy0, ox1, oy1 float64
 	var quadBuf *image.RGBA
 	if axisAligned {
-		x0 = max(0, int(math.Floor(minX+1e-4)))
-		y0 = max(0, int(math.Floor(minY+1e-4)))
-		x1 = min(s.w, int(math.Ceil(maxX-1e-4)))
-		y1 = min(s.h, int(math.Ceil(maxY-1e-4)))
+		ox0 = math.Floor(minX + 1e-4)
+		oy0 = math.Floor(minY + 1e-4)
+		ox1 = math.Ceil(maxX - 1e-4)
+		oy1 = math.Ceil(maxY - 1e-4)
+		x0 = max(0, int(ox0))
+		y0 = max(0, int(oy0))
+		x1 = min(s.w, int(ox1))
+		y1 = min(s.h, int(oy1))
 		if x1 <= x0 || y1 <= y0 {
 			return nil
 		}
@@ -141,6 +146,18 @@ func (s *surfaceState) drawImage(dst *image.RGBA, id displaylist.ImageDraw) erro
 			}
 
 			uv := invM.Transform(displaylist.Point{X: float64(px) + 0.5, Y: float64(py) + 0.5})
+			if !useBilinear && math.Abs(unitToDev[1]) < 1e-6 && math.Abs(unitToDev[2]) < 1e-6 && ox1 > ox0 && oy1 > oy0 {
+				tx := (float64(px) + 0.5 - ox0) / (ox1 - ox0)
+				if unitToDev[0] < 0 {
+					tx = 1.0 - tx
+				}
+				ty := (float64(py) + 0.5 - oy0) / (oy1 - oy0)
+				if unitToDev[3] > 0 {
+					ty = 1.0 - ty
+				}
+				uv.X = tx * fw
+				uv.Y = ty * fh
+			}
 			u := math.Max(0, math.Min(fw, uv.X))
 			v := math.Max(0, math.Min(fh, uv.Y))
 

@@ -127,19 +127,24 @@ func FuzzLosslessFilters(f *testing.F) {
 	_ = zw.Close()
 	f.Add(uint8(4), uint8(12), zbuf.Bytes())
 
-	filterNames := []string{"ASCIIHexDecode", "ASCII85Decode", "RunLengthDecode", "LZWDecode", "FlateDecode"}
+	f.Add(uint8(5), uint8(0), []byte{0x00, 0x10, 0x01})
+
+	filterNames := []string{"ASCIIHexDecode", "ASCII85Decode", "RunLengthDecode", "LZWDecode", "FlateDecode", "CCITTFaxDecode"}
 
 	f.Fuzz(func(t *testing.T, which uint8, pred uint8, data []byte) {
 		prof := native.StrictProfile()
 		prof.Budget.MaxStreamBytes = 64 << 10
 		prof.Budget.MaxInflatedBytes = 128 << 10
 		tracker := filter.NewTracker(prof.Budget)
+		name := filterNames[int(which)%len(filterNames)]
 		step := filter.Step{
-			Name: filterNames[int(which)%len(filterNames)],
+			Name: name,
 			Params: filter.Params{
 				Predictor: int(pred % 17),
 				Columns:   4,
 				Colors:    1,
+				K:         int(pred%3) - 1,
+				Rows:      4,
 			},
 		}
 		out1, err1 := filter.DecodePipeline(context.Background(), data, []filter.Step{step}, prof, tracker)

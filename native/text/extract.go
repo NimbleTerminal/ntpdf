@@ -94,6 +94,9 @@ type spanGlyph struct {
 
 func collectGlyphs(items []displaylist.Item, readMat displaylist.Matrix, out *[]spanGlyph) {
 	for _, it := range items {
+		if len(it.Source.XObjectStack) > 0 && strings.HasPrefix(it.Source.XObjectStack[0], "Annot:") {
+			continue
+		}
 		switch it.Kind {
 		case displaylist.ItemGlyphRun:
 			if it.Glyphs == nil {

@@ -85,4 +85,33 @@ func TestRendererSelectionAndProvenance(t *testing.T) {
 	if _, err := autoJS.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
 		t.Fatalf("expected RefuseActiveContent to block PDFium fallback on JS/XFA doc, got %v", err)
 	}
+
+	// 4. Broken xref declines cleanly under strict profile and renders natively
+	// with recorded repair audit provenance under default profile (GateRepair open).
+	brokenXRef, err := os.ReadFile(filepath.Join(microDir, "23-broken-xref.pdf"))
+	if err != nil {
+		t.Fatalf("read 23-broken-xref.pdf: %v", err)
+	}
+	strictBroken, err := render.Open(render.EngineNative, "23-broken-xref.pdf", brokenXRef, native.StrictProfile())
+	if err != nil {
+		t.Fatalf("Open(native, 23-broken-xref, strict): %v", err)
+	}
+	defer strictBroken.Close()
+	if _, err := strictBroken.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
+		t.Fatalf("expected StrictProfile RenderPage to decline 23-broken-xref.pdf, got %v", err)
+	}
+	defNoFB := native.DefaultProfile()
+	defNoFB.AllowPDFiumFallback = false
+	repairedDoc, err := render.Open(render.EngineAuto, "23-broken-xref.pdf", brokenXRef, defNoFB)
+	if err != nil {
+		t.Fatalf("Open(auto, 23-broken-xref, default): %v", err)
+	}
+	defer repairedDoc.Close()
+	repRes, err := repairedDoc.RenderPage(ctx, 1, render.Options{DPI: 72})
+	if err != nil {
+		t.Fatalf("RenderPage(23-broken-xref, default): %v", err)
+	}
+	if repRes.Engine != render.EngineNative || len(repRes.Repairs) == 0 {
+		t.Fatalf("expected EngineNative with non-empty Repairs on 23-broken-xref, got Engine=%q Repairs=%v", repRes.Engine, repRes.Repairs)
+	}
 }

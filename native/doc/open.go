@@ -125,6 +125,7 @@ func OpenFromCOS(ctx context.Context, f *cos.File, profile native.Profile) (*Doc
 		Info:      meta,
 		Pages:     structPages,
 		Outlines:  outlines,
+		Repairs:   f.Repairs(),
 	}
 	return d, nil
 }
@@ -145,12 +146,17 @@ func (d *Document) Catalog() cos.Dict {
 	return d.catalog
 }
 
-// Structure returns the resolved document structure.
+// Structure returns the resolved document structure (including any lazy stream
+// repairs recorded since Open).
 func (d *Document) Structure() Structure {
 	if d == nil {
 		return Structure{}
 	}
-	return d.structure
+	st := d.structure
+	if d.file != nil {
+		st.Repairs = d.file.Repairs()
+	}
+	return st
 }
 
 // NumPages returns the number of pages in d.

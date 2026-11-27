@@ -208,3 +208,28 @@ reviewed expected image"*), `micro/32-transparency-blend-knockout` is marked
 `oracle_override = true` in `conformance/corpus.toml`, with reviewed 72 & 150
 DPI reference rasters generated independently by Poppler (`pdftoppm`) committed
 under `conformance/expected/micro/32-transparency-blend-knockout/`.
+
+---
+
+## 2026-11-27 — Stage 7 Annotation / AcroForm Appearances, Body Text Scoping & `GateRepair`
+
+### Context
+1. **Oracle annotation & form rendering (`conformance/oracle.go`):** In
+   `go-pdfium`, `RenderPageInDPI` passes `Flags: 0` unless `FPDF_RENDER_FLAG_ANNOT`
+   and `RenderForm: true` are requested, which omits non-widget annotations and
+   form field appearances. Enabling `FPDF_RENDER_FLAG_ANNOT` + `RenderForm: true`
+   (`pdfium-8111-v3`) renders both `/Annots` `/AP /N` streams and AcroForm
+   `/Subtype /Widget` fields in the oracle.
+2. **Page body text extraction vs `/AP` streams (`FPDFText_LoadPage`):** PDFium's
+   `FPDFText_LoadPage` extracts text strictly from the page's `/Contents` stream
+   (and Form XObjects invoked from `/Contents`), excluding annotation `/AP`
+   overlays. `native/content` tags annotation appearance invocations on
+   `XObjectStack` with `"Annot:..."` so `native/text.Extract` (and
+   `conformance.CompareText`) matches `FPDFText_LoadPage` on page body text while
+   still rendering all annotation and widget glyphs onto the display list.
+3. **Repair mode isolation (`GateRepair`):** Broken cross-reference tables,
+   missing `startxref`, wrong stream `/Length` values, and omitted `endobj`
+   keywords remain strictly declined (`DECLINED(broken-xref)`) under `strict`,
+   `safe`, and `locked` profiles, and are recovered (with an explicit
+   `Repairs() []string` audit log) only when `GateRepair` is open (`default`
+   profile).

@@ -53,6 +53,9 @@ type Params struct {
 	// DCTDecode parameters (ISO 32000-2 Table 12)
 	ColorTransform    int
 	HasColorTransform bool
+
+	// JBIG2Decode parameters (ISO 32000-2 Table 13)
+	JBIG2Globals []byte
 }
 
 // Effective fills PDF default values per ISO 32000-2 Table 8, Table 9 & Table 11.

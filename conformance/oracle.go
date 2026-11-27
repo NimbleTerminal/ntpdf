@@ -138,20 +138,26 @@ func (o *Oracle) Evaluate(ctx context.Context, entry CorpusEntry, data []byte) (
 // (used by `ntpdf-conform show` and `calibrate`).
 func RenderSingleDPI(ctx context.Context, name string, data []byte, pageNum, dpi int) (*image.RGBA, error) {
 	bg := color.RGBA{R: 255, G: 255, B: 255, A: 255}
-	// Try ntpdf's public DefaultRendererFactoryWithLimits first ("the same API users call").
-	factory := ntpdf.DefaultRendererFactoryWithLimits(ntpdf.Limits{MaxRenderDPI: -1, MaxRenderPixels: -1})
-	if factory != nil {
-		if r, err := factory(name, data); err == nil && r != nil {
-			defer r.Close()
-			img, rerr := ntpdf.RenderPageContext(ctx, r, pageNum, dpi)
-			if rerr == nil {
-				return render.CompositeOverBackground(img, bg), nil
+	hasVisualAnnots := bytes.Contains(data, []byte("/Annots")) &&
+		(bytes.Contains(data, []byte("/AP")) || bytes.Contains(data, []byte("/Widget")))
+
+	if !hasVisualAnnots {
+		// Try ntpdf's public DefaultRendererFactoryWithLimits first ("the same API users call").
+		factory := ntpdf.DefaultRendererFactoryWithLimits(ntpdf.Limits{MaxRenderDPI: -1, MaxRenderPixels: -1})
+		if factory != nil {
+			if r, err := factory(name, data); err == nil && r != nil {
+				defer r.Close()
+				img, rerr := ntpdf.RenderPageContext(ctx, r, pageNum, dpi)
+				if rerr == nil {
+					return render.CompositeOverBackground(img, bg), nil
+				}
 			}
 		}
 	}
 
-	// Fallback to direct go-pdfium WASM call when ntpdf's preflight (pdfdoc)
-	// declines encrypted, LZW, or broken-xref files that PDFium itself renders.
+	// Direct go-pdfium WASM call (with FPDF_RENDER_FLAG_ANNOT + RenderForm when
+	// visible annotations or AcroForm widgets are present, or when ntpdf's
+	// preflight declines encrypted, LZW, or broken-xref files).
 	pool, err := getOraclePool()
 	if err != nil {
 		return nil, err
@@ -168,6 +174,10 @@ func RenderSingleDPI(ctx context.Context, name string, data []byte, pageNum, dpi
 	}
 	defer inst.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: docResp.Document})
 
+	var flags enums.FPDF_RENDER_FLAG
+	if hasVisualAnnots {
+		flags = enums.FPDF_RENDER_FLAG_ANNOT
+	}
 	resp, err := inst.RenderPageInDPI(&requests.RenderPageInDPI{
 		Page: requests.Page{
 			ByIndex: &requests.PageByIndex{
@@ -175,7 +185,9 @@ func RenderSingleDPI(ctx context.Context, name string, data []byte, pageNum, dpi
 				Index:    pageNum - 1,
 			},
 		},
-		DPI: dpi,
+		DPI:         dpi,
+		RenderFlags: flags,
+		RenderForm:  hasVisualAnnots,
 	})
 	if err != nil {
 		return nil, err
@@ -367,18 +379,27 @@ func evaluatePDFium(ctx context.Context, name string, data []byte, dpis []int) (
 			}
 		}
 
+		hasVisualAnnots := bytes.Contains(data, []byte("/Annots")) &&
+			(bytes.Contains(data, []byte("/AP")) || bytes.Contains(data, []byte("/Widget")))
+
 		rasters := make(map[int]*image.RGBA, len(dpis))
 		for _, dpi := range dpis {
 			var rgba *image.RGBA
-			if publicRenderer != nil {
+			if publicRenderer != nil && !hasVisualAnnots {
 				if img, rerr := ntpdf.RenderPageContext(ctx, publicRenderer, pageNum, dpi); rerr == nil {
 					rgba = render.CompositeOverBackground(img, bg)
 				}
 			}
 			if rgba == nil {
+				var flags enums.FPDF_RENDER_FLAG
+				if hasVisualAnnots {
+					flags = enums.FPDF_RENDER_FLAG_ANNOT
+				}
 				rResp, rerr := inst.RenderPageInDPI(&requests.RenderPageInDPI{
-					Page: pgReq,
-					DPI:  dpi,
+					Page:        pgReq,
+					DPI:         dpi,
+					RenderFlags: flags,
+					RenderForm:  hasVisualAnnots,
 				})
 				if rerr != nil {
 					return nil, fmt.Errorf("oracle RenderPageInDPI page %d @ %d: %w", pageNum, dpi, rerr)

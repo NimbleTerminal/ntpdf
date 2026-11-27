@@ -88,8 +88,21 @@ func (it *interpreter) buildImageDraw(
 	if err != nil {
 		return nil, err
 	}
+	wasJBIG2 := false
+	if codec == "JBIG2Decode" {
+		if err := it.requireFeature(native.FeatureJBIG2); err != nil {
+			return nil, err
+		}
+		payload, err = filter.DecodeJBIG2(it.ctx, codecParms.JBIG2Globals, payload, w, h, it.budget.MaxImagePixels, nil)
+		if err != nil {
+			return nil, err
+		}
+		codec = ""
+		wasJBIG2 = true
+	}
+
 	// If non-mask uncompressed/Flate/LZW raw image, enforce FeatureImageRaw unless CCITT/DCT/JBIG2/JPX
-	if !isMask && codec == "" && !hasCCITTFilter(d, it) {
+	if !isMask && codec == "" && !wasJBIG2 && !hasCCITTFilter(d, it) {
 		if err := it.requireFeature(native.FeatureImageRaw); err != nil {
 			return nil, err
 		}
@@ -115,13 +128,42 @@ func (it *interpreter) buildImageDraw(
 
 	bpc64, okBPC := it.dictInt(d, "BitsPerComponent", "BPC")
 	if !okBPC || bpc64 <= 0 {
-		bpc64 = 8
+		if wasJBIG2 {
+			bpc64 = 1
+		} else {
+			bpc64 = 8
+		}
 	}
 	bpc := int(bpc64)
 
-	sp, err := it.resolveImageColorSpace(d, resources)
-	if err != nil {
-		return nil, err
+	var jpxDecoded *filter.JPXImage
+	if codec == "JPXDecode" {
+		if err := it.requireFeature(native.FeatureJPX); err != nil {
+			return nil, err
+		}
+		jpxDecoded, err = filter.DecodeJPX(it.ctx, payload, it.budget.MaxImagePixels, nil)
+		if err != nil {
+			return nil, err
+		}
+		w, h = jpxDecoded.Width, jpxDecoded.Height
+		bpc = 8
+	}
+
+	var sp color.Space
+	if jpxDecoded != nil && !d.Has("ColorSpace") && !d.Has("CS") {
+		switch jpxDecoded.ColorSpace {
+		case "DeviceGray":
+			sp = color.DeviceGray()
+		case "DeviceCMYK":
+			sp = color.DeviceCMYK()
+		default:
+			sp = color.DeviceRGB()
+		}
+	} else {
+		sp, err = it.resolveImageColorSpace(d, resources)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defaultDec := color.DefaultImageDecode(sp, bpc)
 	dec := it.parseDecodePairs(d, defaultDec)
@@ -166,6 +208,25 @@ func (it *interpreter) buildImageDraw(
 		sampled, err = it.decodeDCTImage(id, w, h, interp, payload, sp, dec, codecParms)
 		if err != nil {
 			return nil, err
+		}
+	case "JPXDecode":
+		sampled, err = decodeRawSampledImage(id, w, h, 8, interp, jpxDecoded.Pix, sp, dec, colorKey)
+		if err != nil {
+			return nil, err
+		}
+		if smInData, ok := d.IntValue("SMaskInData"); ok && smInData > 0 && len(jpxDecoded.Alpha) == w*h {
+			if err := it.requireFeature(native.FeatureImageSMask); err != nil {
+				return nil, err
+			}
+			for i, a := range jpxDecoded.Alpha {
+				po := i * 4
+				if smInData == 2 && a > 0 && a < 255 {
+					sampled.Pix[po+0] = uint8(min(255, (int(sampled.Pix[po+0])*255+int(a)/2)/int(a)))
+					sampled.Pix[po+1] = uint8(min(255, (int(sampled.Pix[po+1])*255+int(a)/2)/int(a)))
+					sampled.Pix[po+2] = uint8(min(255, (int(sampled.Pix[po+2])*255+int(a)/2)/int(a)))
+				}
+				sampled.Pix[po+3] = a
+			}
 		}
 	default:
 		return nil, native.Decline(fmt.Sprintf("image codec %q", codec), native.FeatureUnknownFilter)

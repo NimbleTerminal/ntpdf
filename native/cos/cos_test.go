@@ -74,7 +74,8 @@ func TestIndirectStreamLengthAndBrokenXRef(t *testing.T) {
 		t.Fatalf("DecodeStream = %q, err=%v", decoded, err)
 	}
 
-	// Broken xref fixture declines with FeatureBrokenXRef
+	// Broken xref fixture declines with FeatureBrokenXRef under strict,
+	// and recovers with audit entries under DefaultProfile (GateRepair open).
 	broken, err := os.ReadFile(filepath.Join("..", "..", "conformance", "testdata", "micro", "23-broken-xref.pdf"))
 	if err != nil {
 		t.Fatalf("read 23-broken-xref.pdf: %v", err)
@@ -83,6 +84,37 @@ func TestIndirectStreamLengthAndBrokenXRef(t *testing.T) {
 	var dec *native.DeclinedError
 	if !errors.As(berr, &dec) || len(dec.Features) != 1 || dec.Features[0] != native.FeatureBrokenXRef {
 		t.Fatalf("expected DECLINED(broken-xref), got %v", berr)
+	}
+
+	repairProf := native.DefaultProfile()
+	repairProf.AllowPDFiumFallback = false
+	rf, rerr := cos.Open(ctx, broken, repairProf)
+	if rerr != nil {
+		t.Fatalf("expected DefaultProfile to repair 23-broken-xref.pdf, got %v", rerr)
+	}
+	if len(rf.Repairs()) == 0 {
+		t.Fatalf("expected non-empty Repairs() audit log on repaired xref")
+	}
+
+	// Wrong stream /Length + missing endobj declines under strict and repairs under DefaultProfile
+	malformed := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 999 >>\nstream\nq Q\nendstream\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")
+	if _, serr := cos.Open(ctx, malformed, strict); !errors.As(serr, &dec) {
+		t.Fatalf("expected strict profile to decline malformed PDF, got %v", serr)
+	}
+	mf, merr := cos.Open(ctx, malformed, repairProf)
+	if merr != nil {
+		t.Fatalf("expected repair profile to recover malformed PDF, got %v", merr)
+	}
+	mv, merr := mf.Resolve(ctx, cos.Ref{Obj: 4, Gen: 0})
+	if merr != nil {
+		t.Fatalf("Resolve repaired stream: %v", merr)
+	}
+	mdec, merr := mf.DecodeStream(ctx, mv.(*cos.Stream))
+	if merr != nil || string(mdec) != "q Q" {
+		t.Fatalf("repaired stream = %q, err=%v", mdec, merr)
+	}
+	if len(mf.Repairs()) < 2 {
+		t.Fatalf("expected multiple repair log entries, got %v", mf.Repairs())
 	}
 
 	// Non-PDF garbage fails immediately with syntax error (not DeclinedError)
@@ -105,6 +137,10 @@ func FuzzCOSOpen(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		prof := native.StrictProfile()
+		if len(data)%2 == 1 {
+			prof = native.DefaultProfile()
+			prof.AllowPDFiumFallback = false
+		}
 		prof.Budget.MaxFileBytes = 1 << 20
 		prof.Budget.MaxObjects = 2000
 		prof.Budget.MaxStreamBytes = 64 << 10

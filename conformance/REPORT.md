@@ -8,9 +8,9 @@
 
 | Metric | Count | Share |
 | --- | ---: | ---: |
-| **Total Pages Evaluated** | **38** | 100.0% |
-| `PASS` | 35 | 92.1% |
-| `DECLINED` | 3 | 7.9% |
+| **Total Pages Evaluated** | **41** | 100.0% |
+| `PASS` | 38 | 92.7% |
+| `DECLINED` | 3 | 7.3% |
 | `DIFF` | 0 | 0.0% |
 | `ERROR` | 0 | 0.0% |
 | `PANIC` | 0 | 0.0% |
@@ -20,17 +20,17 @@
 
 | Check | Files | Notes |
 | --- | ---: | --- |
-| Files evaluated | 32 | 0 unfetched public files skipped |
-| Structure exact match | 30 | Page count, MediaBox, CropBox, rotation, outlines, links |
+| Files evaluated | 35 | 0 unfetched public files skipped |
+| Structure exact match | 33 | Page count, MediaBox, CropBox, rotation, outlines, links |
 | Structure cleanly declined | 2 | e.g. `broken-xref` in strict mode or user-password required |
 | Structure mismatch / error | 0 | Must be 0 for strict-valid files |
-| Inventory tag coverage | 32 / 32 | Corpus feature tags reported by `native/inventory` |
+| Inventory tag coverage | 35 / 35 | Corpus feature tags reported by `native/inventory` |
 
 ## Breakdown by Corpus Tier
 
 | Tier | Files | Pages | PASS | DECLINED | DIFF | ERROR | PANIC | TIMEOUT |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `micro` | 32 | 38 | 35 (92.1%) | 3 | 0 | 0 | 0 | 0 |
+| `micro` | 35 | 41 | 38 (92.7%) | 3 | 0 | 0 | 0 | 0 |
 
 ## Top Declined Features (Work Queue Ranked by Pages Blocked)
 
@@ -44,7 +44,8 @@
 
 | Feature Tag | Files | Pages | PASS | DECLINED | DIFF | ERROR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `acroform` | 1 | 1 | 0 | 1 | 0 | 0 |
+| `acroform` | 2 | 2 | 1 | 1 | 0 | 0 |
+| `annot-appearance` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `ascii85` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `asciihex` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `blend-mode` | 2 | 2 | 2 | 0 | 0 | 0 |
@@ -63,14 +64,14 @@
 | `dct` | 3 | 5 | 5 | 0 | 0 | 0 |
 | `dct-cmyk` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `device-cmyk` | 2 | 2 | 2 | 0 | 0 | 0 |
-| `device-gray` | 3 | 3 | 3 | 0 | 0 | 0 |
-| `device-rgb` | 13 | 13 | 13 | 0 | 0 | 0 |
+| `device-gray` | 4 | 4 | 4 | 0 | 0 | 0 |
+| `device-rgb` | 16 | 16 | 16 | 0 | 0 | 0 |
 | `devicen` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `encrypted` | 4 | 4 | 3 | 1 | 0 | 0 |
 | `encrypted-password` | 1 | 1 | 0 | 1 | 0 | 0 |
 | `extgstate` | 2 | 2 | 2 | 0 | 0 | 0 |
 | `flate` | 5 | 7 | 7 | 0 | 0 | 0 |
-| `form-xobject` | 2 | 2 | 2 | 0 | 0 | 0 |
+| `form-xobject` | 3 | 3 | 3 | 0 | 0 | 0 |
 | `func-0` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `func-2` | 4 | 4 | 4 | 0 | 0 | 0 |
 | `func-3` | 1 | 1 | 1 | 0 | 0 | 0 |
@@ -83,6 +84,8 @@
 | `indexed` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `inline-image` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `javascript` | 1 | 1 | 0 | 1 | 0 | 0 |
+| `jbig2` | 1 | 1 | 1 | 0 | 0 | 0 |
+| `jpx` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `knockout-group` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `lab` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `links` | 1 | 2 | 2 | 0 | 0 | 0 |
@@ -90,8 +93,8 @@
 | `objstm` | 2 | 4 | 4 | 0 | 0 | 0 |
 | `outlines` | 1 | 2 | 2 | 0 | 0 | 0 |
 | `path-evenodd` | 1 | 1 | 1 | 0 | 0 | 0 |
-| `path-fill` | 10 | 10 | 10 | 0 | 0 | 0 |
-| `path-stroke` | 2 | 2 | 2 | 0 | 0 | 0 |
+| `path-fill` | 13 | 13 | 13 | 0 | 0 | 0 |
+| `path-stroke` | 3 | 3 | 3 | 0 | 0 | 0 |
 | `predictor-png` | 2 | 2 | 2 | 0 | 0 | 0 |
 | `predictor-tiff` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `runlength` | 1 | 1 | 1 | 0 | 0 | 0 |
@@ -104,8 +107,8 @@
 | `shading-6` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `shading-7` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `soft-mask` | 2 | 2 | 2 | 0 | 0 | 0 |
-| `standard14` | 1 | 1 | 1 | 0 | 0 | 0 |
-| `text` | 6 | 8 | 8 | 0 | 0 | 0 |
+| `standard14` | 2 | 2 | 2 | 0 | 0 | 0 |
+| `text` | 7 | 9 | 9 | 0 | 0 | 0 |
 | `text-clip` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `tiling-pattern` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `tounicode` | 1 | 1 | 1 | 0 | 0 | 0 |
@@ -116,7 +119,7 @@
 | `type3` | 1 | 1 | 1 | 0 | 0 | 0 |
 | `xfa` | 1 | 1 | 0 | 1 | 0 | 0 |
 | `xref-stream` | 2 | 4 | 4 | 0 | 0 | 0 |
-| `xref-table` | 29 | 33 | 31 | 2 | 0 | 0 |
+| `xref-table` | 32 | 36 | 34 | 2 | 0 | 0 |
 
 ## Per-File Outcomes
 
@@ -153,4 +156,7 @@
 | `micro/30-patterns-shadings-1-3` | `micro` | `PASS` | `PASS` | p1:PASS |
 | `micro/31-shadings-mesh-4-5-6` | `micro` | `PASS` | `PASS` | p1:PASS |
 | `micro/32-transparency-blend-knockout` | `micro` | `PASS` | `PASS` | p1:PASS |
+| `micro/33-annot-acroform` | `micro` | `PASS` | `PASS` | p1:PASS |
+| `micro/34-image-jbig2` | `micro` | `PASS` | `PASS` | p1:PASS |
+| `micro/35-image-jpx` | `micro` | `PASS` | `PASS` | p1:PASS |
 | `micro/25-example-wikimedia` | `micro` | `PASS` | `PASS` | p1:PASS, p2:PASS, p3:PASS |

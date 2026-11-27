@@ -34,6 +34,9 @@
     "micro/29-color-cie-spot-funcs#1",
     "micro/30-patterns-shadings-1-3#1",
     "micro/31-shadings-mesh-4-5-6#1",
-    "micro/32-transparency-blend-knockout#1"
+    "micro/32-transparency-blend-knockout#1",
+    "micro/33-annot-acroform#1",
+    "micro/34-image-jbig2#1",
+    "micro/35-image-jpx#1"
   ]
 }

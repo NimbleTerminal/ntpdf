@@ -440,6 +440,9 @@ func CompareText(dl displaylist.Page, wantText string, wantBoxes []TextBox) []st
 
 func collectRunBoxes(items []displaylist.Item, out *[]displaylist.Rect) {
 	for _, it := range items {
+		if len(it.Source.XObjectStack) > 0 && strings.HasPrefix(it.Source.XObjectStack[0], "Annot:") {
+			continue
+		}
 		if it.Kind == displaylist.ItemGlyphRun && it.Glyphs != nil && it.Glyphs.Unicode != "" && !it.Glyphs.BBox.Empty() {
 			*out = append(*out, it.Glyphs.BBox.Normalize())
 		} else if it.Kind == displaylist.ItemGroup && it.Group != nil {
