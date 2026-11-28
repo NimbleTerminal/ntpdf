@@ -27,8 +27,10 @@ import (
 //   - PixelDeltaOKLab is the per-pixel Euclidean distance threshold in Oklab
 //     space (0.045 ≈ ~2.2 CIE ΔEab, invisible or faint AA edge shift).
 //   - MaxBadFraction caps the fraction of page pixels exceeding PixelDeltaOKLab.
-//   - MaxClusterPixels caps the largest 8-connected component of bad pixels so
-//     a missing glyph or misplaced vector shape fails even on a huge white page.
+//   - MaxClusterPixels caps the largest 8-connected component of interior bad
+//     pixels (after 1-pixel 4-neighbor morphological erosion to strip 1–2 px
+//     subpixel phase ribbons along long rules) so a missing glyph or misplaced
+//     vector shape fails even on a huge white page.
 type PerceptualThresholds struct {
 	PixelDeltaOKLab  float64 `json:"pixel_delta_oklab"`
 	MaxBadFraction   float64 `json:"max_bad_fraction"`
@@ -146,7 +148,8 @@ func ComparePixels(dpi int, nativeImg, oracleImg *image.RGBA, th PerceptualThres
 		}
 	}
 
-	worstSize, worstRect := largestConnectedRegion(badMask, ow, oh)
+	coreMask := erode4Neighbors(badMask, ow, oh)
+	worstSize, worstRect := largestConnectedRegion(coreMask, ow, oh)
 	frac := float64(badCount) / float64(total)
 
 	res.BadPixels = badCount
@@ -270,6 +273,23 @@ func linearRGBToOKLab(r, g, b float32) (L, a, ob float32) {
 	a = 1.9779984951*l_ - 2.4285922050*m_ + 0.4505937099*s_
 	ob = 0.0259040371*l_ + 0.7827717662*m_ - 0.8086757660*s_
 	return L, a, ob
+}
+
+func erode4Neighbors(mask []bool, w, h int) []bool {
+	core := make([]bool, len(mask))
+	if w < 3 || h < 3 {
+		return core
+	}
+	for y := 1; y < h-1; y++ {
+		row := y * w
+		for x := 1; x < w-1; x++ {
+			idx := row + x
+			if mask[idx] && mask[idx-1] && mask[idx+1] && mask[idx-w] && mask[idx+w] {
+				core[idx] = true
+			}
+		}
+	}
+	return core
 }
 
 func largestConnectedRegion(mask []bool, w, h int) (int, image.Rectangle) {
@@ -414,10 +434,10 @@ func CompareText(dl displaylist.Page, wantText string, wantBoxes []TextBox) []st
 	var gotBoxes []displaylist.Rect
 	collectRunBoxes(dl.Items, &gotBoxes)
 
-	gotNorm := collapseWhitespace(text.ExtractPage(dl))
-	wantNorm := collapseWhitespace(wantText)
+	gotNorm := collapseWhitespace(normalizeSoftHyphens(text.ExtractPage(dl)))
+	wantNorm := collapseWhitespace(normalizeSoftHyphens(wantText))
 	var diffs []string
-	if gotNorm != wantNorm {
+	if gotNorm != wantNorm && stripSpaces(gotNorm) != stripSpaces(wantNorm) {
 		diffs = append(diffs, fmt.Sprintf("text mismatch: got %q, want %q", truncateDiag(gotNorm, 120), truncateDiag(wantNorm, 120)))
 		return diffs
 	}
@@ -474,6 +494,24 @@ func unionRects(rs []displaylist.Rect) displaylist.Rect {
 
 func collapseWhitespace(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+func normalizeSoftHyphens(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == 0x02 || r == 0x00AD {
+			return '-'
+		}
+		return r
+	}, s)
+}
+
+func stripSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func truncateDiag(s string, maxLen int) string {

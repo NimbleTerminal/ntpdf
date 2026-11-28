@@ -135,7 +135,7 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 			}
 		case displaylist.ItemFillPath:
 			if it.Fill != nil {
-				if err := s.drawFill(dst, *it.Fill); err != nil {
+				if err := s.drawFill(dst, *it.Fill, true); err != nil {
 					return err
 				}
 			}
@@ -176,7 +176,7 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 	return nil
 }
 
-func isAxisAlignedRectPath(p displaylist.Path, m displaylist.Matrix) (int, int, int, int, bool) {
+func isAxisAlignedRectFloat(p displaylist.Path, m displaylist.Matrix) (float64, float64, float64, float64, bool) {
 	if len(p.Verbs) != 5 || len(p.Points) < 4 {
 		return 0, 0, 0, 0, false
 	}
@@ -206,6 +206,18 @@ func isAxisAlignedRectPath(p displaylist.Path, m displaylist.Matrix) (int, int, 
 		maxX = max(maxX, tp[i].X)
 		minY = min(minY, tp[i].Y)
 		maxY = max(maxY, tp[i].Y)
+	}
+	if maxX <= minX || maxY <= minY {
+		return 0, 0, 0, 0, false
+	}
+	return minX, minY, maxX, maxY, true
+}
+
+func isAxisAlignedRectPath(p displaylist.Path, m displaylist.Matrix) (int, int, int, int, bool) {
+	const eps = 1e-4
+	minX, minY, maxX, maxY, ok := isAxisAlignedRectFloat(p, m)
+	if !ok {
+		return 0, 0, 0, 0, false
 	}
 	return int(math.Floor(minX + eps)), int(math.Floor(minY + eps)),
 		int(math.Ceil(maxX - eps)), int(math.Ceil(maxY - eps)), true
@@ -261,7 +273,7 @@ func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
 	s.clipStack = append(s.clipStack, mask)
 }
 
-func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error {
+func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath, snapRect bool) error {
 	totalMat := s.devMat.Mul(fp.CTM)
 	if fp.Paint.Kind != displaylist.PaintSolid {
 		tmp := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
@@ -285,6 +297,21 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error 
 	clip := s.activeClip()
 	needsGeneral := (fp.Blend != "" && fp.Blend != displaylist.BlendNormal && fp.Blend != "Compatible") ||
 		fp.SoftMask != nil || s.groupAlpha != nil
+
+	// Match PDFium default fill_options.rect_aa = false on standalone rectangular
+	// path fills (preventing subpixel conflation seams between abutting swatches).
+	if snapRect && !needsGeneral {
+		if minX, minY, maxX, maxY, ok := isAxisAlignedRectFloat(fp.Path, totalMat); ok {
+			x0 := max(0, min(s.w, int(math.Ceil(minX-0.5))))
+			y0 := max(0, min(s.h, int(math.Ceil(minY-0.5))))
+			x1 := max(0, min(s.w, int(math.Ceil(maxX-0.5))))
+			y1 := max(0, min(s.h, int(math.Ceil(maxY-0.5))))
+			if x1 > x0 && y1 > y0 {
+				fillClippedPremulRect(dst, x0, y0, x1, y1, col, clip)
+				return nil
+			}
+		}
+	}
 
 	target := dst
 	if clip != nil || needsGeneral {
@@ -314,6 +341,43 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath) error 
 		compositeMaskedOver(dst, target, clip)
 	}
 	return nil
+}
+
+func fillClippedPremulRect(dst *image.RGBA, x0, y0, x1, y1 int, col color.RGBA, clip *image.Alpha) {
+	sa := uint32(col.A)
+	if sa == 0 || x1 <= x0 || y1 <= y0 {
+		return
+	}
+	for y := y0; y < y1; y++ {
+		row := y * dst.Stride
+		crow := y * (dst.Bounds().Dx())
+		for x := x0; x < x1; x++ {
+			ca := uint32(255)
+			if clip != nil {
+				ca = uint32(clip.Pix[crow+x])
+				if ca == 0 {
+					continue
+				}
+			}
+			di := row + x*4
+			if sa == 255 && ca == 255 {
+				dst.Pix[di+0] = col.R
+				dst.Pix[di+1] = col.G
+				dst.Pix[di+2] = col.B
+				dst.Pix[di+3] = 255
+			} else {
+				sr := (uint32(col.R)*ca + 127) / 255
+				sg := (uint32(col.G)*ca + 127) / 255
+				sb := (uint32(col.B)*ca + 127) / 255
+				effA := (sa*ca + 127) / 255
+				inv := 255 - effA
+				dst.Pix[di+0] = uint8(min(255, sr+(uint32(dst.Pix[di+0])*inv+127)/255))
+				dst.Pix[di+1] = uint8(min(255, sg+(uint32(dst.Pix[di+1])*inv+127)/255))
+				dst.Pix[di+2] = uint8(min(255, sb+(uint32(dst.Pix[di+2])*inv+127)/255))
+				dst.Pix[di+3] = uint8(min(255, effA+(uint32(dst.Pix[di+3])*inv+127)/255))
+			}
+		}
+	}
 }
 
 func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) error {
@@ -346,12 +410,11 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 		totalMat[5],
 	}
 
-	widthScaled := sp.Stroke.Width * preScale
-	if sp.Stroke.Width <= 0 {
-		// PDF 0-width hairline: 1 device pixel wide (ISO 32000-2 §8.4.3.2)
-		avgDev := max(0.5*(sx+sy), 1e-6)
-		widthScaled = (1.0 / avgDev) * preScale
-	}
+	// Enforce minimum 1-device-pixel stroke width (ISO 32000-2 §8.4.3.2 hairline &
+	// §10.6.3 stroke adjustment, matching PDFium RasterizeStroke std::max(width, unit)).
+	avgDev := max(0.5*(sx+sy), 1e-6)
+	minWidthScaled := (1.0 / avgDev) * preScale
+	widthScaled := max(sp.Stroke.Width*preScale, minWidthScaled)
 
 	miter := max(1.0, sp.Stroke.MiterLimit)
 	var capFn rasterx.CapFunc
@@ -495,7 +558,7 @@ func (s *surfaceState) drawGlyphRun(dst *image.RGBA, gr displaylist.GlyphRun) er
 			Blend:    gr.Blend,
 			AIS:      gr.AIS,
 			SoftMask: gr.SoftMask,
-		}); err != nil {
+		}, false); err != nil {
 			return err
 		}
 	}

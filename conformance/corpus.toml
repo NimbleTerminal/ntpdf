@@ -354,3 +354,393 @@ license = "AGPL-3.0 (standalone test document)"
 tags = ["dct", "flate", "objstm", "text", "truetype", "xref-stream"]
 notes = "Existing 3-page ntpdf fixture with colorimetric table text and embedded JPEG images"
 
+[[file]]
+id = "regress/regress-000010-p2-42d6abcc063f"
+path = "conformance/regress/regress-000010-p2-42d6abcc063f.pdf"
+tier = "regress"
+sha256 = "42d6abcc063ff30e1044ffc1f01ef940e7ef323099d367a0eeac7eb61bb3504a"
+source_url = "reduced://ntpdf-conform/reduce"
+license = "US-Gov-Public-Domain (minimized from GovDocs1)"
+tags = ["device-rgb", "extgstate", "flate", "icc", "path-fill", "path-stroke", "standard14", "text", "truetype", "xref-table"]
+notes = "Minimized regression reproducer from public corpus (regress-000010-p2-42d6abcc063f.pdf)"
+
+[[file]]
+id = "regress/regress-alphatrans-p1-57ab63448296"
+path = "conformance/regress/regress-alphatrans-p1-57ab63448296.pdf"
+tier = "regress"
+sha256 = "57ab634482963bd618caafa6fd44b8e4f216558a7f55d46b6af0cee53385365c"
+source_url = "reduced://ntpdf-conform/reduce"
+license = "Apache-2.0 (minimized from mozilla/pdf.js)"
+tags = ["clip", "dct", "device-gray", "device-rgb", "extgstate", "flate", "func-2", "func-3", "path-fill", "path-stroke", "shading-2", "standard14", "text", "transparency", "transparency-group", "type1", "xref-table"]
+notes = "Minimized regression reproducer from public corpus (regress-alphatrans-p1-57ab63448296.pdf)"
+
+[[file]]
+id = "regress/regress-annotation-tx-p1-72b67c83631e"
+path = "conformance/regress/regress-annotation-tx-p1-72b67c83631e.pdf"
+tier = "regress"
+sha256 = "72b67c83631e3f315a2c82ab636ffdb210f1e82580454e16b4fe035fda496611"
+source_url = "reduced://ntpdf-conform/reduce"
+license = "Apache-2.0 (minimized from mozilla/pdf.js)"
+tags = ["acroform", "xref-table"]
+notes = "Minimized regression reproducer from public corpus (regress-annotation-tx-p1-72b67c83631e.pdf)"
+
+[[file]]
+id = "public/verapdf-6-1-4-xref"
+path = "conformance/.corpora/verapdf/verapdf-6-1-4-xref.pdf"
+tier = "public"
+sha256 = "279b932fe0d6d5ed16b32c66facb49bf0d88149aa301a6ada46618a822f38fc7"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.1%20File%20structure/6.1.4%20Cross%20reference%20table/veraPDF%20test%20suite%206-1-4-t03-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["flate", "outlines", "text", "truetype", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.1 File structure/6.1.4 Cross reference table/veraPDF test suite 6-1-4-t03-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-6-1-7-stream"
+path = "conformance/.corpora/verapdf/verapdf-6-1-7-stream.pdf"
+tier = "public"
+sha256 = "948338675fbaee3c8866b139caf66f2717ae23d7fc9e242d605e21800cea2498"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.1%20File%20structure/6.1.12%20Implementation%20limits/veraPDF%20test%20suite%206-1-12-t02-pass-g.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["device-gray", "device-rgb", "outlines", "path-stroke", "text", "truetype", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.1 File structure/6.1.12 Implementation limits/veraPDF test suite 6-1-12-t02-pass-g.pdf"
+
+[[file]]
+id = "public/verapdf-6-2-3-icc"
+path = "conformance/.corpora/verapdf/verapdf-6-2-3-icc.pdf"
+tier = "public"
+sha256 = "ac6814d795e2c5a0996e8b708bdec0750459b5d41a8344292abe69b18c1f7de8"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.2%20Graphics/6.2.3.2%20ICCBased%20colour%20spaces/veraPDF%20test%20suite%206-2-3-2-t01-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["flate", "icc", "outlines", "path-stroke", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.2 Graphics/6.2.3.2 ICCBased colour spaces/veraPDF test suite 6-2-3-2-t01-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-6-2-4-images"
+path = "conformance/.corpora/verapdf/verapdf-6-2-4-images.pdf"
+tier = "public"
+sha256 = "48715dcd08995db61c46c7a4e76bbc91525c4815d53b9739668b82af6e863526"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.2%20Graphics/6.2.4%20Images/veraPDF%20test%20suite%206-2-4-t03-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["device-rgb", "flate", "icc", "image-raw", "outlines", "predictor-tiff", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.2 Graphics/6.2.4 Images/veraPDF test suite 6-2-4-t03-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-6-3-fonts"
+path = "conformance/.corpora/verapdf/verapdf-6-3-fonts.pdf"
+tier = "public"
+sha256 = "a5e13a5f58b7a779cecdaa119cfa92250f94d05ab918d55a347524433017bb5b"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.3%20Fonts/6.3.3.1%20General/veraPDF%20test%20suite%206-3-3-1-t01-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["cff", "cid", "cmap", "flate", "icc", "outlines", "text", "tounicode", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.3 Fonts/6.3.3.1 General/veraPDF test suite 6-3-3-1-t01-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-6-4-transparency"
+path = "conformance/.corpora/verapdf/verapdf-6-4-transparency.pdf"
+tier = "public"
+sha256 = "25f460a8b43882a87f57d7b3287564e584cda075f237f79f5078333013c3889e"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.4%20Transparency/veraPDF%20test%20suite%206-4-t02-fail-b.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["device-rgb", "flate", "form-xobject", "outlines", "path-fill", "transparency-group", "truetype", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.4 Transparency/veraPDF test suite 6-4-t02-fail-b.pdf"
+
+[[file]]
+id = "public/verapdf-6-5-annot"
+path = "conformance/.corpora/verapdf/verapdf-6-5-annot.pdf"
+tier = "public"
+sha256 = "7e2a86317a415809a31dcc6794d4abb6c78fe078452630dc0cf65d7c363503b4"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.5%20Annotations/6.5.3%20Annotation%20dictionaries/veraPDF%20test%20suite%206-5-3-t01-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["acroform", "annot-appearance", "device-rgb", "form-xobject", "outlines", "path-fill", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.5 Annotations/6.5.3 Annotation dictionaries/veraPDF test suite 6-5-3-t01-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-6-6-action"
+path = "conformance/.corpora/verapdf/verapdf-6-6-action.pdf"
+tier = "public"
+sha256 = "ee0792dbe6a3802a31e9e73abe7bb372e01d21d738c7abc785d46d8521bb5643"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-1b/6.6%20Actions/6.6.1%20General/veraPDF%20test%20suite%206-6-1-t01-fail-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["annot-appearance", "device-rgb", "form-xobject", "outlines", "path-stroke", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-1b/6.6 Actions/6.6.1 General/veraPDF test suite 6-6-1-t01-fail-a.pdf"
+
+[[file]]
+id = "public/verapdf-pdfa2-jpx"
+path = "conformance/.corpora/verapdf/verapdf-pdfa2-jpx.pdf"
+tier = "public"
+sha256 = "673b222fd20310f325adf5fe17f594a8d9645d7c407553985169cbc9ddd7738e"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-2b/6.2%20Graphics/6.2.10%20Transparency/veraPDF%20test%20suite%206-2-10-t01-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["device-gray", "extgstate", "flate", "icc", "outlines", "path-fill", "transparency", "transparency-group", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-2b/6.2 Graphics/6.2.10 Transparency/veraPDF test suite 6-2-10-t01-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-pdfa2-transparency"
+path = "conformance/.corpora/verapdf/verapdf-pdfa2-transparency.pdf"
+tier = "public"
+sha256 = "e6b83a07001c5b2a04de3cec3536733fb8250ffe561aef557bf0bfa820b5dc82"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-2b/6.4%20Interactive%20forms/6.4.1%20General/veraPDF%20test%20suite%206-4-1-t02-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["acroform", "annot-appearance", "device-rgb", "form-xobject", "outlines", "path-fill", "xref-table"]
+notes = "veraPDF corpus (staging): PDF_A-2b/6.4 Interactive forms/6.4.1 General/veraPDF test suite 6-4-1-t02-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-pdfa2-fonts"
+path = "conformance/.corpora/verapdf/verapdf-pdfa2-fonts.pdf"
+tier = "public"
+sha256 = "682f9bebc800c12f62a20acb258c605bfdc547e1b4b4004ceff2c15f2784840f"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-2b/6.2%20Graphics/6.2.11%20Fonts/6.2.11.3%20Composite%20fonts/6.2.11.3.1%20General/veraPDF%20test%20suite%206-2-11-3-1-t01-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["cff", "cid", "cmap", "flate", "icc", "outlines", "text", "tounicode", "xref-stream"]
+notes = "veraPDF corpus (staging): PDF_A-2b/6.2 Graphics/6.2.11 Fonts/6.2.11.3 Composite fonts/6.2.11.3.1 General/veraPDF test suite 6-2-11-3-1-t01-pass-a.pdf"
+
+[[file]]
+id = "public/verapdf-pdfa2-objstm"
+path = "conformance/.corpora/verapdf/verapdf-pdfa2-objstm.pdf"
+tier = "public"
+sha256 = "f389929bb730a7f0dab85a7179c76fc7f4cfc4a1f1f1210d2acc05d8dd99bf6b"
+source_url = "https://raw.githubusercontent.com/veraPDF/veraPDF-corpus/staging/PDF_A-2b/6.1%20File%20structure/6.1.12%20Permissions/veraPDF%20test%20suite%206-1-12-t01-pass-a.pdf"
+license = "MPL-2.0 (veraPDF-corpus)"
+tags = ["acroform", "flate", "outlines", "xref-stream"]
+notes = "veraPDF corpus (staging): PDF_A-2b/6.1 File structure/6.1.12 Permissions/veraPDF test suite 6-1-12-t01-pass-a.pdf"
+
+[[file]]
+id = "public/pdfjs-basicapi"
+path = "conformance/.corpora/pdfjs/basicapi.pdf"
+tier = "public"
+sha256 = "925853d98d67d5dae7473c635f932958e1695ce1029d23b2ecd2531cb65f1f14"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/basicapi.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["cid", "cmap", "device-gray", "device-rgb", "flate", "form-xobject", "links", "outlines", "path-stroke", "standard14", "text", "tounicode", "transparency-group", "truetype", "type1", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/basicapi.pdf"
+
+[[file]]
+id = "public/pdfjs-canvas"
+path = "conformance/.corpora/pdfjs/canvas.pdf"
+tier = "public"
+sha256 = "3548b2605bef8ff9656efe8ef8fd94814dfbcf94f547c7d1ff8603e8a46cef6b"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/canvas.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["clip", "dct", "device-rgb", "extgstate", "flate", "image-raw", "path-fill", "path-stroke", "predictor-png", "text", "truetype", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/canvas.pdf"
+
+[[file]]
+id = "public/pdfjs-alphatrans"
+path = "conformance/.corpora/pdfjs/alphatrans.pdf"
+tier = "public"
+sha256 = "234c0ab8e9458f4d17133b08d2b66170eeb92be2a80e1508aa5117a2bf568f63"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/alphatrans.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["clip", "dct", "device-gray", "device-rgb", "extgstate", "flate", "func-2", "func-3", "links", "path-fill", "path-stroke", "shading-2", "standard14", "text", "transparency", "transparency-group", "type1", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/alphatrans.pdf"
+
+[[file]]
+id = "public/pdfjs-cid-cff"
+path = "conformance/.corpora/pdfjs/cid_cff.pdf"
+tier = "public"
+sha256 = "d894d356411217414fd9040d3d038612e1f4a1598936b2385a76458dd6d64d38"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/cid_cff.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["cff", "cid", "cmap", "device-rgb", "extgstate", "icc", "optional-content", "text", "tounicode", "transparency-group", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/cid_cff.pdf"
+
+[[file]]
+id = "public/pdfjs-evaljs"
+path = "conformance/.corpora/pdfjs/evaljs.pdf"
+tier = "public"
+sha256 = "dad709ec8c7197fee70bcf053dcf8609d4f05e1830c96c4af51c85e83957c995"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/evaljs.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["acroform", "annot-appearance", "clip", "dct", "device-gray", "device-rgb", "flate", "form-xobject", "image-raw", "image-smask", "incremental-update", "javascript", "objstm", "outlines", "path-fill", "path-stroke", "predictor-png", "standard14", "text", "type1", "xref-stream"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/evaljs.pdf"
+
+[[file]]
+id = "public/pdfjs-annotation-tx"
+path = "conformance/.corpora/pdfjs/annotation-tx.pdf"
+tier = "public"
+sha256 = "c7be52654eaede8a9f33757168957f938f56e73fcd4c53539db5672dee426208"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/annotation-tx.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["acroform", "device-rgb", "icc", "path-fill", "transparency-group", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/annotation-tx.pdf"
+
+[[file]]
+id = "public/pdfjs-annotation-stamp"
+path = "conformance/.corpora/pdfjs/annotation-stamp.pdf"
+tier = "public"
+sha256 = "76d566c092c23ccbec4bb488c40dc6daec8a381cb5386452b186728652436704"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/annotation-stamp.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["annot-appearance", "clip", "device-gray", "device-rgb", "extgstate", "flate", "form-xobject", "objstm", "path-fill", "path-stroke", "predictor-png", "text", "transparency-group", "truetype", "xref-stream"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/annotation-stamp.pdf"
+
+[[file]]
+id = "public/pdfjs-empty"
+path = "conformance/.corpora/pdfjs/empty.pdf"
+tier = "public"
+sha256 = "fcee6184c0d776126782cd2799797b106373278c8ea0a4354ee4e33cd8663d51"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/empty.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["flate", "incremental-update", "objstm", "outlines", "predictor-png", "xref-stream"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/empty.pdf"
+
+[[file]]
+id = "public/pdfjs-calrgb"
+path = "conformance/.corpora/pdfjs/calrgb.pdf"
+tier = "public"
+sha256 = "c59544af2bdce1e53e28359a8320f26c90f7f5fcf7b294c3d2d8a35abccd9428"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/calrgb.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["calrgb", "device-gray", "path-fill", "standard14", "text", "type1", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/calrgb.pdf"
+
+[[file]]
+id = "public/pdfjs-cmykjpeg"
+path = "conformance/.corpora/pdfjs/cmykjpeg.pdf"
+tier = "public"
+sha256 = "659d6b19912f63db988b0b26b9bde0e6d8100667ef162051a4a84ea8e5b90272"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/cmykjpeg.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["dct", "dct-cmyk", "device-cmyk", "extgstate", "flate", "optional-content", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/cmykjpeg.pdf"
+
+[[file]]
+id = "public/pdfjs-90ms-rksj-h-sample"
+path = "conformance/.corpora/pdfjs/90ms_rksj_h_sample.pdf"
+tier = "public"
+sha256 = "d50ad3b93685e9d6061f5cc9957c49ca232a0dd0771aad71e4a615f87f2674be"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/90ms_rksj_h_sample.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["cid", "cmap", "standard14", "text", "type1", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/90ms_rksj_h_sample.pdf"
+
+[[file]]
+id = "public/pdfjs-arabiccidtruetype"
+path = "conformance/.corpora/pdfjs/ArabicCIDTrueType.pdf"
+tier = "public"
+sha256 = "1cad1de912ba29f89a6d8b08bc5b0f84382874ffedab2c8f9e05ef608c265bb1"
+source_url = "https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/ArabicCIDTrueType.pdf"
+license = "Apache-2.0 (mozilla/pdf.js)"
+tags = ["cid", "cmap", "device-gray", "extgstate", "flate", "text", "tounicode", "truetype", "xref-table"]
+notes = "Mozilla pdf.js test fixture: test/pdfs/ArabicCIDTrueType.pdf"
+
+[[file]]
+id = "public/isartor-6-1-10-t01-fail-a"
+path = "conformance/.corpora/isartor/isartor-6-1-10-t01-fail-a.pdf"
+tier = "public"
+sha256 = "399155ebc3e9ad17cc7da1e8890ceea7e677612a853f96baf137e286e65e224c"
+source_url = "https://corpora.openpreservation.org/veraPDF/isartor-pdfa-2008-08-13.zip#Isartor%20testsuite/PDFA-1b/6.1%20File%20structure/6.1.10%20Filters/isartor-6-1-10-t01-fail-a.pdf"
+license = "Isartor Test Suite Terms (PDF Association; local validation only, not redistributed)"
+tags = ["device-rgb", "flate", "image-raw", "indexed", "lzw", "outlines", "xref-table"]
+notes = "Isartor PDF/A-1b test suite: isartor-6-1-10-t01-fail-a.pdf"
+
+[[file]]
+id = "public/isartor-6-2-10-t01-fail-a"
+path = "conformance/.corpora/isartor/isartor-6-2-10-t01-fail-a.pdf"
+tier = "public"
+sha256 = "a1f31c61331bc19fa4e824583479b4acb320c8502adb9324e2c313a6d44ae2f9"
+source_url = "https://corpora.openpreservation.org/veraPDF/isartor-pdfa-2008-08-13.zip#Isartor%20testsuite/PDFA-1b/6.2%20Graphics/6.2.10%20Content%20Streams/isartor-6-2-10-t01-fail-a.pdf"
+license = "Isartor Test Suite Terms (PDF Association; local validation only, not redistributed)"
+tags = ["flate", "outlines", "unknown-operator", "xref-table"]
+notes = "Isartor PDF/A-1b test suite: isartor-6-2-10-t01-fail-a.pdf"
+
+[[file]]
+id = "public/isartor-6-3-2-t01-fail-a"
+path = "conformance/.corpora/isartor/isartor-6-3-2-t01-fail-a.pdf"
+tier = "public"
+sha256 = "600d25fcb0082806cef60edf5a3f586eec0f084692e0d89ad0fb43d857c1356b"
+source_url = "https://corpora.openpreservation.org/veraPDF/isartor-pdfa-2008-08-13.zip#Isartor%20testsuite/PDFA-1b/6.3%20Fonts/6.3.2%20Font%20types/isartor-6-3-2-t01-fail-a.pdf"
+license = "Isartor Test Suite Terms (PDF Association; local validation only, not redistributed)"
+tags = ["flate", "lab", "outlines", "text", "truetype", "xref-table"]
+notes = "Isartor PDF/A-1b test suite: isartor-6-3-2-t01-fail-a.pdf"
+
+[[file]]
+id = "public/isartor-6-4-t01-fail-a"
+path = "conformance/.corpora/isartor/isartor-6-4-t01-fail-a.pdf"
+tier = "public"
+sha256 = "79adbcaf1f3a24f43f7ccf74a5a790680dc4891be286f5f4b4b80e5fee687d12"
+source_url = "https://corpora.openpreservation.org/veraPDF/isartor-pdfa-2008-08-13.zip#Isartor%20testsuite/PDFA-1b/6.4%20Transparency/isartor-6-4-t01-fail-a.pdf"
+license = "Isartor Test Suite Terms (PDF Association; local validation only, not redistributed)"
+tags = ["device-rgb", "extgstate", "flate", "form-xobject", "outlines", "path-fill", "soft-mask", "transparency-group", "xref-table"]
+notes = "Isartor PDF/A-1b test suite: isartor-6-4-t01-fail-a.pdf"
+
+[[file]]
+id = "public/isartor-6-5-2-t01-fail-a"
+path = "conformance/.corpora/isartor/isartor-6-5-2-t01-fail-a.pdf"
+tier = "public"
+sha256 = "b915ff4647289e42413899c7311a5ef59a9198ae86b751b49b8c16ef3b1ffc09"
+source_url = "https://corpora.openpreservation.org/veraPDF/isartor-pdfa-2008-08-13.zip#Isartor%20testsuite/PDFA-1b/6.5%20Annotations/6.5.2%20Annotation%20types/isartor-6-5-2-t01-fail-a.pdf"
+license = "Isartor Test Suite Terms (PDF Association; local validation only, not redistributed)"
+tags = ["annot-3d", "device-rgb", "extgstate", "flate", "form-xobject", "image-raw", "outlines", "xref-table"]
+notes = "Isartor PDF/A-1b test suite: isartor-6-5-2-t01-fail-a.pdf"
+
+[[file]]
+id = "public/isartor-6-6-1-t01-fail-a"
+path = "conformance/.corpora/isartor/isartor-6-6-1-t01-fail-a.pdf"
+tier = "public"
+sha256 = "9d7e2052efcb955b7552ff5c170b91e8e79716be7eb01eb6c3e76c939b3848b8"
+source_url = "https://corpora.openpreservation.org/veraPDF/isartor-pdfa-2008-08-13.zip#Isartor%20testsuite/PDFA-1b/6.6%20Actions/6.6.1%20General/isartor-6-6-1-t01-fail-a.pdf"
+license = "Isartor Test Suite Terms (PDF Association; local validation only, not redistributed)"
+tags = ["annot-appearance", "flate", "lab", "launch-action", "links", "outlines", "xref-table"]
+notes = "Isartor PDF/A-1b test suite: isartor-6-6-1-t01-fail-a.pdf"
+
+[[file]]
+id = "public/govdocs1-000009"
+path = "conformance/.corpora/govdocs1/000009.pdf"
+tier = "public"
+sha256 = "3fcfd899850be006b2d6616f8161e49479bc41424fa80e404f41233b77256ff3"
+source_url = "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles/000.zip#000/000009.pdf"
+license = "US-Gov-Public-Domain (Digital Corpora GovDocs1)"
+tags = ["cff", "device-rgb", "extgstate", "flate", "icc", "incremental-update", "outlines", "path-stroke", "standard14", "text", "tounicode", "type1", "xref-table"]
+notes = "Digital Corpora GovDocs1 US Government Public Domain sample (000/000009.pdf)"
+
+[[file]]
+id = "public/govdocs1-000010"
+path = "conformance/.corpora/govdocs1/000010.pdf"
+tier = "public"
+sha256 = "7832f844839ed04e2979bc565642f36bf76e1682137071f0786d4c7418bf81d7"
+source_url = "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles/000.zip#000/000010.pdf"
+license = "US-Gov-Public-Domain (Digital Corpora GovDocs1)"
+tags = ["device-rgb", "extgstate", "flate", "icc", "incremental-update", "path-fill", "path-stroke", "text", "truetype", "xref-table"]
+notes = "Digital Corpora GovDocs1 US Government Public Domain sample (000/000010.pdf)"
+
+[[file]]
+id = "public/govdocs1-000011"
+path = "conformance/.corpora/govdocs1/000011.pdf"
+tier = "public"
+sha256 = "44d4296ee6750f96a34455cf5d6d6e0a574ffe1419928780b5d2fddea0af3778"
+source_url = "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles/000.zip#000/000011.pdf"
+license = "US-Gov-Public-Domain (Digital Corpora GovDocs1)"
+tags = ["extgstate", "flate", "incremental-update", "path-stroke", "standard14", "text", "tounicode", "truetype", "type1", "xref-table"]
+notes = "Digital Corpora GovDocs1 US Government Public Domain sample (000/000011.pdf)"
+
+[[file]]
+id = "public/govdocs1-000012"
+path = "conformance/.corpora/govdocs1/000012.pdf"
+tier = "public"
+sha256 = "1138e868dc3e44bd3f1dafd60ff3ed0d14a42ab1b17964ac475edac46789b5d0"
+source_url = "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles/000.zip#000/000012.pdf"
+license = "US-Gov-Public-Domain (Digital Corpora GovDocs1)"
+tags = ["clip", "device-gray", "device-rgb", "extgstate", "flate", "icc", "image-mask", "incremental-update", "path-fill", "standard14", "text", "tiling-pattern", "truetype", "xref-table"]
+notes = "Digital Corpora GovDocs1 US Government Public Domain sample (000/000012.pdf)"
+
+[[file]]
+id = "public/govdocs1-000013"
+path = "conformance/.corpora/govdocs1/000013.pdf"
+tier = "public"
+sha256 = "76c4dfb49667db90af7acdfba9e1d366fe14c4af6197d9f1daacb39a6511d0a1"
+source_url = "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles/000.zip#000/000013.pdf"
+license = "US-Gov-Public-Domain (Digital Corpora GovDocs1)"
+tags = ["cff", "device-gray", "extgstate", "flate", "path-stroke", "standard14", "text", "type1", "xref-table"]
+notes = "Digital Corpora GovDocs1 US Government Public Domain sample (000/000013.pdf)"
+
+[[file]]
+id = "public/govdocs1-000015"
+path = "conformance/.corpora/govdocs1/000015.pdf"
+tier = "public"
+sha256 = "eca0f217f9fdbc5f9509894e45b247dc4cb611f534832bd368f791f4bd14796b"
+source_url = "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles/000.zip#000/000015.pdf"
+license = "US-Gov-Public-Domain (Digital Corpora GovDocs1)"
+tags = ["cff", "device-gray", "extgstate", "flate", "links", "path-stroke", "text", "tounicode", "type1", "xref-table"]
+notes = "Digital Corpora GovDocs1 US Government Public Domain sample (000/000015.pdf)"
+

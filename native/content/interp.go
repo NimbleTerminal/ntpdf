@@ -363,6 +363,72 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 		return nil
 	}
 
+	// ISO 32000-2 §11.7.4.4: Combined fill-and-stroke operators (B, B*, b, b*)
+	// act as an implicit non-isolated knockout group so semi-transparent strokes
+	// knock out the fill along the border rather than double-blending over it.
+	emitFillAndStroke := func(rule displaylist.FillRule, span displaylist.SourceSpan) error {
+		if gs.strokeAlpha >= 0.999 && (gs.blend == "" || gs.blend == displaylist.BlendNormal) && gs.softMask == nil {
+			if err := emitFill(rule, span); err != nil {
+				return err
+			}
+			return emitStroke(span)
+		}
+		if err := it.requireFeature(native.FeaturePathFill); err != nil {
+			return err
+		}
+		if rule == displaylist.FillEvenOdd {
+			if err := it.requireFeature(native.FeaturePathEvenOdd); err != nil {
+				return err
+			}
+		}
+		if err := it.requireFeature(native.FeaturePathStroke); err != nil {
+			return err
+		}
+		if len(curPath.Verbs) == 0 {
+			return nil
+		}
+		sub := []displaylist.Item{
+			{
+				Kind:   displaylist.ItemFillPath,
+				Source: span,
+				Fill: &displaylist.FillPath{
+					Path:  clonePath(curPath),
+					Rule:  rule,
+					CTM:   gs.ctm,
+					Paint: gs.currentFillPaint(),
+					Blend: displaylist.BlendNormal,
+					AIS:   gs.ais,
+				},
+			},
+			{
+				Kind:   displaylist.ItemStrokePath,
+				Source: span,
+				Stroke: &displaylist.StrokePath{
+					Path:   clonePath(curPath),
+					Stroke: gs.stroke,
+					CTM:    gs.ctm,
+					Paint:  gs.currentStrokePaint(),
+					Blend:  displaylist.BlendNormal,
+					AIS:    gs.ais,
+				},
+			},
+		}
+		items = append(items, displaylist.Item{
+			Kind:   displaylist.ItemGroup,
+			Source: span,
+			Group: &displaylist.Group{
+				Isolated: false,
+				Knockout: true,
+				Alpha:    1.0,
+				Blend:    gs.blend,
+				AIS:      gs.ais,
+				SoftMask: gs.softMask,
+				Items:    sub,
+			},
+		})
+		return nil
+	}
+
 	for {
 		if it.opCount&4095 == 0 && it.ctx != nil {
 			if err := it.ctx.Err(); err != nil {
@@ -680,19 +746,13 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return finishPath(span)
 
 			case "B":
-				if err := emitFill(displaylist.FillNonZero, span); err != nil {
-					return err
-				}
-				if err := emitStroke(span); err != nil {
+				if err := emitFillAndStroke(displaylist.FillNonZero, span); err != nil {
 					return err
 				}
 				return finishPath(span)
 
 			case "B*":
-				if err := emitFill(displaylist.FillEvenOdd, span); err != nil {
-					return err
-				}
-				if err := emitStroke(span); err != nil {
+				if err := emitFillAndStroke(displaylist.FillEvenOdd, span); err != nil {
 					return err
 				}
 				return finishPath(span)
@@ -701,10 +761,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				if hasCurPt {
 					curPath.Close()
 				}
-				if err := emitFill(displaylist.FillNonZero, span); err != nil {
-					return err
-				}
-				if err := emitStroke(span); err != nil {
+				if err := emitFillAndStroke(displaylist.FillNonZero, span); err != nil {
 					return err
 				}
 				return finishPath(span)
@@ -713,10 +770,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				if hasCurPt {
 					curPath.Close()
 				}
-				if err := emitFill(displaylist.FillEvenOdd, span); err != nil {
-					return err
-				}
-				if err := emitStroke(span); err != nil {
+				if err := emitFillAndStroke(displaylist.FillEvenOdd, span); err != nil {
 					return err
 				}
 				return finishPath(span)

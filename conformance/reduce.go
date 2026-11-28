@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"nimbleterminal.dev/ntpdf/native"
 )
@@ -143,9 +144,10 @@ func failureSignature(ctx context.Context, data []byte, pageNum int, oracle *Ora
 		probeOracle.ExpectedDir = oracle.ExpectedDir
 	}
 	fres := evaluateFile(ctx, entry, data, RunConfig{
-		Profile:    profile,
-		Thresholds: DefaultThresholds(),
-		Oracle:     probeOracle,
+		Profile:     profile,
+		Thresholds:  DefaultThresholds(),
+		Oracle:      probeOracle,
+		PageTimeout: 15 * time.Second,
 	})
 	if pageNum < 1 || pageNum > len(fres.Pages) {
 		if len(fres.Pages) > 0 {
@@ -153,7 +155,24 @@ func failureSignature(ctx context.Context, data []byte, pageNum int, oracle *Ora
 		}
 		return ""
 	}
-	return fres.Pages[pageNum-1].Label
+	pr := fres.Pages[pageNum-1]
+	if !fres.StructurePass && fres.StructureDecline == "" {
+		return "STRUCT_ERR"
+	}
+	if pr.Outcome == OutcomeError {
+		head := pr.Detail
+		if len(head) > 32 {
+			head = head[:32]
+		}
+		return "ERROR:" + head
+	}
+	if pr.Outcome == OutcomeDiff {
+		if len(pr.TextDiffs) > 0 {
+			return "DIFF:text"
+		}
+		return "DIFF:pixel"
+	}
+	return pr.Label
 }
 
 func parseRawObjects(data []byte) ([]rawPDFObj, int, bool) {

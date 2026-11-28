@@ -375,6 +375,10 @@ func (it *interpreter) synthesizeWidgetAppearance(ad cos.Dict, rect displaylist.
 		daStr, rect.X0+2.0, baselineY, escaped)
 
 	gs := defaultGraphicsState()
+	it.xobjectStack = append(it.xobjectStack, "Annot:WidgetTx")
+	defer func() {
+		it.xobjectStack = it.xobjectStack[:len(it.xobjectStack)-1]
+	}()
 	return it.runStream(0, []byte(synth), drRes, gs, 1)
 }
 

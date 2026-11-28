@@ -37,7 +37,7 @@ import (
 
 // PDFiumOracleVersion identifies the exact PDFium WASM engine + oracle schema
 // version used for disk-cache keys.
-const PDFiumOracleVersion = "pdfium-8111-v3"
+const PDFiumOracleVersion = "pdfium-8111-v4"
 
 // StandardDPIs are the fixed resolutions rendered for every page in the harness.
 var StandardDPIs = []int{72, 150}
@@ -138,8 +138,9 @@ func (o *Oracle) Evaluate(ctx context.Context, entry CorpusEntry, data []byte) (
 // (used by `ntpdf-conform show` and `calibrate`).
 func RenderSingleDPI(ctx context.Context, name string, data []byte, pageNum, dpi int) (*image.RGBA, error) {
 	bg := color.RGBA{R: 255, G: 255, B: 255, A: 255}
-	hasVisualAnnots := bytes.Contains(data, []byte("/Annots")) &&
-		(bytes.Contains(data, []byte("/AP")) || bytes.Contains(data, []byte("/Widget")))
+	hasVisualAnnots := bytes.Contains(data, []byte("/Annots")) ||
+		bytes.Contains(data, []byte("/AcroForm")) ||
+		bytes.Contains(data, []byte("/ObjStm"))
 
 	if !hasVisualAnnots {
 		// Try ntpdf's public DefaultRendererFactoryWithLimits first ("the same API users call").
@@ -379,8 +380,9 @@ func evaluatePDFium(ctx context.Context, name string, data []byte, dpis []int) (
 			}
 		}
 
-		hasVisualAnnots := bytes.Contains(data, []byte("/Annots")) &&
-			(bytes.Contains(data, []byte("/AP")) || bytes.Contains(data, []byte("/Widget")))
+		hasVisualAnnots := bytes.Contains(data, []byte("/Annots")) ||
+			bytes.Contains(data, []byte("/AcroForm")) ||
+			bytes.Contains(data, []byte("/ObjStm"))
 
 		rasters := make(map[int]*image.RGBA, len(dpis))
 		for _, dpi := range dpis {

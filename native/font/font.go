@@ -70,8 +70,10 @@ type Font struct {
 
 	// Concrete font programs
 	face         *gtfont.Face
+	sfntMap      *sfntCharMap
 	rawCFF       *cff.CFF
 	cffNameToGID map[string]uint32
+	cffCIDToGID  map[uint32]uint32
 	type1        *Type1Font
 
 	// Type 3 fields
@@ -494,12 +496,17 @@ func loadEmbeddedProgram(ctx context.Context, f *cos.File, dd cos.Dict, out *Fon
 		if err != nil {
 			return err
 		}
-		face, err := gtfont.ParseTTF(bytes.NewReader(raw))
+		patched := ensureSFNTCmap(raw)
+		face, err := gtfont.ParseTTF(bytes.NewReader(patched))
 		if err != nil {
-			return fmt.Errorf("native/font: ParseTTF /FontFile2: %w", err)
+			if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+				return native.Decline(fmt.Sprintf("corrupt /FontFile2 stream: %v", err), native.FeatureBrokenXRef)
+			}
+			return nil
 		}
 		out.Kind = KindOutlineFace
 		out.face = face
+		out.sfntMap = parseSFNTCharMap(raw)
 		out.Embedded = true
 		out.Ref.UnitsPerEm = face.Upem()
 		return nil
@@ -524,12 +531,17 @@ func loadEmbeddedProgram(ctx context.Context, f *cos.File, dd cos.Dict, out *Fon
 		}
 		// Try OpenType SFNT first (when /Subtype is /OpenType or starts with OTTO / 0x00010000)
 		if len(raw) >= 4 && (bytes.HasPrefix(raw, []byte("OTTO")) || bytes.HasPrefix(raw, []byte{0, 1, 0, 0})) {
-			face, err := gtfont.ParseTTF(bytes.NewReader(raw))
+			patched := ensureSFNTCmap(raw)
+			face, err := gtfont.ParseTTF(bytes.NewReader(patched))
 			if err != nil {
-				return fmt.Errorf("native/font: ParseTTF OpenType /FontFile3: %w", err)
+				if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+					return native.Decline(fmt.Sprintf("corrupt OpenType /FontFile3: %v", err), native.FeatureBrokenXRef)
+				}
+				return nil
 			}
 			out.Kind = KindOutlineFace
 			out.face = face
+			out.sfntMap = parseSFNTCharMap(raw)
 			out.Embedded = true
 			out.Ref.UnitsPerEm = face.Upem()
 			return nil
@@ -537,7 +549,10 @@ func loadEmbeddedProgram(ctx context.Context, f *cos.File, dd cos.Dict, out *Fon
 		// Raw CFF table (/Subtype /Type1C or /CIDFontType0C)
 		parsedCFF, err := cff.Parse(raw)
 		if err != nil {
-			return fmt.Errorf("native/font: cff.Parse /FontFile3: %w", err)
+			if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+				return native.Decline(fmt.Sprintf("corrupt CFF /FontFile3: %v", err), native.FeatureBrokenXRef)
+			}
+			return nil
 		}
 		nameMap := make(map[string]uint32, len(parsedCFF.Charstrings))
 		for gid := range parsedCFF.Charstrings {
@@ -548,11 +563,13 @@ func loadEmbeddedProgram(ctx context.Context, f *cos.File, dd cos.Dict, out *Fon
 				}
 			}
 		}
+		cidMap, cffUpem := parseCFFCIDInfo(raw, len(parsedCFF.Charstrings))
 		out.Kind = KindRawCFF
 		out.rawCFF = parsedCFF
 		out.cffNameToGID = nameMap
+		out.cffCIDToGID = cidMap
 		out.Embedded = true
-		out.Ref.UnitsPerEm = 1000
+		out.Ref.UnitsPerEm = uint16(max(1, int(cffUpem)))
 		return nil
 	}
 
@@ -762,8 +779,11 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 		}
 
 	case KindRawCFF:
+		if fn.CIDToGID == nil && fn.cffCIDToGID != nil {
+			gid = fn.cffCIDToGID[cid]
+		}
 		dg.GID = gid
-		dg.Upem = 1000
+		dg.Upem = float64(max(1, int(fn.Ref.UnitsPerEm)))
 		dg.Outline = extractRawCFFOutline(fn.rawCFF, gid)
 	}
 
@@ -850,28 +870,45 @@ func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
 		}
 		var gid gtfont.GID
 		found := false
-		if fn.Embedded && fn.Symbolic && !fn.HasEnc {
-			if g, ok := fn.face.NominalGlyph(rune(c)); ok {
+		// ISO 32000-2 §9.6.5.4: symbolic TrueType or TrueType subsets lacking a
+		// Unicode (3,1)/(0,*) cmap address glyphs via (3,0) Microsoft Symbol or
+		// (1,0) Macintosh Roman byte cmaps directly from character code c.
+		if fn.Embedded && ((fn.Symbolic && !fn.HasEnc) || (fn.sfntMap != nil && !fn.sfntMap.hasUnicode)) {
+			if g, ok := fn.sfntMap.lookupSym30(0xF000 + uint16(c)); ok {
+				gid, found = gtfont.GID(g), true
+			} else if g, ok := fn.sfntMap.lookupSym30(uint16(c)); ok {
+				gid, found = gtfont.GID(g), true
+			} else if g, ok := fn.sfntMap.lookupMac10(c); ok {
+				gid, found = gtfont.GID(g), true
+			} else if g, ok := fn.face.NominalGlyph(rune(c)); ok && g != 0 {
 				gid, found = g, true
-			} else if g, ok := fn.face.NominalGlyph(rune(0xF000 + int(c))); ok {
+			} else if g, ok := fn.face.NominalGlyph(rune(0xF000 + int(c))); ok && g != 0 {
 				gid, found = g, true
 			}
 		}
 		if !found && hasRune {
-			if g, ok := fn.face.NominalGlyph(r); ok {
+			if g, ok := fn.face.NominalGlyph(r); ok && g != 0 {
 				gid, found = g, true
 			}
 		}
 		if !found && dg.Unicode != "" {
 			for _, ur := range dg.Unicode {
-				if g, ok := fn.face.NominalGlyph(ur); ok {
+				if g, ok := fn.face.NominalGlyph(ur); ok && g != 0 {
 					gid, found = g, true
 					break
 				}
 			}
 		}
+		if !found && fn.Embedded && fn.sfntMap != nil {
+			if g, ok := fn.sfntMap.lookupSym30(0xF000 + uint16(c)); ok {
+				gid, found = gtfont.GID(g), true
+			} else if g, ok := fn.sfntMap.lookupSym30(uint16(c)); ok {
+				gid, found = gtfont.GID(g), true
+			} else if g, ok := fn.sfntMap.lookupMac10(c); ok {
+				gid, found = gtfont.GID(g), true
+			}
+		}
 		if !found && fn.Embedded {
-			// Direct character-code fallback when subset stripped Unicode cmap
 			gid = gtfont.GID(c)
 			found = true
 		}

@@ -181,6 +181,47 @@ func xyzToSRGBAdapted(x, y, z float64, wp [3]float64) (float32, float32, float32
 	return linearToSRGB(rl), linearToSRGB(gl), linearToSRGB(bl)
 }
 
+var srgbPrimaryInv = func() [9]float64 {
+	// Rec.709 / sRGB chromaticity primaries:
+	// R=(0.64, 0.33), G=(0.30, 0.60), B=(0.15, 0.06), normalized to Y=1.
+	a, b, c := 0.64/0.33, 0.30/0.60, 0.15/0.06
+	d, e, f := 1.0, 1.0, 1.0
+	g, h, i := 0.03/0.33, 0.10/0.60, 0.79/0.06
+	det := a*(e*i-f*h) - b*(d*i-f*g) + c*(d*h-e*g)
+	return [9]float64{
+		(e*i - f*h) / det, (c*h - b*i) / det, (b*f - c*e) / det,
+		(f*g - d*i) / det, (a*i - c*g) / det, (c*d - a*f) / det,
+		(d*h - e*g) / det, (b*g - a*h) / det, (a*e - b*d) / det,
+	}
+}()
+
+// xyzToSRGBWhitePoint maps CIE XYZ tristimulus values defined relative to diffuse
+// white point wp into sRGB using Rec.709/sRGB primaries adapted to wp (matching
+// PDFium / LittleCMS CalRGB & CalGray white-point adaptation).
+func xyzToSRGBWhitePoint(x, y, z float64, wp [3]float64) (float32, float32, float32) {
+	if wp[0] <= 0 || wp[1] <= 0 || wp[2] <= 0 {
+		wp = d65White
+	}
+	m := &srgbPrimaryInv
+	sw0 := m[0]*wp[0] + m[1]*wp[1] + m[2]*wp[2]
+	sw1 := m[3]*wp[0] + m[4]*wp[1] + m[5]*wp[2]
+	sw2 := m[6]*wp[0] + m[7]*wp[1] + m[8]*wp[2]
+	v0 := m[0]*x + m[1]*y + m[2]*z
+	v1 := m[3]*x + m[4]*y + m[5]*z
+	v2 := m[6]*x + m[7]*y + m[8]*z
+	var rl, gl, bl float64
+	if math.Abs(sw0) > 1e-9 {
+		rl = v0 / sw0
+	}
+	if math.Abs(sw1) > 1e-9 {
+		gl = v1 / sw1
+	}
+	if math.Abs(sw2) > 1e-9 {
+		bl = v2 / sw2
+	}
+	return linearToSRGB(rl), linearToSRGB(gl), linearToSRGB(bl)
+}
+
 func linearToSRGB(v float64) float32 {
 	if v <= 0 {
 		return 0
@@ -241,7 +282,7 @@ func (s *calGraySpace) ToSRGB(comps []float32) displaylist.Color {
 		a = clampF64(float64(comps[0]), 0, 1)
 	}
 	ag := math.Pow(a, s.gamma)
-	r, g, b := xyzToSRGBAdapted(s.wp[0]*ag, s.wp[1]*ag, s.wp[2]*ag, s.wp)
+	r, g, b := xyzToSRGBWhitePoint(s.wp[0]*ag, s.wp[1]*ag, s.wp[2]*ag, s.wp)
 	return displaylist.Color{R: r, G: g, B: b, Space: "CalGray", OrigComponents: slices.Clone(comps)}
 }
 
@@ -291,7 +332,7 @@ func (s *calRGBSpace) ToSRGB(comps []float32) displaylist.Color {
 	x := s.mat[0]*a + s.mat[3]*b + s.mat[6]*c
 	y := s.mat[1]*a + s.mat[4]*b + s.mat[7]*c
 	z := s.mat[2]*a + s.mat[5]*b + s.mat[8]*c
-	sr, sg, sb := xyzToSRGBAdapted(x, y, z, s.wp)
+	sr, sg, sb := xyzToSRGBWhitePoint(x, y, z, s.wp)
 	return displaylist.Color{R: sr, G: sg, B: sb, Space: "CalRGB", OrigComponents: slices.Clone(comps)}
 }
 

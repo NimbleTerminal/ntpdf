@@ -32,6 +32,35 @@ read nor copied.)*
   (`https://commons.wikimedia.org/wiki/File:Example.pdf#Licensing`), licensed
   under **AGPL-3.0** as a standalone test document (not linked into library
   binaries).
+- `conformance/regress/*.pdf` — Minimized single/few-page regression reproducers
+  produced by `ntpdf-conform reduce` exclusively from permissively licensed
+  inputs:
+  - `regress-alphatrans-p1-57ab63448296.pdf`,
+    `regress-annotation-tx-p1-72b67c83631e.pdf` — Minimized from
+    `mozilla/pdf.js` (`test/pdfs/`), **Apache License 2.0**.
+  - `regress-000010-p2-42d6abcc063f.pdf` — Minimized from Digital Corpora
+    `GovDocs1` (`000.zip`), **US Government Public Domain**.
+
+## Out-of-Tree Public Conformance Corpora (`conformance/.corpora/`)
+
+`conformance/corpus.toml` and `conformance/scripts/fetch-public.sh` (`go run
+./conformance/cmd/ntpdf-conform fetch`) download and SHA-256 verify 36 external
+PDF test documents into the gitignored `conformance/.corpora/` directory (never
+committed to this repository):
+
+- **`veraPDF/veraPDF-corpus`** (`https://github.com/veraPDF/veraPDF-corpus`) —
+  **Mozilla Public License 2.0 (MPL-2.0)** (12 PDF/A-1b & PDF/A-2b test files).
+- **`mozilla/pdf.js`** (`https://github.com/mozilla/pdf.js/tree/master/test/pdfs`) —
+  **Apache License 2.0** (12 test files).
+- **`Isartor PDF/A-1b Test Suite`**
+  (`https://corpora.openpreservation.org/veraPDF/isartor-pdfa-2008-08-13.zip`,
+  hosted by the Open Preservation Foundation) — Copyright Isartor Test Suite
+  consortium (free to use for PDF/A validation; fetched locally out-of-tree only
+  and excluded from `conformance/regress/`).
+- **`Digital Corpora GovDocs1`**
+  (`https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles/000.zip`) —
+  **US Government Public Domain** (6 documents fetched via HTTP `Range` ZIP
+  extraction).
 
 ---
 

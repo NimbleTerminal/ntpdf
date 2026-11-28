@@ -101,8 +101,16 @@ func GenerateAll(repoRoot string) (*conformance.Manifest, error) {
 		})
 	}
 
-	manifest := &conformance.Manifest{Entries: entries}
 	manifestPath := filepath.Join(repoRoot, "conformance", "corpus.toml")
+	if existing, err := conformance.LoadManifest(manifestPath); err == nil {
+		for _, e := range existing.Entries {
+			if e.Tier != conformance.TierMicro {
+				entries = append(entries, e)
+			}
+		}
+	}
+
+	manifest := &conformance.Manifest{Entries: entries}
 	if err := os.WriteFile(manifestPath, []byte(conformance.FormatManifestTOML(manifest)), 0o644); err != nil {
 		return nil, err
 	}

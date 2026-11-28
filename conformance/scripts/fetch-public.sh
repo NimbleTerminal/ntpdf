@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch and hash-verify public PDF conformance corpora into conformance/.corpora/
+# Fetch and SHA-256 verify public PDF conformance corpora into conformance/.corpora/
 # (never committed to git).
 #
 # Checked licences of upstream public suites:
@@ -7,15 +7,15 @@
 #     (https://github.com/mozilla/pdf.js/blob/master/LICENSE)
 #   - veraPDF PDF/A-1b & PDF/A-2b test corpus: Dual GPLv3+ / MPL-2.0
 #     (https://github.com/veraPDF/veraPDF-corpus/blob/staging/LICENSE.MPL — used under MPL-2.0 as unmodified external test inputs)
-#   - Isartor PDF/A-1b test suite: Creative Commons Attribution / PDF Association public test suite
+#   - Isartor PDF/A-1b test suite: PDF Association Isartor Test Suite Terms
+#     (https://pdfa.org/resource/isartor-test-suite/ — local validation only, never redistributed)
 #   - Digital Corpora GovDocs1 sample: US Government Public Domain
+#     (https://digitalcorpora.org/corpora/files/)
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-DEST_DIR="${ROOT_DIR}/conformance/.corpora"
-mkdir -p "${DEST_DIR}"
+cd "${ROOT_DIR}"
+mkdir -p "${ROOT_DIR}/conformance/.corpora"
 
-echo "Public corpus directory: ${DEST_DIR}"
-echo "To populate hash-verified public entries listed as tier = \"public\" in conformance/corpus.toml,"
-echo "run: go run ./conformance/cmd/ntpdf-conform fetch"
+exec go run ./conformance/cmd/ntpdf-conform fetch

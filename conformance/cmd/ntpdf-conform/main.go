@@ -7,14 +7,19 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
+	"compress/flate"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -318,7 +323,8 @@ func cmdFetch(_ []string) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 60 * time.Second}
+	zipCache := make(map[string][]byte)
 	fetched := 0
 	for _, e := range manifest.Entries {
 		if e.Tier != conformance.TierPublic || !strings.HasPrefix(e.SourceURL, "https://") {
@@ -328,18 +334,82 @@ func cmdFetch(_ []string) error {
 		if _, err := conformance.ReadEntryBytes(root, e); err == nil {
 			continue
 		}
-		resp, err := client.Get(e.SourceURL)
-		if err != nil {
-			return fmt.Errorf("fetch %s: %w", e.ID, err)
+
+		baseURL := e.SourceURL
+		memberName := ""
+		if idx := strings.IndexByte(e.SourceURL, '#'); idx > 0 {
+			baseURL = e.SourceURL[:idx]
+			unesc, uerr := url.PathUnescape(e.SourceURL[idx+1:])
+			if uerr != nil {
+				return fmt.Errorf("fetch %s fragment: %w", e.ID, uerr)
+			}
+			memberName = unesc
 		}
-		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		resp.Body.Close()
-		if rerr != nil {
-			return rerr
+
+		var body []byte
+		if memberName != "" {
+			// Try fast HTTP Range ZIP member extraction first (for large archives like GovDocs1 000.zip)
+			rbody, rerr := fetchRemoteZipMemberRange(client, baseURL, memberName)
+			if rerr == nil {
+				body = rbody
+			} else {
+				rawZip, ok := zipCache[baseURL]
+				if !ok {
+					resp, gerr := client.Get(baseURL)
+					if gerr != nil {
+						return fmt.Errorf("fetch archive %s: %w", e.ID, gerr)
+					}
+					zbytes, ierr := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+					resp.Body.Close()
+					if ierr != nil {
+						return ierr
+					}
+					if resp.StatusCode != http.StatusOK {
+						return fmt.Errorf("fetch archive %s: HTTP %d", e.ID, resp.StatusCode)
+					}
+					rawZip = zbytes
+					zipCache[baseURL] = rawZip
+				}
+				zr, zerr := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
+				if zerr != nil {
+					return fmt.Errorf("open zip %s: %w", e.ID, zerr)
+				}
+				found := false
+				for _, zf := range zr.File {
+					if zf.Name == memberName {
+						rc, oerr := zf.Open()
+						if oerr != nil {
+							return oerr
+						}
+						body, err = io.ReadAll(io.LimitReader(rc, 64<<20))
+						rc.Close()
+						if err != nil {
+							return err
+						}
+						found = true
+						break
+					}
+				}
+				if !found {
+					return fmt.Errorf("fetch %s: zip member %q not found", e.ID, memberName)
+				}
+			}
+		} else {
+			resp, gerr := client.Get(baseURL)
+			if gerr != nil {
+				return fmt.Errorf("fetch %s: %w", e.ID, gerr)
+			}
+			var rerr error
+			body, rerr = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+			resp.Body.Close()
+			if rerr != nil {
+				return rerr
+			}
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("fetch %s: HTTP %d", e.ID, resp.StatusCode)
+			}
 		}
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("fetch %s: HTTP %d", e.ID, resp.StatusCode)
-		}
+
 		sum := sha256.Sum256(body)
 		got := hex.EncodeToString(sum[:])
 		if !strings.EqualFold(got, e.SHA256) {
@@ -356,4 +426,94 @@ func cmdFetch(_ []string) error {
 	}
 	fmt.Printf("Fetch complete (%d new public files downloaded)\n", fetched)
 	return nil
+}
+
+func fetchRemoteZipMemberRange(client *http.Client, zipURL, member string) ([]byte, error) {
+	headReq, err := http.NewRequest(http.MethodHead, zipURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	headResp, err := client.Do(headReq)
+	if err != nil {
+		return nil, err
+	}
+	headResp.Body.Close()
+	total := headResp.ContentLength
+	if total <= 22 {
+		return nil, fmt.Errorf("missing Content-Length")
+	}
+	getRange := func(start, end int64) ([]byte, error) {
+		req, rerr := http.NewRequest(http.MethodGet, zipURL, nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		resp, derr := client.Do(req)
+		if derr != nil {
+			return nil, derr
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusPartialContent {
+			return nil, fmt.Errorf("HTTP %d (no Range support)", resp.StatusCode)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	}
+
+	tailLen := min(total, int64(262144))
+	tail, err := getRange(total-tailLen, total-1)
+	if err != nil {
+		return nil, err
+	}
+	eocd := bytes.LastIndex(tail, []byte{'P', 'K', 0x05, 0x06})
+	if eocd < 0 || eocd+22 > len(tail) {
+		return nil, fmt.Errorf("EOCD not found")
+	}
+	cdSize := int64(binary.LittleEndian.Uint32(tail[eocd+12 : eocd+16]))
+	cdOff := int64(binary.LittleEndian.Uint32(tail[eocd+16 : eocd+20]))
+	cd, err := getRange(cdOff, cdOff+cdSize-1)
+	if err != nil {
+		return nil, err
+	}
+	pos := 0
+	for pos+46 <= len(cd) {
+		if !bytes.Equal(cd[pos:pos+4], []byte{'P', 'K', 0x01, 0x02}) {
+			break
+		}
+		method := binary.LittleEndian.Uint16(cd[pos+10 : pos+12])
+		compSize := int64(binary.LittleEndian.Uint32(cd[pos+20 : pos+24]))
+		uncompSize := int64(binary.LittleEndian.Uint32(cd[pos+24 : pos+28]))
+		fnLen := int(binary.LittleEndian.Uint16(cd[pos+28 : pos+30]))
+		exLen := int(binary.LittleEndian.Uint16(cd[pos+30 : pos+32]))
+		cmLen := int(binary.LittleEndian.Uint16(cd[pos+32 : pos+34]))
+		lhOff := int64(binary.LittleEndian.Uint32(cd[pos+42 : pos+46]))
+		if pos+46+fnLen > len(cd) {
+			break
+		}
+		name := string(cd[pos+46 : pos+46+fnLen])
+		pos += 46 + fnLen + exLen + cmLen
+		if name != member {
+			continue
+		}
+		chunk, cerr := getRange(lhOff, min(total-1, lhOff+30+512+compSize))
+		if cerr != nil || len(chunk) < 30 || !bytes.Equal(chunk[:4], []byte{'P', 'K', 0x03, 0x04}) {
+			return nil, fmt.Errorf("invalid local header")
+		}
+		lfn := int(binary.LittleEndian.Uint16(chunk[26:28]))
+		lex := int(binary.LittleEndian.Uint16(chunk[28:30]))
+		start := 30 + lfn + lex
+		if int64(start)+compSize > int64(len(chunk)) {
+			return nil, fmt.Errorf("short payload chunk")
+		}
+		raw := chunk[start : int64(start)+compSize]
+		if method == 0 {
+			return raw, nil
+		}
+		if method == 8 {
+			fr := flate.NewReader(bytes.NewReader(raw))
+			defer fr.Close()
+			return io.ReadAll(io.LimitReader(fr, uncompSize+1024))
+		}
+		return nil, fmt.Errorf("unsupported zip method %d", method)
+	}
+	return nil, fmt.Errorf("member %q not found", member)
 }

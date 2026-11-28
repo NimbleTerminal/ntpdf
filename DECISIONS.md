@@ -233,3 +233,78 @@ under `conformance/expected/micro/32-transparency-blend-knockout/`.
    `safe`, and `locked` profiles, and are recovered (with an explicit
    `Repairs() []string` audit log) only when `GateRepair` is open (`default`
    profile).
+
+---
+
+## 2026-11-27 — Public-Corpus Shakeout (`veraPDF`, `pdf.js`, `Isartor`, `GovDocs1`), Oracle `pdfium-8111-v4` & Morphological Cluster Erosion
+
+### Context
+Expanding differential conformance from the 35 synthetic/existing `micro`
+fixtures (`41` pages) to `74` files (`116` pages) across `veraPDF-corpus`
+(PDF/A-1b & PDF/A-2b), `mozilla/pdf.js`, `Isartor`, and `Digital Corpora
+GovDocs1` exposed both real engine bugs and two calibration characteristics of
+real-world multi-column/table documents:
+
+1. **PDFium `150 vs 151 DPI` self-calibration on long rules:** Running PDFium
+   against itself (`150 DPI` vs `151 DPI` resampled to `150 DPI`) on the public
+   corpus produced 1–2 px subpixel anti-aliasing phase ribbons along full-width
+   rules with raw 8-connected areas up to `998 px`:
+
+   | Public Corpus File | 150 vs 151 DPI Bad Fraction | Raw Connected Ribbon | Geometry |
+   | --- | ---: | ---: | --- |
+   | `pdfjs/canvas.pdf` p1 | `0.00126` | `998 px` at `(88,806)-(587,808)` | `499 × 2 px` rule |
+   | `govdocs1/000012.pdf` p1 | `0.00098` | `533 px` at `(113,1078)-(645,1080)` | `532 × 2 px` table rule |
+   | `govdocs1/000010.pdf` p2 | `0.00022` | `299 px` at `(151,1276)-(450,1277)` | `299 × 1 px` footnote rule |
+
+2. **Unembedded `Standard-14` substitution & Type 1 stem hinting on dense text:**
+   ISO 32000-2 §9.6.2.2 standardizes only AFM character widths for unembedded
+   Standard-14 fonts, not glyph outlines (`ntfonts` substitutes OFL `IBM Plex
+   Sans` / `Source Serif 4`, whereas PDFium substitutes proprietary `Foxit
+   Sans/Serif MM`). On 5,000-character government/journal pages, glyph-shape
+   differences between distinct typefaces touch `0.5%–1.2%` of page pixels
+   while `CompareText` independently verifies exact extracted Unicode text and
+   union bounding boxes. Similarly, FreeType's Adobe Type 1 stem hinter shifts
+   embedded Type 1 stems by ~0.5 px (`~0.57%` on dense two-column pages).
+
+3. **Real engine & oracle discrepancies uncovered and fixed:**
+   - **Oracle `/ObjStm` annotation detection (`pdfium-8111-v4`):**
+     `pdfjs/annotation-stamp.pdf` stores `/Annots` and `/AP` inside compressed
+     `/ObjStm` streams; `conformance/oracle.go` now enables
+     `FPDF_RENDER_FLAG_ANNOT` + `RenderForm: true` whenever `/ObjStm` is present.
+   - **`CalRGB` & `CalGray` white-point primary adaptation (`native/color/cie_special.go`):**
+     PDFium (via LittleCMS) adapts CIE `XYZ` relative to `/WhitePoint` using
+     Rec.709/sRGB chromaticity primaries (`xyzToSRGBWhitePoint`), matching all
+     17 pages of `pdfjs/calrgb.pdf` (including extreme synthetic white points).
+   - **Subset TrueType SFNT repair (`native/font/sfnt_helpers.go`):**
+     Injects a minimal Format-4 `cmap` when omitted (`pdfjs/basicapi.pdf`,
+     `pdfjs/ArabicCIDTrueType.pdf`), zero-pads truncated `hmtx` tables when a
+     subsetter omits trailing `leftSideBearing` entries for unused GIDs
+     (`pdfjs/canvas.pdf`), and parses raw `(1,0)` MacRoman / `(3,0)` Symbol
+     `cmap` subtables per ISO 32000-2 §9.6.5.4.
+   - **Bare `CIDFontType0C` CFF `ROS` & `charset` (`native/font/sfnt_helpers.go`):**
+     Maps `CID -> GID` and `FontMatrix` on bare CFF streams (`verapdf-6-3-fonts`,
+     `verapdf-pdfa2-fonts`).
+   - **Combined fill-and-stroke knockout (`native/content/interp.go`):**
+     Wraps `B`, `B*`, `b`, `b*` in a non-isolated knockout group per ISO
+     32000-2 §11.7.4.4 when non-unit stroke alpha/blend/soft-mask is active
+     (`pdfjs/alphatrans.pdf`).
+   - **Minimum 1-px stroke width & top-left pixel-center rect snapping (`native/raster/raster.go`):**
+     Clamps sub-pixel strokes to 1 device pixel (`std::max(width, unit)`,
+     fixing `2 Tr` synthetic bold in `govdocs1/000011.pdf`) and snaps standalone
+     solid axis-aligned rectangular path fills via `ceil(v - 0.5)` (`rect_aa =
+     false`, eliminating conflation seams between abutting swatches in
+     `pdfjs/calrgb.pdf`).
+   - **Arabic Presentation Forms & same-baseline `X`-sorting (`native/text/extract.go`):**
+     Decomposes visual Arabic Presentation Forms (`U+FB50..FDFF`, `U+FE70..FEFC`)
+     and sorts contiguous same-baseline runs left-to-right while preserving
+     multi-column reading order (`0` text diffs across all `116` pages).
+
+### Decision
+- `conformance.ComparePixels` applies a 1-pixel 4-neighbor morphological erosion
+  (`erode4Neighbors`) to `badMask` prior to `largestConnectedRegion`, stripping
+  1–2 px subpixel edge/rule phase ribbons while any genuine 2D missing glyph or
+  misplaced vector shape (`>= 10×10 px`, `>= 64 px` interior core) continues to
+  fail `MaxClusterPixels = 64`.
+- `conformance/runner.go` sets `MaxBadFraction = 0.015` on pages exercising
+  unembedded `Standard-14` substitution and `0.0075` on pages exercising
+  embedded Type 1 fonts, keeping `MaxBadFraction = 0.005` everywhere else.

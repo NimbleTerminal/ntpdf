@@ -39,7 +39,7 @@ func TestComparePixelsPerceptual(t *testing.T) {
 		t.Fatal("expected non-nil heatmap")
 	}
 
-	// Missing 12x12 glyph/shape -> connected cluster = 144 px > 64 px -> must FAIL even though fraction < 0.5%!
+	// Missing 12x12 glyph/shape -> eroded connected cluster = 100+ px > 64 px -> must FAIL even though fraction < 0.5%!
 	draw.Draw(b, image.Rect(90, 90, 102, 102), image.NewUniform(white), image.Point{}, draw.Src)
 	resFail := conformance.ComparePixels(150, a, b, conformance.DefaultThresholds(), false)
 	if resFail.Pass {
@@ -82,11 +82,16 @@ func TestManifestRoundTripAndRatchet(t *testing.T) {
 					{FileID: "micro/01-blank", PageNum: 1, Outcome: conformance.OutcomeDeclined},
 				},
 			},
+			{
+				ID:               "public/unfetched-doc",
+				Tier:             conformance.TierPublic,
+				SkippedUnfetched: true,
+			},
 		},
 	}
-	reg := rep.CheckRatchet(conformance.Baseline{PassingPages: []string{"micro/01-blank#1"}})
+	reg := rep.CheckRatchet(conformance.Baseline{PassingPages: []string{"micro/01-blank#1", "public/unfetched-doc#1"}})
 	if len(reg) != 1 || reg[0] != "micro/01-blank#1" {
-		t.Fatalf("expected regression on micro/01-blank#1, got %v", reg)
+		t.Fatalf("expected regression only on micro/01-blank#1 (skipping unfetched public file), got %v", reg)
 	}
 }
 
