@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/ascii85"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -484,22 +485,32 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			r = &pdfHexReader{r: r}
 		case "RunLengthDecode", "RL":
 			r = &pdfRunLengthReader{r: r}
-		case "DCTDecode", "DCT", "CCITTFaxDecode", "CCF":
+		case "DCTDecode", "DCT", "CCITTFaxDecode", "CCF", "JPXDecode", "JBIG2Decode":
 			w, wok := b.integer(d["Width"])
 			h, hok := b.integer(d["Height"])
 			if i != len(filters)-1 || !wok || !hok || w <= 0 || h <= 0 || w > b.maxPixels/h {
 				return errors.New("PDF encoded image exceeds pixel limit")
 			}
-			if name == "DCTDecode" || name == "DCT" {
-				cfg, err := jpeg.DecodeConfig(r)
+			br := &pdfBudgetReader{r: r, b: b}
+			switch name {
+			case "DCTDecode", "DCT":
+				cfg, err := jpeg.DecodeConfig(br)
 				if err != nil {
 					return err
 				}
 				if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width) > b.maxPixels/int64(cfg.Height) {
 					return errors.New("PDF JPEG exceeds pixel limit")
 				}
+			case "JPXDecode":
+				jw, jh, err := decodeJPXDimensions(br)
+				if err != nil {
+					return err
+				}
+				if jw <= 0 || jh <= 0 || jw > b.maxPixels/jh {
+					return errors.New("PDF JPX exceeds pixel limit")
+				}
 			}
-			_, err := io.Copy(io.Discard, &pdfBudgetReader{r: r, b: b})
+			_, err := io.Copy(io.Discard, br)
 			return err
 		default:
 			return fmt.Errorf("PDF filter %s cannot be safely budgeted", name)
@@ -747,3 +758,133 @@ func (p *pdfSyntax) xref(b *pdfStreamBudget) error {
 func pdfHasName(v any, name string) bool { n, ok := v.(pdfName); return ok && n == pdfName(name) }
 
 func pdfWord(v any, w string) bool { s, ok := v.(string); return ok && s == w }
+
+// decodeJPXDimensions parses the image grid dimensions from a JPEG 2000 Part 1
+// JP2 box container (`ihdr` box) or raw J2K codestream (`SOC` + `SIZ` marker)
+// using bounded header reads.
+func decodeJPXDimensions(r io.Reader) (int64, int64, error) {
+	var sig2 [2]byte
+	if _, err := io.ReadFull(r, sig2[:]); err != nil {
+		return 0, 0, fmt.Errorf("PDF JPX header: %w", err)
+	}
+	// Raw J2K codestream: SOC (0xFF4F) immediately followed by SIZ (0xFF51).
+	if sig2[0] == 0xFF && sig2[1] == 0x4F {
+		return decodeJ2KSIZ(r)
+	}
+	// JP2 box signature: 00 00 00 0C 6A 50 20 20 0D 0A 87 0A.
+	var sigRest [10]byte
+	if _, err := io.ReadFull(r, sigRest[:]); err != nil {
+		return 0, 0, fmt.Errorf("PDF JPX signature: %w", err)
+	}
+	wantRest := [10]byte{0x00, 0x0C, 'j', 'P', ' ', ' ', 0x0D, 0x0A, 0x87, 0x0A}
+	if sig2 != [2]byte{0x00, 0x00} || sigRest != wantRest {
+		return 0, 0, errors.New("invalid PDF JPX signature")
+	}
+
+	for boxIdx := 0; boxIdx < 64; boxIdx++ {
+		var hdr [8]byte
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return 0, 0, fmt.Errorf("PDF JPX box header: %w", err)
+		}
+		lbox := uint64(binary.BigEndian.Uint32(hdr[0:4]))
+		tbox := string(hdr[4:8])
+		hdrLen := uint64(8)
+		if lbox == 1 {
+			var xl [8]byte
+			if _, err := io.ReadFull(r, xl[:]); err != nil {
+				return 0, 0, fmt.Errorf("PDF JPX extended box header: %w", err)
+			}
+			lbox = binary.BigEndian.Uint64(xl[:])
+			hdrLen = 16
+		}
+		if lbox != 0 && lbox < hdrLen {
+			return 0, 0, errors.New("invalid PDF JPX box length")
+		}
+
+		switch tbox {
+		case "jp2h":
+			if lbox == 0 || lbox-hdrLen > 1<<20 {
+				return 0, 0, errors.New("invalid PDF JP2 header box size")
+			}
+			buf := make([]byte, int(lbox-hdrLen))
+			if _, err := io.ReadFull(r, buf); err != nil {
+				return 0, 0, fmt.Errorf("PDF JP2 header box: %w", err)
+			}
+			return parseJP2HeaderDimensions(buf)
+		case "jp2c":
+			var soc [2]byte
+			if _, err := io.ReadFull(r, soc[:]); err != nil {
+				return 0, 0, fmt.Errorf("PDF JPX codestream: %w", err)
+			}
+			if soc != [2]byte{0xFF, 0x4F} {
+				return 0, 0, errors.New("invalid PDF JPX codestream SOC")
+			}
+			return decodeJ2KSIZ(r)
+		default:
+			if lbox == 0 {
+				return 0, 0, errors.New("PDF JPX missing header before open-ended box")
+			}
+			if _, err := io.CopyN(io.Discard, r, int64(lbox-hdrLen)); err != nil {
+				return 0, 0, fmt.Errorf("PDF JPX box skip: %w", err)
+			}
+		}
+	}
+	return 0, 0, errors.New("PDF JPX exceeded box limit without header")
+}
+
+func decodeJ2KSIZ(r io.Reader) (int64, int64, error) {
+	var buf [22]byte
+	if _, err := io.ReadFull(r, buf[:]); err != nil {
+		return 0, 0, fmt.Errorf("PDF JPX SIZ marker: %w", err)
+	}
+	if buf[0] != 0xFF || buf[1] != 0x51 {
+		return 0, 0, errors.New("PDF JPX missing SIZ marker after SOC")
+	}
+	lsiz := binary.BigEndian.Uint16(buf[2:4])
+	if lsiz < 41 {
+		return 0, 0, errors.New("invalid PDF JPX SIZ marker length")
+	}
+	xsiz := int64(binary.BigEndian.Uint32(buf[6:10]))
+	ysiz := int64(binary.BigEndian.Uint32(buf[10:14]))
+	xosiz := int64(binary.BigEndian.Uint32(buf[14:18]))
+	yosiz := int64(binary.BigEndian.Uint32(buf[18:22]))
+	if xsiz <= xosiz || ysiz <= yosiz {
+		return 0, 0, errors.New("invalid PDF JPX SIZ dimensions")
+	}
+	return xsiz - xosiz, ysiz - yosiz, nil
+}
+
+func parseJP2HeaderDimensions(data []byte) (int64, int64, error) {
+	pos := 0
+	for pos+8 <= len(data) {
+		lbox := uint64(binary.BigEndian.Uint32(data[pos : pos+4]))
+		tbox := string(data[pos+4 : pos+8])
+		hdrLen := uint64(8)
+		if lbox == 1 {
+			if pos+16 > len(data) {
+				return 0, 0, errors.New("truncated PDF JP2 sub-box")
+			}
+			lbox = binary.BigEndian.Uint64(data[pos+8 : pos+16])
+			hdrLen = 16
+		} else if lbox == 0 {
+			lbox = uint64(len(data) - pos)
+		}
+		if lbox < hdrLen || uint64(pos)+lbox > uint64(len(data)) {
+			return 0, 0, errors.New("invalid PDF JP2 sub-box length")
+		}
+		payload := data[pos+int(hdrLen) : pos+int(lbox)]
+		pos += int(lbox)
+		if tbox == "ihdr" {
+			if len(payload) < 14 {
+				return 0, 0, errors.New("invalid PDF JP2 ihdr length")
+			}
+			h := int64(binary.BigEndian.Uint32(payload[0:4]))
+			w := int64(binary.BigEndian.Uint32(payload[4:8]))
+			if w <= 0 || h <= 0 {
+				return 0, 0, errors.New("invalid PDF JP2 ihdr dimensions")
+			}
+			return w, h, nil
+		}
+	}
+	return 0, 0, errors.New("PDF JP2 header missing ihdr box")
+}

@@ -9,9 +9,10 @@
 //   - Declared stream lengths (including indirect integer lengths, rejecting
 //     ambiguous or duplicate definitions) verified against endstream boundaries.
 //   - Filter chains (FlateDecode, ASCII85Decode, ASCIIHexDecode,
-//     RunLengthDecode, DCTDecode, CCITTFaxDecode) decoded through per-stream
-//     (MaxStreamBytes) and whole-document (MaxInflatedBytes) byte budgets,
-//     plus pixel caps (MaxImagePixels) for image streams and PNG predictors.
+//     RunLengthDecode, DCTDecode, CCITTFaxDecode, JPXDecode, JBIG2Decode)
+//     decoded through per-stream (MaxStreamBytes) and whole-document
+//     (MaxInflatedBytes) byte budgets, plus pixel caps (MaxImagePixels) for
+//     image streams and PNG predictors.
 //   - Cross-reference tables, cross-reference streams, and object streams
 //     checked so that startxref, /Prev, /XRefStm, and object offsets cannot
 //     point inside strings, comments, or unvalidated streams.

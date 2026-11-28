@@ -6,6 +6,8 @@ import (
 	"encoding/ascii85"
 	"encoding/binary"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -718,5 +720,67 @@ func TestPageImagesBoundsFormXObjectDAG(t *testing.T) {
 	}
 	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
 		t.Fatalf("PageImages took %v on Form XObject DAG; expected bounded execution", elapsed)
+	}
+}
+
+func TestPDFJPXAndJBIG2ImageBudgeting(t *testing.T) {
+	// 1. Committed conformance JPX and JBIG2 fixtures must open and count images cleanly.
+	for _, name := range []string{"35-image-jpx.pdf", "34-image-jbig2.pdf"} {
+		raw, err := os.ReadFile(filepath.Join("..", "conformance", "testdata", "micro", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		doc, err := Open(raw, Limits{})
+		if err != nil {
+			t.Fatalf("Open(%s): %v", name, err)
+		}
+		if doc.NumPages() < 1 || doc.PageImages(1) < 1 {
+			t.Fatalf("Open(%s): pages=%d images=%d", name, doc.NumPages(), doc.PageImages(1))
+		}
+	}
+
+	// 2. Hostile JPX stream whose dictionary claims 4x4 while its J2K SIZ header
+	// claims 50000x50000 (2.5 GP > MaxImagePixels) must be rejected.
+	var siz bytes.Buffer
+	siz.Write([]byte{0xFF, 0x4F, 0xFF, 0x51})
+	_ = binary.Write(&siz, binary.BigEndian, uint16(41))    // Lsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint16(0))     // Rsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(50000)) // Xsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(50000)) // Ysiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(0))     // XOsiz
+	_ = binary.Write(&siz, binary.BigEndian, uint32(0))     // YOsiz
+	siz.Write(make([]byte, 41-20))
+	hostileJPX := pdfFile("1.5", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /Filter /JPXDecode /Length %d >>\nstream\n%s\nendstream", siz.Len(), siz.Bytes()),
+		"<< /Length 7 >>\nstream\n/Im1 Do\nendstream",
+	)
+	if _, err := Open(hostileJPX, Limits{MaxImagePixels: 1_000_000}); err == nil {
+		t.Fatal("expected oversized J2K SIZ dimensions inside JPXDecode to be rejected")
+	}
+
+	// 3. Hostile JP2 box container whose ihdr claims 50000x50000 must also be rejected.
+	var jp2 bytes.Buffer
+	jp2.Write([]byte{0x00, 0x00, 0x00, 0x0C, 'j', 'P', ' ', ' ', 0x0D, 0x0A, 0x87, 0x0A})
+	var ihdr bytes.Buffer
+	_ = binary.Write(&ihdr, binary.BigEndian, uint32(22))
+	ihdr.WriteString("ihdr")
+	_ = binary.Write(&ihdr, binary.BigEndian, uint32(50000)) // HEIGHT
+	_ = binary.Write(&ihdr, binary.BigEndian, uint32(50000)) // WIDTH
+	ihdr.Write(make([]byte, 6))
+	_ = binary.Write(&jp2, binary.BigEndian, uint32(8+ihdr.Len()))
+	jp2.WriteString("jp2h")
+	jp2.Write(ihdr.Bytes())
+	hostileJP2 := pdfFile("1.5", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /Filter /JPXDecode /Length %d >>\nstream\n%s\nendstream", jp2.Len(), jp2.Bytes()),
+		"<< /Length 7 >>\nstream\n/Im1 Do\nendstream",
+	)
+	if _, err := Open(hostileJP2, Limits{MaxImagePixels: 1_000_000}); err == nil {
+		t.Fatal("expected oversized JP2 ihdr dimensions inside JPXDecode to be rejected")
 	}
 }
