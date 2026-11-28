@@ -107,7 +107,7 @@ func (p *pdfSyntax) value(depth int) (any, error) {
 				if err != nil {
 					return nil, err
 				}
-				if _, duplicate := d[string(key)]; duplicate {
+				if _, duplicate := d[string(key)]; duplicate && isBudgetCriticalDictKey(string(key)) {
 					return nil, errors.New("ambiguous duplicate PDF dictionary key")
 				}
 				d[string(key)] = v
@@ -672,6 +672,28 @@ func pdfNull(v any) bool {
 	}
 	s, ok := v.(string)
 	return ok && s == "null"
+}
+
+// isBudgetCriticalDictKey reports whether duplicate definitions of key inside a
+// single PDF dictionary could make stream framing, filter/predictor/image
+// budgeting, cross-reference validation, encryption, or page-tree traversal
+// diverge between preflight and downstream readers. Non-structural keys (such
+// as duplicate heading anchors emitted by Google Docs / Skia in /Dests) are
+// harmless to preflight budgets and are allowed.
+func isBudgetCriticalDictKey(key string) bool {
+	switch key {
+	case "Length", "Filter", "DecodeParms", "F", "FFilter", "FDecodeParms", "DL", "DP",
+		"Predictor", "Columns", "Colors", "BitsPerComponent", "BPC",
+		"EarlyChange", "K", "Rows", "EndOfLine", "EncodedByteAlign", "EndOfBlock", "BlackIs1",
+		"DamagedRowsBeforeError", "JBIG2Globals", "ColorTransform",
+		"Width", "Height", "W", "H", "IM", "ImageMask", "SMask", "Mask", "ColorSpace", "CS",
+		"Type", "Subtype", "Size", "Index", "Prev", "XRefStm",
+		"Root", "Encrypt", "ID", "N", "First", "Extends", "Linearized",
+		"Pages", "Kids", "Count", "Parent", "MediaBox", "CropBox", "Rotate",
+		"Contents", "Resources", "XObject", "Font":
+		return true
+	}
+	return false
 }
 
 func pdfDictionaryBudget(d pdfDict) error {

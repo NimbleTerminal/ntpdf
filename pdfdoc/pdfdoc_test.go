@@ -784,3 +784,37 @@ func TestPDFJPXAndJBIG2ImageBudgeting(t *testing.T) {
 		t.Fatal("expected oversized JP2 ihdr dimensions inside JPXDecode to be rejected")
 	}
 }
+
+func TestPDFDuplicateDictionaryKeys(t *testing.T) {
+	// Real-world Google Docs / Skia exports sometimes emit duplicate named-destination
+	// keys (e.g. /h.3l1b6og241wu) inside /Dests dictionaries. Non-budget duplicate
+	// keys must open cleanly.
+	withDupDests := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R /Dests 4 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+		"<< /h.3l1b6og241wu [3 0 R /XYZ 72 720 0] /h.3l1b6og241wu [3 0 R /XYZ 72 693.5 0] >>",
+	)
+	doc, err := Open(withDupDests, Limits{})
+	if err != nil {
+		t.Fatalf("duplicate non-critical /Dests key rejected: %v", err)
+	}
+	if doc.NumPages() != 1 {
+		t.Fatalf("NumPages() = %d, want 1", doc.NumPages())
+	}
+
+	// Budget- and structure-critical duplicate keys must continue to fail closed.
+	for _, badDict := range []string{
+		"<< /Type /Catalog /Pages 2 0 R /Pages 2 0 R >>",
+		"<< /Type /Page /Type /XRef /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /MediaBox [0 0 612 792] >>",
+	} {
+		data := pdfFile("1.4", "",
+			badDict,
+			"<< /Type /Pages /Kids [1 0 R] /Count 1 >>",
+		)
+		if err := checkPDFStreams(data, Limits{}); err == nil || !strings.Contains(err.Error(), "ambiguous duplicate PDF dictionary key") {
+			t.Fatalf("expected ambiguous duplicate PDF dictionary key error for %q, got %v", badDict, err)
+		}
+	}
+}
