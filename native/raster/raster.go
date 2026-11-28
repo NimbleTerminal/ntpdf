@@ -67,14 +67,22 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 	}
 
 	devMat := dl.DeviceMatrix(wPx, hPx)
-	pageLayer := image.NewRGBA(image.Rect(0, 0, wPx, hPx))
+	mem := newRasterMemTracker(maxPixels, budget.MaxImagePixels)
 	st := &surfaceState{
 		ctx:    ctx,
 		w:      wPx,
 		h:      hPx,
 		devMat: devMat,
-		mem:    newRasterMemTracker(maxPixels),
+		mem:    mem,
 	}
+	defer st.releaseScratch()
+
+	pageLayer, releasePageLayer, err := st.allocRGBABuf(wPx, hPx)
+	if err != nil {
+		return nil, err
+	}
+	defer releasePageLayer()
+
 	if err := st.drawItems(pageLayer, dl.Items); err != nil {
 		return nil, err
 	}
@@ -94,21 +102,34 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 		dst.Pix[i+0] = uint8(min(255, uint32(pageLayer.Pix[i+0])+(uint32(dst.Pix[i+0])*inv+127)/255))
 		dst.Pix[i+1] = uint8(min(255, uint32(pageLayer.Pix[i+1])+(uint32(dst.Pix[i+1])*inv+127)/255))
 		dst.Pix[i+2] = uint8(min(255, uint32(pageLayer.Pix[i+2])+(uint32(dst.Pix[i+2])*inv+127)/255))
-		dst.Pix[i+3] = 255
+		dst.Pix[i+3] = uint8(min(255, sa+(uint32(dst.Pix[i+3])*inv+127)/255))
 	}
 	return dst, nil
 }
 
-// rasterMemTracker bounds total simultaneously live clip-mask pixels across
-// the root surface and all nested transparency/soft-mask/pattern surfaces.
+// rasterMemTracker bounds total simultaneously live raster surface, soft-mask,
+// scratch, and clip-mask memory across the root surface and all nested groups.
 type rasterMemTracker struct {
 	liveMaskPixels int64
 	maxMaskPixels  int64
+	liveBytes      int64
+	maxBytes       int64
 }
 
-func newRasterMemTracker(maxPixels int64) *rasterMemTracker {
+func newRasterMemTracker(maxPixels, explicitMaxPixels int64) *rasterMemTracker {
+	maxBytes := satMulMaskPixels(maxPixels, 32)
+	const defaultLiveByteCap = 512 << 20 // 512 MiB cap for default/smaller pixel budgets
+	if explicitMaxPixels <= 64_000_000 && maxBytes > defaultLiveByteCap {
+		maxBytes = defaultLiveByteCap
+	} else if explicitMaxPixels > 64_000_000 {
+		raisedCap := max(int64(defaultLiveByteCap), satMulMaskPixels(maxPixels, 8))
+		if maxBytes > raisedCap {
+			maxBytes = raisedCap
+		}
+	}
 	return &rasterMemTracker{
 		maxMaskPixels: satMulMaskPixels(maxPixels, 8),
+		maxBytes:      maxBytes,
 	}
 }
 
@@ -122,12 +143,37 @@ func satMulMaskPixels(a, b int64) int64 {
 	return a * b
 }
 
+func (m *rasterMemTracker) allocBytes(n int64) error {
+	if m == nil || n <= 0 {
+		return nil
+	}
+	if m.maxBytes > 0 && (n > m.maxBytes || m.liveBytes > m.maxBytes-n) {
+		return errors.New("native/raster: live surface memory exceeds budget")
+	}
+	m.liveBytes += n
+	return nil
+}
+
+func (m *rasterMemTracker) freeBytes(n int64) {
+	if m == nil || n <= 0 {
+		return
+	}
+	if n >= m.liveBytes {
+		m.liveBytes = 0
+	} else {
+		m.liveBytes -= n
+	}
+}
+
 func (m *rasterMemTracker) allocMask(pixels int64) error {
 	if m == nil || pixels <= 0 {
 		return nil
 	}
 	if m.maxMaskPixels > 0 && (pixels > m.maxMaskPixels || m.liveMaskPixels > m.maxMaskPixels-pixels) {
 		return errors.New("native/raster: live clip-mask memory exceeds budget")
+	}
+	if err := m.allocBytes(pixels); err != nil {
+		return err
 	}
 	m.liveMaskPixels += pixels
 	return nil
@@ -142,6 +188,7 @@ func (m *rasterMemTracker) freeMask(pixels int64) {
 	} else {
 		m.liveMaskPixels -= pixels
 	}
+	m.freeBytes(pixels)
 }
 
 type surfaceState struct {
@@ -152,6 +199,50 @@ type surfaceState struct {
 	scratch    *image.RGBA
 	groupAlpha []uint8
 	mem        *rasterMemTracker
+}
+
+func (s *surfaceState) allocRGBABuf(w, h int) (*image.RGBA, func(), error) {
+	n := satMulMaskPixels(satMulMaskPixels(int64(w), int64(h)), 4)
+	if err := s.mem.allocBytes(n); err != nil {
+		return nil, func() {}, err
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	released := false
+	return img, func() {
+		if !released {
+			released = true
+			s.mem.freeBytes(n)
+		}
+	}, nil
+}
+
+func (s *surfaceState) allocAlphaBuf(w, h int) (*image.Alpha, func(), error) {
+	n := satMulMaskPixels(int64(w), int64(h))
+	if err := s.mem.allocBytes(n); err != nil {
+		return nil, func() {}, err
+	}
+	img := image.NewAlpha(image.Rect(0, 0, w, h))
+	released := false
+	return img, func() {
+		if !released {
+			released = true
+			s.mem.freeBytes(n)
+		}
+	}, nil
+}
+
+func (s *surfaceState) allocByteSlice(n int) ([]uint8, func(), error) {
+	if err := s.mem.allocBytes(int64(n)); err != nil {
+		return nil, func() {}, err
+	}
+	buf := make([]uint8, n)
+	released := false
+	return buf, func() {
+		if !released {
+			released = true
+			s.mem.freeBytes(int64(n))
+		}
+	}, nil
 }
 
 func (s *surfaceState) activeClip() *image.Alpha {
@@ -174,11 +265,22 @@ func (s *surfaceState) popClipsTo(minLen int) {
 	}
 }
 
-func (s *surfaceState) ensureScratch() *image.RGBA {
+func (s *surfaceState) ensureScratch() (*image.RGBA, error) {
 	if s.scratch == nil {
+		n := satMulMaskPixels(satMulMaskPixels(int64(s.w), int64(s.h)), 4)
+		if err := s.mem.allocBytes(n); err != nil {
+			return nil, err
+		}
 		s.scratch = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
 	}
-	return s.scratch
+	return s.scratch, nil
+}
+
+func (s *surfaceState) releaseScratch() {
+	if s.scratch != nil {
+		s.scratch = nil
+		s.mem.freeBytes(satMulMaskPixels(satMulMaskPixels(int64(s.w), int64(s.h)), 4))
+	}
 }
 
 func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) error {
@@ -329,7 +431,10 @@ func (s *surfaceState) pushClip(cs displaylist.ClipScope, minOwnLen int) error {
 		s.clipStack = append(s.clipStack, mask)
 		return nil
 	}
-	tmp := s.ensureScratch()
+	tmp, err := s.ensureScratch()
+	if err != nil {
+		return err
+	}
 	clear(tmp.Pix)
 
 	scanner := rasterx.NewScannerGV(s.w, s.h, tmp, tmp.Bounds())
@@ -373,17 +478,26 @@ func (s *surfaceState) pushClip(cs displaylist.ClipScope, minOwnLen int) error {
 func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath, snapRect bool) error {
 	totalMat := s.devMat.Mul(fp.CTM)
 	if fp.Paint.Kind != displaylist.PaintSolid {
-		tmp := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		tmp, releaseTmp, err := s.allocRGBABuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseTmp()
 		scanner := rasterx.NewScannerGV(s.w, s.h, tmp, tmp.Bounds())
 		filler := rasterx.NewFiller(s.w, s.h, scanner)
 		filler.SetWinding(fp.Rule == displaylist.FillNonZero)
 		filler.SetColor(color.RGBA{255, 255, 255, 255})
 		feedTransformedPath(filler, fp.Path, totalMat)
 		filler.Draw()
-		shapeMask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+		shapeMask, releaseShape, err := s.allocAlphaBuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseShape()
 		for i := 0; i < len(shapeMask.Pix); i++ {
 			shapeMask.Pix[i] = tmp.Pix[i*4+3]
 		}
+		releaseTmp()
 		return s.paintComplexPaint(dst, fp.Paint, fp.Blend, fp.SoftMask, shapeMask)
 	}
 
@@ -418,16 +532,22 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath, snapRe
 
 	var smAlpha *image.Alpha
 	if needsGeneral && fp.SoftMask != nil {
+		var releaseSM func()
 		var err error
-		smAlpha, err = s.evalSoftMask(fp.SoftMask)
+		smAlpha, releaseSM, err = s.evalSoftMask(fp.SoftMask)
 		if err != nil {
 			return err
 		}
+		defer releaseSM()
 	}
 
 	target := dst
 	if clip != nil || needsGeneral {
-		target = s.ensureScratch()
+		var err error
+		target, err = s.ensureScratch()
+		if err != nil {
+			return err
+		}
 		clearRectRGBA(target, bx0, by0, bx1, by1)
 	}
 	subTarget := subRGBA(target, bx0, by0, bx1, by1)
@@ -582,18 +702,30 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 
 	var smAlpha *image.Alpha
 	if !isComplex && needsGeneral && sp.SoftMask != nil {
+		var releaseSM func()
 		var err error
-		smAlpha, err = s.evalSoftMask(sp.SoftMask)
+		smAlpha, releaseSM, err = s.evalSoftMask(sp.SoftMask)
 		if err != nil {
 			return err
 		}
+		defer releaseSM()
 	}
 
 	target := dst
+	var releaseComplexTarget func()
 	if isComplex {
-		target = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		var err error
+		target, releaseComplexTarget, err = s.allocRGBABuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseComplexTarget()
 	} else if clip != nil || needsGeneral {
-		target = s.ensureScratch()
+		var err error
+		target, err = s.ensureScratch()
+		if err != nil {
+			return err
+		}
 		clearRectRGBA(target, bx0, by0, bx1, by1)
 	}
 	subTarget := subRGBA(target, bx0, by0, bx1, by1)
@@ -618,13 +750,18 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 	dasher.Draw()
 
 	if isComplex {
-		shapeMask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+		shapeMask, releaseShape, err := s.allocAlphaBuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseShape()
 		for y := by0; y < by1; y++ {
 			for x := bx0; x < bx1; x++ {
 				i := y*s.w + x
 				shapeMask.Pix[i] = target.Pix[i*4+3]
 			}
 		}
+		releaseComplexTarget()
 		return s.paintComplexPaint(dst, sp.Paint, sp.Blend, sp.SoftMask, shapeMask)
 	}
 	if needsGeneral {

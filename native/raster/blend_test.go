@@ -131,3 +131,96 @@ func TestInPlaceClipReuseAndMaskMemoryCap(t *testing.T) {
 		t.Fatalf("expected live clip-mask budget error on 12 nested full-page masks, got %v", err)
 	}
 }
+
+func TestNestedTransparencyGroupsMemoryCapAndTranslucentBackground(t *testing.T) {
+	ctx := context.Background()
+	budget := native.Budget{MaxImagePixels: 10_000} // 100x100 => maxBytes = 320_000 (~8 RGBA surfaces)
+
+	var rect displaylist.Path
+	rect.AddRect(0, 0, 100, 100)
+
+	// 1. Deeply nested transparency groups fail closed before exhausting host memory.
+	cur := []displaylist.Item{{
+		Kind: displaylist.ItemFillPath,
+		Fill: &displaylist.FillPath{
+			Path:  rect,
+			Rule:  displaylist.FillNonZero,
+			CTM:   displaylist.Identity(),
+			Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 1, G: 0, B: 0}, Alpha: 0.5},
+		},
+	}}
+	for depth := 0; depth < 12; depth++ {
+		cur = []displaylist.Item{{
+			Kind: displaylist.ItemGroup,
+			Group: &displaylist.Group{
+				Isolated: false,
+				Knockout: true,
+				Alpha:    0.9,
+				Blend:    displaylist.BlendNormal,
+				Items:    cur,
+			},
+		}}
+	}
+	dlNested := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 100, Y1: 100},
+		Items:    cur,
+	}
+	if _, err := RenderPage(ctx, dlNested, 72, color.RGBA{255, 255, 255, 255}, budget); err == nil || !strings.Contains(err.Error(), "memory exceeds budget") {
+		t.Fatalf("expected live surface memory budget error on 12 nested non-isolated knockout groups, got %v", err)
+	}
+
+	// 2. Sequential (sibling) transparency groups release their surfaces after compositing and succeed.
+	var siblings []displaylist.Item
+	for i := 0; i < 20; i++ {
+		siblings = append(siblings, displaylist.Item{
+			Kind: displaylist.ItemGroup,
+			Group: &displaylist.Group{
+				Isolated: false,
+				Knockout: true,
+				Alpha:    0.5,
+				Blend:    displaylist.BlendNormal,
+				Items: []displaylist.Item{{
+					Kind: displaylist.ItemFillPath,
+					Fill: &displaylist.FillPath{
+						Path:  rect,
+						Rule:  displaylist.FillNonZero,
+						CTM:   displaylist.Identity(),
+						Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 1, G: 0, B: 0}, Alpha: 0.5},
+					},
+				}},
+			},
+		})
+	}
+	dlSiblings := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 100, Y1: 100},
+		Items:    siblings,
+	}
+	if _, err := RenderPage(ctx, dlSiblings, 72, color.RGBA{255, 255, 255, 255}, budget); err != nil {
+		t.Fatalf("expected 20 sequential sibling groups to reuse freed surface budget, got %v", err)
+	}
+
+	// 3. Rendering 50%-opaque red onto 50%-opaque blue preserves premultiplied Porter-Duff destination alpha (192, not 255).
+	dlHalfRed := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 10, Y1: 10},
+		Items: []displaylist.Item{{
+			Kind: displaylist.ItemFillPath,
+			Fill: &displaylist.FillPath{
+				Path:  rect,
+				Rule:  displaylist.FillNonZero,
+				CTM:   displaylist.Identity(),
+				Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 1, G: 0, B: 0}, Alpha: float32(128.0 / 255.0)},
+			},
+		}},
+	}
+	halfBlue := color.RGBA{R: 0, G: 0, B: 128, A: 128}
+	gotImg, err := RenderPage(ctx, dlHalfRed, 72, halfBlue, native.StrictProfile().Budget)
+	if err != nil {
+		t.Fatalf("RenderPage(translucent bg): %v", err)
+	}
+	if got := gotImg.RGBAAt(5, 5); got.A != 192 || got.R != 128 || got.G != 0 || got.B != 64 {
+		t.Fatalf("50%% red over 50%% blue = %v, want RGBA{128, 0, 64, 192}", got)
+	}
+}

@@ -93,6 +93,31 @@ func TestManifestRoundTripAndRatchet(t *testing.T) {
 	if len(reg) != 1 || reg[0] != "micro/01-blank#1" {
 		t.Fatalf("expected regression only on micro/01-blank#1 (skipping unfetched public file), got %v", reg)
 	}
+
+	// Updating baseline when optional public files are unfetched must preserve their baseline keys.
+	repPass := &conformance.Report{
+		Pass: 1,
+		Files: []conformance.FileResult{
+			{
+				ID:   "micro/01-blank",
+				Tier: conformance.TierMicro,
+				Pages: []conformance.PageResult{
+					{FileID: "micro/01-blank", PageNum: 1, Outcome: conformance.OutcomePass},
+				},
+			},
+			{
+				ID:               "public/unfetched-doc",
+				Tier:             conformance.TierPublic,
+				SkippedUnfetched: true,
+			},
+		},
+	}
+	merged := repPass.MergedBaselineKeys(conformance.Baseline{
+		PassingPages: []string{"micro/01-blank#1", "public/unfetched-doc#1", "public/unfetched-doc#2"},
+	})
+	if len(merged) != 3 || merged[0] != "micro/01-blank#1" || merged[1] != "public/unfetched-doc#1" || merged[2] != "public/unfetched-doc#2" {
+		t.Fatalf("MergedBaselineKeys dropped unfetched public entries: got %v", merged)
+	}
 }
 
 func TestEndToEndCorpusRun(t *testing.T) {

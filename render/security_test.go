@@ -4,8 +4,11 @@
 package render_test
 
 import (
+	"bytes"
+	"compress/lzw"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -233,6 +236,94 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	if mFail.NumPages() != 0 {
 		t.Fatalf("expected confined load failure to prevent host fallback, got NumPages=%d", mFail.NumPages())
 	}
+
+	//    (c) Fallback worker metadata (e.g. LZW-compressed page where pdfdoc
+	//        declines) preserves positioned text runs and MediaBox PagePointSize.
+	var lzwStream bytes.Buffer
+	lw := lzw.NewWriter(&lzwStream, lzw.MSB, 8)
+	_, _ = lw.Write([]byte("BT /F1 12 Tf 20 100 Td (Worker metadata.) Tj ET"))
+	_ = lw.Close()
+	lzwPDF := buildSinglePageStreamPDF(
+		"[0 0 200 200]",
+		"[25 25 175 175]",
+		"/Filter /LZWDecode /DecodeParms << /EarlyChange 0 >>",
+		lzwStream.Bytes(),
+	)
+	defProf := native.DefaultProfile()
+	defWorker := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
+		Profile: defProf,
+		Start:   pipeStart(defProf),
+	})
+	mLZW := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: defWorker,
+	})
+	defer mLZW.Close()
+	lzwMsg := mLZW.SetPDFData("lzw-meta.pdf", lzwPDF)()
+	mLZW, _ = mLZW.Update(lzwMsg)
+	if mLZW.Err() != nil {
+		t.Fatalf("SetPDFData(lzw-meta.pdf): %v", mLZW.Err())
+	}
+	if wPts, hPts, ok := mLZW.PagePointSize(1); !ok || wPts != 200 || hPts != 200 {
+		t.Fatalf("LZW PagePointSize(1) = (%v, %v, %v), want MediaBox (200, 200, true)", wPts, hPts, ok)
+	}
+	if tv := mLZW.TextView(80, 24); !strings.Contains(tv, "Worker metadata.") {
+		t.Fatalf("expected LZW confined worker TextView to contain 'Worker metadata.', got:\n%s", tv)
+	}
+
+	//    (d) Worker-backed widget enforces Config.Limits.MaxImagesPerPage when
+	//        importing validated worker metadata.
+	ccittSMask, err := os.ReadFile(filepath.Join(microDir, "28-image-ccitt-smask.pdf"))
+	if err != nil {
+		t.Fatalf("read 28-image-ccitt-smask.pdf: %v", err)
+	}
+	strictProf := native.StrictProfile()
+	strictWorker := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
+		Profile: strictProf,
+		Start:   pipeStart(strictProf),
+	})
+	mImgLim := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		Limits:          ntpdf.Limits{MaxImagesPerPage: 1},
+		RendererFactory: strictWorker,
+	})
+	defer mImgLim.Close()
+	imgMsg := mImgLim.SetPDFData("28-image-ccitt-smask.pdf", ccittSMask)()
+	mImgLim, _ = mImgLim.Update(imgMsg)
+	if mImgLim.Err() != nil {
+		t.Fatalf("SetPDFData(28-image-ccitt-smask.pdf): %v", mImgLim.Err())
+	}
+	if got := mImgLim.PageImageCount(1); got != 1 {
+		t.Fatalf("PageImageCount(1) with MaxImagesPerPage=1 = %d, want 1", got)
+	}
+	if tv := mImgLim.TextView(80, 24); !strings.Contains(tv, "image 1") || strings.Contains(tv, "image 2") {
+		t.Fatalf("expected single image placeholder under MaxImagesPerPage=1, got:\n%s", tv)
+	}
+}
+
+func buildSinglePageStreamPDF(mediaBox, cropBox, extraStreamDict string, streamRaw []byte) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	var offs [5]int
+	offs[1] = buf.Len()
+	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	offs[2] = buf.Len()
+	buf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+	offs[3] = buf.Len()
+	fmt.Fprintf(&buf, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox %s /CropBox %s /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>\nendobj\n", mediaBox, cropBox)
+	offs[4] = buf.Len()
+	fmt.Fprintf(&buf, "4 0 obj\n<< /Length %d %s >>\nstream\n", len(streamRaw), extraStreamDict)
+	buf.Write(streamRaw)
+	buf.WriteString("\nendstream\nendobj\n")
+	xrefOff := buf.Len()
+	buf.WriteString("xref\n0 5\n0000000000 65535 f \n")
+	for i := 1; i <= 4; i++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offs[i])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOff)
+	return buf.Bytes()
 }
 
 func FuzzConfinedWorkerOpenMeta(f *testing.F) {

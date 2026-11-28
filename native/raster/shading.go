@@ -30,7 +30,11 @@ func (s *surfaceState) paintComplexPaint(
 ) error {
 	combinedMask := shapeMask
 	if parentClip := s.activeClip(); parentClip != nil {
-		inter := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+		inter, releaseInter, err := s.allocAlphaBuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseInter()
 		for i := 0; i < len(inter.Pix); i++ {
 			inter.Pix[i] = uint8((uint32(shapeMask.Pix[i])*uint32(parentClip.Pix[i]) + 127) / 255)
 		}
@@ -133,7 +137,11 @@ func (s *surfaceState) paintTilingPatternInto(
 			ty = -bb.Y0 * sy
 		}
 
-		cellTile := image.NewRGBA(image.Rect(0, 0, stepW, stepH))
+		cellTile, releaseCellTile, err := s.allocRGBABuf(stepW, stepH)
+		if err != nil {
+			return err
+		}
+		defer releaseCellTile()
 		cellState := &surfaceState{
 			ctx:    s.ctx,
 			w:      stepW,
@@ -141,6 +149,7 @@ func (s *surfaceState) paintTilingPatternInto(
 			devMat: displaylist.Matrix{sx, 0, 0, sy, tx, ty},
 			mem:    s.mem,
 		}
+		defer cellState.releaseScratch()
 		if bb.Width() < pat.XStep-1e-4 || bb.Height() < pat.YStep-1e-4 {
 			var cellClip displaylist.Path
 			cellClip.AddRect(bb.X0, bb.Y0, bb.Width(), bb.Height())
@@ -154,6 +163,7 @@ func (s *surfaceState) paintTilingPatternInto(
 		}
 		cellErr := cellState.drawItems(cellTile, pat.CellItems)
 		cellState.popClipsTo(0)
+		cellState.releaseScratch()
 		if cellErr != nil {
 			return cellErr
 		}
@@ -162,7 +172,11 @@ func (s *surfaceState) paintTilingPatternInto(
 		ox := int(math.Round(origDev.X))
 		oy := int(math.Round(origDev.Y))
 
-		layer := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		layer, releaseLayer, err := s.allocRGBABuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseLayer()
 		for py := my0; py < my1; py++ {
 			tyIdx := ((py - oy) % stepH + stepH) % stepH
 			for px := mx0; px < mx1; px++ {
@@ -178,10 +192,12 @@ func (s *surfaceState) paintTilingPatternInto(
 				layer.Pix[di+3] = cellTile.Pix[si+3]
 			}
 		}
-		smAlpha, err := s.evalSoftMask(smSpec)
+		releaseCellTile()
+		smAlpha, releaseSM, err := s.evalSoftMask(smSpec)
 		if err != nil {
 			return err
 		}
+		defer releaseSM()
 		compositePremulLayerBlend(dst, layer, aScale, blend, mask, smAlpha, mx0, my0, mx1, my1, s.groupAlpha)
 		return nil
 	}
@@ -219,7 +235,11 @@ func (s *surfaceState) paintTilingPatternInto(
 		iy1 = min(iy1, iy0+span)
 	}
 
-	layer := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	layer, releaseLayer, err := s.allocRGBABuf(s.w, s.h)
+	if err != nil {
+		return err
+	}
+	defer releaseLayer()
 	var cellClipPath displaylist.Path
 	cellClipPath.AddRect(bb.X0, bb.Y0, bb.Width(), bb.Height())
 
@@ -244,16 +264,18 @@ func (s *surfaceState) paintTilingPatternInto(
 			}
 			tileErr := tileState.drawItems(layer, pat.CellItems)
 			tileState.popClipsTo(0)
+			tileState.releaseScratch()
 			if tileErr != nil {
 				return tileErr
 			}
 		}
 	}
 
-	smAlpha, err := s.evalSoftMask(smSpec)
+	smAlpha, releaseSM, err := s.evalSoftMask(smSpec)
 	if err != nil {
 		return err
 	}
+	defer releaseSM()
 	compositePremulLayerBlend(dst, layer, aScale, blend, mask, smAlpha, mx0, my0, mx1, my1, s.groupAlpha)
 	return nil
 }
@@ -278,14 +300,22 @@ func (s *surfaceState) paintShadingInto(
 		bb := sh.BBox.Normalize()
 		var bbPath displaylist.Path
 		bbPath.AddRect(bb.X0, bb.Y0, bb.Width(), bb.Height())
-		tmp := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		tmp, releaseTmp, err := s.allocRGBABuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseTmp()
 		scanner := rasterx.NewScannerGV(s.w, s.h, tmp, tmp.Bounds())
 		filler := rasterx.NewFiller(s.w, s.h, scanner)
 		filler.SetWinding(true)
 		filler.SetColor(color.RGBA{255, 255, 255, 255})
 		feedTransformedPath(filler, bbPath, s.devMat.Mul(ctm))
 		filler.Draw()
-		bbMask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+		bbMask, releaseBBMask, err := s.allocAlphaBuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseBBMask()
 		for i := 0; i < len(bbMask.Pix); i++ {
 			a := uint32(tmp.Pix[i*4+3])
 			if effectiveMask != nil {
@@ -293,10 +323,15 @@ func (s *surfaceState) paintShadingInto(
 			}
 			bbMask.Pix[i] = uint8(a)
 		}
+		releaseTmp()
 		effectiveMask = bbMask
 	}
 
-	layer := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	layer, releaseLayer, err := s.allocRGBABuf(s.w, s.h)
+	if err != nil {
+		return err
+	}
+	defer releaseLayer()
 	if sh.Background != nil {
 		bgR := uint8(clamp01(sh.Background.R)*255 + 0.5)
 		bgG := uint8(clamp01(sh.Background.G)*255 + 0.5)
@@ -444,10 +479,11 @@ func (s *surfaceState) paintShadingInto(
 		}
 	}
 
-	smAlpha, err := s.evalSoftMask(smSpec)
+	smAlpha, releaseSM, err := s.evalSoftMask(smSpec)
 	if err != nil {
 		return err
 	}
+	defer releaseSM()
 	compositePremulLayerBlend(dst, layer, aScale, blend, effectiveMask, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
 	return nil
 }

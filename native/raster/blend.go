@@ -269,11 +269,16 @@ func compositePremulLayerBlend(
 	}
 }
 
-func (s *surfaceState) evalSoftMask(sm *displaylist.SoftMaskSpec) (*image.Alpha, error) {
+func (s *surfaceState) evalSoftMask(sm *displaylist.SoftMaskSpec) (*image.Alpha, func(), error) {
 	if sm == nil || sm.Group == nil {
-		return nil, nil
+		return nil, func() {}, nil
 	}
-	smBuf := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	smBuf, releaseSMBuf, err := s.allocRGBABuf(s.w, s.h)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	defer releaseSMBuf()
+
 	if sm.Subtype == "Luminosity" {
 		var bgR, bgG, bgB uint8
 		if sm.Backdrop != nil {
@@ -296,19 +301,30 @@ func (s *surfaceState) evalSoftMask(sm *displaylist.SoftMaskSpec) (*image.Alpha,
 		devMat: s.devMat,
 		mem:    s.mem,
 	}
+	defer grpState.releaseScratch()
+
 	if sm.Group.Knockout {
-		initBg := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		initBg, releaseInitBg, err := s.allocRGBABuf(s.w, s.h)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		defer releaseInitBg()
 		copy(initBg.Pix, smBuf.Pix)
 		if err := grpState.drawKnockoutItems(smBuf, initBg, sm.Group.Items, nil); err != nil {
-			return nil, err
+			return nil, func() {}, err
 		}
+		releaseInitBg()
 	} else {
 		if err := grpState.drawItems(smBuf, sm.Group.Items); err != nil {
-			return nil, err
+			return nil, func() {}, err
 		}
 	}
+	grpState.releaseScratch()
 
-	out := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
+	out, releaseOut, err := s.allocAlphaBuf(s.w, s.h)
+	if err != nil {
+		return nil, func() {}, err
+	}
 	isLum := sm.Subtype == "Luminosity"
 	for i := 0; i < len(out.Pix); i++ {
 		po := i * 4
@@ -325,7 +341,7 @@ func (s *surfaceState) evalSoftMask(sm *displaylist.SoftMaskSpec) (*image.Alpha,
 		}
 		out.Pix[i] = v
 	}
-	return out, nil
+	return out, releaseOut, nil
 }
 
 func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
@@ -334,22 +350,42 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 		return nil
 	}
 
-	smAlpha, err := s.evalSoftMask(grp.SoftMask)
+	smAlpha, releaseSM, err := s.evalSoftMask(grp.SoftMask)
 	if err != nil {
 		return err
 	}
+	defer releaseSM()
 
-	grpBuf := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	grpBuf, releaseGrpBuf, err := s.allocRGBABuf(s.w, s.h)
+	if err != nil {
+		return err
+	}
+	defer releaseGrpBuf()
+
 	var initBackdrop *image.RGBA
 	var localGroupAlpha []uint8
 
 	if !grp.Isolated {
-		initBackdrop = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		var releaseBackdrop, releaseGroupAlpha func()
+		initBackdrop, releaseBackdrop, err = s.allocRGBABuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseBackdrop()
+		localGroupAlpha, releaseGroupAlpha, err = s.allocByteSlice(s.w * s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseGroupAlpha()
 		copy(initBackdrop.Pix, dst.Pix)
 		copy(grpBuf.Pix, dst.Pix)
-		localGroupAlpha = make([]uint8, s.w*s.h)
 	} else if grp.Knockout {
-		initBackdrop = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+		var releaseBackdrop func()
+		initBackdrop, releaseBackdrop, err = s.allocRGBABuf(s.w, s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseBackdrop()
 	}
 
 	subState := &surfaceState{
@@ -360,6 +396,7 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 		groupAlpha: localGroupAlpha,
 		mem:        s.mem,
 	}
+	defer subState.releaseScratch()
 
 	if grp.Knockout {
 		if err := subState.drawKnockoutItems(grpBuf, initBackdrop, grp.Items, localGroupAlpha); err != nil {
@@ -370,6 +407,7 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 			return err
 		}
 	}
+	subState.releaseScratch()
 
 	clip := s.activeClip()
 
@@ -379,25 +417,28 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 	}
 
 	// Non-isolated group (ISO 32000-2 §11.4.4):
-	// Remove initial backdrop contribution (1 - α_g) * P_0 from grpBuf to obtain
-	// the group's intrinsic premultiplied RGBA, then composite onto dst.
-	intrinsic := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	// Remove initial backdrop contribution (1 - α_g) * P_0 from grpBuf in-place
+	// to obtain the group's intrinsic premultiplied RGBA, then composite onto dst.
 	for i, ga8 := range localGroupAlpha {
+		po := i * 4
 		if ga8 == 0 {
+			grpBuf.Pix[po+0] = 0
+			grpBuf.Pix[po+1] = 0
+			grpBuf.Pix[po+2] = 0
+			grpBuf.Pix[po+3] = 0
 			continue
 		}
-		po := i * 4
 		ag := float64(ga8) / 255.0
 		oneMinus := 1.0 - ag
 		for c := 0; c < 3; c++ {
 			pn := float64(grpBuf.Pix[po+c])
 			p0 := float64(initBackdrop.Pix[po+c])
 			pi := max(0.0, min(float64(ga8), pn-oneMinus*p0))
-			intrinsic.Pix[po+c] = uint8(pi + 0.5)
+			grpBuf.Pix[po+c] = uint8(pi + 0.5)
 		}
-		intrinsic.Pix[po+3] = ga8
+		grpBuf.Pix[po+3] = ga8
 	}
-	compositePremulLayerBlend(dst, intrinsic, aScale, grp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
+	compositePremulLayerBlend(dst, grpBuf, aScale, grp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
 	return nil
 }
 
@@ -410,11 +451,26 @@ func (s *surfaceState) drawKnockoutItems(
 	items []displaylist.Item,
 	grpAlpha []uint8,
 ) error {
-	shapeBuf := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
-	elemBuf := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	shapeBuf, releaseShapeBuf, err := s.allocRGBABuf(s.w, s.h)
+	if err != nil {
+		return err
+	}
+	defer releaseShapeBuf()
+
+	elemBuf, releaseElemBuf, err := s.allocRGBABuf(s.w, s.h)
+	if err != nil {
+		return err
+	}
+	defer releaseElemBuf()
+
 	var elemAlpha []uint8
 	if grpAlpha != nil {
-		elemAlpha = make([]uint8, s.w*s.h)
+		var releaseElemAlpha func()
+		elemAlpha, releaseElemAlpha, err = s.allocByteSlice(s.w * s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseElemAlpha()
 	}
 
 	baseClipLen := len(s.clipStack)
@@ -444,8 +500,10 @@ func (s *surfaceState) drawKnockoutItems(
 			clipStack: slices.Clone(s.clipStack),
 			mem:       s.mem,
 		}
-		if err := shapeState.drawItems(shapeBuf, []displaylist.Item{shapeItem}); err != nil {
-			return err
+		shapeErr := shapeState.drawItems(shapeBuf, []displaylist.Item{shapeItem})
+		shapeState.releaseScratch()
+		if shapeErr != nil {
+			return shapeErr
 		}
 
 		copy(elemBuf.Pix, initBackdrop.Pix)
@@ -461,8 +519,10 @@ func (s *surfaceState) drawKnockoutItems(
 			groupAlpha: elemAlpha,
 			mem:        s.mem,
 		}
-		if err := elemState.drawItems(elemBuf, []displaylist.Item{it}); err != nil {
-			return err
+		elemErr := elemState.drawItems(elemBuf, []displaylist.Item{it})
+		elemState.releaseScratch()
+		if elemErr != nil {
+			return elemErr
 		}
 
 		nPx := s.w * s.h

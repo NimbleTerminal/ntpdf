@@ -258,10 +258,13 @@ func runLoadFromBytes(name string, data []byte, gen uint64, factory RendererFact
 			pages = pagesFromWorkerMeta(wp.WorkerPages())
 		}
 	}
-	if pages != nil && limits.MaxPages > 0 && len(pages) > limits.MaxPages {
-		return pdfErrMsg{
-			err: fmt.Errorf("PDF %q has %d pages, exceeds MaxPages=%d", name, len(pages), limits.MaxPages),
-			gen: gen,
+	if pages != nil {
+		pages = clampWorkerPagesLimits(pages, limits)
+		if limits.MaxPages > 0 && len(pages) > limits.MaxPages {
+			return pdfErrMsg{
+				err: fmt.Errorf("PDF %q has %d pages, exceeds MaxPages=%d", name, len(pages), limits.MaxPages),
+				gen: gen,
+			}
 		}
 	}
 	if lp, ok := renderer.(pdfLazyPagesProvider); ok {

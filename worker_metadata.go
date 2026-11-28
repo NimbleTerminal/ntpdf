@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 
 	"nimbleterminal.dev/ntmediabox"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
@@ -63,6 +64,21 @@ func pagesFromWorkerMeta(wire []workerwire.PageMeta) []pdfPage {
 		}
 	}
 	return pages
+}
+
+func clampWorkerPagesLimits(src []pdfPage, limits Limits) []pdfPage {
+	if src == nil {
+		return nil
+	}
+	out := slices.Clone(src)
+	if limits.MaxImagesPerPage > 0 {
+		for i := range out {
+			if out[i].imageCount > limits.MaxImagesPerPage {
+				out[i].imageCount = limits.MaxImagesPerPage
+			}
+		}
+	}
+	return out
 }
 
 func tighterWorkerLimits(a, b Limits) Limits {

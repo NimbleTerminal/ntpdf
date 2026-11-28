@@ -63,11 +63,11 @@ func (l *limitedRenderer) Close() error { return l.inner.Close() }
 func (l *limitedRenderer) pdfPages() []pdfPage {
 	if p, ok := l.inner.(pdfPagesProvider); ok {
 		if pages := p.pdfPages(); pages != nil {
-			return pages
+			return clampWorkerPagesLimits(pages, l.limits)
 		}
 	}
 	if wp, ok := l.inner.(workerwire.PagesProvider); ok {
-		return pagesFromWorkerMeta(wp.WorkerPages())
+		return clampWorkerPagesLimits(pagesFromWorkerMeta(wp.WorkerPages()), l.limits)
 	}
 	return nil
 }

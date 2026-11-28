@@ -83,7 +83,11 @@ func (s *surfaceState) drawImage(dst *image.RGBA, id displaylist.ImageDraw) erro
 			return nil
 		}
 		// Rasterize analytic edge coverage of the rotated/skewed [0,1]^2 quad
-		quadBuf = s.ensureScratch()
+		var err error
+		quadBuf, err = s.ensureScratch()
+		if err != nil {
+			return err
+		}
 		clearRectRGBA(quadBuf, x0, y0, x1, y1)
 		var unitQuad displaylist.Path
 		unitQuad.AddRect(0, 0, 1, 1)
@@ -116,10 +120,11 @@ func (s *surfaceState) drawImage(dst *image.RGBA, id displaylist.ImageDraw) erro
 		smScaleX = float64(sm.Width) / fw
 		smScaleY = float64(sm.Height) / fh
 	}
-	gsSMask, err := s.evalSoftMask(id.GStateSMask)
+	gsSMask, releaseSM, err := s.evalSoftMask(id.GStateSMask)
 	if err != nil {
 		return err
 	}
+	defer releaseSM()
 	needsBlend := (id.Blend != "" && id.Blend != displaylist.BlendNormal && id.Blend != "Compatible") ||
 		s.groupAlpha != nil
 

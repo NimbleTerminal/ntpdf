@@ -732,6 +732,37 @@ func (r *Report) PassingPageKeys() []string {
 	return keys
 }
 
+// MergedBaselineKeys returns the updated baseline page keys for r while
+// preserving existing baseline entries for optional public corpus files that
+// were skipped because they have not been fetched locally (SkippedUnfetched).
+func (r *Report) MergedBaselineKeys(prev Baseline) []string {
+	seen := make(map[string]bool, r.Pass+len(prev.PassingPages))
+	var out []string
+	for _, k := range r.PassingPageKeys() {
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	skippedFile := make(map[string]bool)
+	for _, f := range r.Files {
+		if f.SkippedUnfetched {
+			skippedFile[f.ID] = true
+		}
+	}
+	for _, want := range prev.PassingPages {
+		if seen[want] {
+			continue
+		}
+		if idx := strings.LastIndexByte(want, '#'); idx > 0 && skippedFile[want[:idx]] {
+			seen[want] = true
+			out = append(out, want)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // CheckRatchet verifies that every page listed in baseline still passes in r
 // (ignoring unfetched optional public files when SkippedUnfetched is true).
 // Returns the sorted list of regressed "<file_id>#<page_num>" keys.
