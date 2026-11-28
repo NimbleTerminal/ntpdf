@@ -140,7 +140,7 @@ func readPNGOverWhite(path string) *image.RGBA {
 // pure-Go native renderer (used by `ntpdf-conform calibrate` to measure
 // subpixel anti-aliasing self-perturbation).
 func RenderSingleDPI(ctx context.Context, name string, data []byte, pageNum, dpi int) (*image.RGBA, error) {
-	nr, err := render.OpenNative(name, data, native.DefaultProfile())
+	nr, err := render.Open(name, data, native.DefaultProfile())
 	if err != nil {
 		return nil, err
 	}

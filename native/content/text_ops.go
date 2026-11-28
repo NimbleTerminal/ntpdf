@@ -132,16 +132,21 @@ func (it *interpreter) handleTextOp(
 			if err := it.requireFeature(native.FeatureTextClip); err != nil {
 				return nil, err
 			}
+			inPlace := gs.scopeHasClip
 			out = append(out, displaylist.Item{
 				Kind:   displaylist.ItemPushClip,
 				Source: span,
 				Clip: &displaylist.ClipScope{
-					Path: clonePath(gs.text.clipPath),
-					Rule: displaylist.FillNonZero,
-					CTM:  displaylist.Identity(),
+					Path:    clonePath(gs.text.clipPath),
+					Rule:    displaylist.FillNonZero,
+					CTM:     displaylist.Identity(),
+					InPlace: inPlace,
 				},
 			})
-			gs.clipDepth++
+			if !inPlace {
+				gs.scopeHasClip = true
+				gs.clipDepth++
+			}
 		}
 		gs.text.inBT = false
 		gs.text.clipPath = displaylist.Path{}

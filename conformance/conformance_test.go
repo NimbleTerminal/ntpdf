@@ -124,4 +124,16 @@ func TestEndToEndCorpusRun(t *testing.T) {
 		t.Fatalf("unexpected failures: DIFF=%d ERROR=%d PANIC=%d TIMEOUT=%d",
 			rep.Diff, rep.Error, rep.Panic, rep.Timeout)
 	}
+
+	baselinePath := filepath.Join(root, "conformance", "baseline.json")
+	baseline, err := conformance.LoadBaseline(baselinePath)
+	if err != nil {
+		t.Fatalf("LoadBaseline(%s): %v", baselinePath, err)
+	}
+	if len(baseline.PassingPages) == 0 {
+		t.Fatalf("expected non-empty PassingPages in %s", baselinePath)
+	}
+	if regressions := rep.CheckRatchet(baseline); len(regressions) > 0 {
+		t.Fatalf("ratchet regression (%d previously passing pages regressed): %v", len(regressions), regressions)
+	}
 }

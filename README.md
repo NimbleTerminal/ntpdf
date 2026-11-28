@@ -103,7 +103,7 @@ type RendererFactory func(name string, data []byte) (Renderer, error)
 
 The factory is **bytes-first**: the widget reads file contents once (subject to `Limits.MaxFileBytes`) and hands the bytes to the factory, so custom factories never have to implement their own file I/O. Hosts that already have the bytes in memory — an `//go:embed` blob, an HTTP response, a server-pushed buffer — can skip the path round-trip via `pv.SetPDFData(name, data)` or `Config.InitialData` / `InitialName`.
 
-When `Config.RendererFactory` is nil, `NewWithConfig` uses `DefaultRendererFactoryWithLimits(cfg.Limits)`, running `ntpdf/native` directly in Go on every platform. Callers that want explicit capability gating (`locked`, `safe`, `strict`, `default`) can wire `render.Factory(render.EngineNative, profile)` or `render.WorkerRendererFactory(...)` from [`nimbleterminal.dev/ntpdf/render`](./render).
+When `Config.RendererFactory` is nil, `NewWithConfig` uses `DefaultRendererFactoryWithLimits(cfg.Limits)`, running `ntpdf/native` directly in Go on every platform. Callers that want explicit capability gating (`locked`, `safe`, `strict`, `default`) can wire `render.Factory(profile)` or `render.WorkerRendererFactory(...)` from [`nimbleterminal.dev/ntpdf/render`](./render).
 
 ### Loading APIs
 
@@ -141,7 +141,7 @@ PDFs are an untrusted-input format; hostile or malformed documents can claim bil
 
 Set any field to `-1` to disable that cap for trusted input; zero uses the default.
 
-> **Process isolation for untrusted input:** The default renderer and direct `pdfdoc.Open` / `render.OpenNative` calls run pure-Go parsing in the calling process. Select `ntpdf.WorkerRendererFactory` or `render.WorkerRendererFactory` to move preflight, text extraction, page metadata, and rasterization into an OS-confined `ntmediabox` + `ntconfine` worker process with bounded RPC deadlines and monotonic profile intersection. Confined loading fails closed on worker errors without host parsing fallback. See [SECURITY.md](./SECURITY.md) for setup, limits, platform requirements, and the security boundary.
+> **Process isolation for untrusted input:** The default renderer and direct `pdfdoc.Open` / `render.Open` calls run pure-Go parsing in the calling process. Select `ntpdf.WorkerRendererFactory` or `render.WorkerRendererFactory` to move preflight, text extraction, page metadata, and rasterization into an OS-confined `ntmediabox` + `ntconfine` worker process with bounded RPC deadlines and monotonic profile intersection. Confined loading fails closed on worker errors without host parsing fallback. See [SECURITY.md](./SECURITY.md) for setup, limits, platform requirements, and the security boundary.
 
 ### Sanitizing PDF-derived strings
 
@@ -153,6 +153,10 @@ PDF metadata, error messages, and host-supplied paths can carry C0/C1 control se
 - **PDFs are read into memory before parsing/rasterization.** Both `SetPDF` and `SetPDFData` operate on a bounded `[]byte` slice capped by `Limits.MaxFileBytes`.
 - **Unsupported or active PDF features decline cleanly.** Documents requiring non-empty user passwords, public-key encryption, XFA forms, JavaScript, `/Launch`, or 3D/multimedia annotations return a structured `*native.DeclinedError` rather than misrendering; in the TUI widget, ImageMode gracefully falls back to TextMode when a document or page declines.
 - **Kitty placement composition through lipgloss** is best-effort. `ntpicture.Picture.View()` embeds the Kitty placement escapes directly in the rendered string, which composes cleanly inside `lipgloss.JoinVertical` and basic borders. Glyph mode has no such caveat.
+
+## Acknowledgments
+
+We gratefully acknowledge [Chromium PDFium](https://pdfium.googlesource.com/pdfium) (BSD-3-Clause), which powered early releases of `ntpdf` and served as the differential conformance oracle when building and calibrating our pure-Go `ntpdf/native` renderer, as well as [Mozilla `pdf.js`](https://github.com/mozilla/pdf.js), [`pdfcpu`](https://github.com/pdfcpu/pdfcpu), [`hayro`](https://github.com/LaurenzV/hayro), and [Adobe CMap Resources](https://github.com/adobe-type-tools/cmap-resources).
 
 ## License
 

@@ -19,13 +19,16 @@ import (
 
 	"nimbleterminal.dev/ntmediabox"
 	"nimbleterminal.dev/ntpdf"
+	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/displaylist"
+	"nimbleterminal.dev/ntpdf/pdfdoc"
 )
 
 const maxWorkerOpenMetaBytes = 8 << 10
 
 // ConfinedWorkerConfig configures an OS-confined ntmediabox + ntconfine worker
-// process running EngineNative or EngineAuto under a closed-by-default
+// process running the pure-Go PDF renderer under a closed-by-default
 // native.Profile.
 type ConfinedWorkerConfig struct {
 	// WorkerPath is the worker executable path. When empty, os.Executable() is used.
@@ -40,8 +43,6 @@ type ConfinedWorkerConfig struct {
 	// confinement when Landlock/seccomp or sandbox-exec is unavailable. Closed (false)
 	// by default so missing kernel confinement fails closed.
 	AllowUnsandboxed bool
-	// Engine selects "native" or "auto" (defaults to EngineAuto).
-	Engine Engine
 	// Profile configures requested capability gates and budgets.
 	Profile native.Profile
 	// MaxRenderDPI optionally clamps per-call DPI when > 0.
@@ -52,18 +53,14 @@ type ConfinedWorkerConfig struct {
 }
 
 type workerOpenMeta struct {
-	Engine       Engine         `json:"engine,omitempty"`
 	Profile      native.Profile `json:"profile"`
 	MaxRenderDPI int            `json:"max-render-dpi,omitempty"`
 }
 
 // WorkerRendererFactory returns an ntpdf.RendererFactory that opens and renders
-// PDFs inside a separate OS-confined ntmediabox worker process under cfg.Engine
-// and cfg.Profile. Failures fail closed without host-process fallback.
+// PDFs inside a separate OS-confined ntmediabox worker process under
+// cfg.Profile. Failures fail closed without host-process fallback.
 func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
-	if cfg.Engine == "" {
-		cfg.Engine = EngineAuto
-	}
 	budget := cfg.Profile.Budget.Effective()
 	if budget.MaxFileBytes <= 0 || budget.MaxFileBytes > ntmediabox.MaxRenderDataBytes {
 		budget.MaxFileBytes = ntmediabox.MaxRenderDataBytes
@@ -77,6 +74,9 @@ func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 		defer func() {
 			if rec := recover(); rec != nil {
 				err = native.RecoverPanic("render.WorkerRendererFactory", rec)
+			}
+			if err != nil {
+				err = workerwire.WrapConfinedError(err)
 			}
 		}()
 		if len(data) == 0 {
@@ -120,7 +120,6 @@ func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 			_ = killAndClose()
 		})
 		metaBytes, err := json.Marshal(workerOpenMeta{
-			Engine:       cfg.Engine,
 			Profile:      cfg.Profile,
 			MaxRenderDPI: cfg.MaxRenderDPI,
 		})
@@ -142,13 +141,24 @@ func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 			_ = killAndClose()
 			return nil, err
 		}
-		if resp.Ended || resp.Pages < 1 || resp.Pages > budget.MaxPages {
+		workerPages, err := workerwire.DecodePages(resp.Meta, workerwire.Limits{
+			MaxPages: budget.MaxPages,
+		})
+		if err != nil {
+			_ = client.Close()
+			_ = killAndClose()
+			return nil, err
+		}
+		if resp.Ended || resp.Pages != len(workerPages) || resp.Pages < 1 || resp.Pages > budget.MaxPages {
+			_ = client.Close()
+			_ = killAndClose()
 			return nil, errors.New("confined pdf worker: invalid open response")
 		}
 		opened = true
 		return &confinedClientRenderer{
 			client:          client,
 			closeFn:         killAndClose,
+			workerPages:     workerPages,
 			pages:           resp.Pages,
 			timeout:         budget.Timeout,
 			maxRenderPixels: int(budget.MaxImagePixels),
@@ -201,6 +211,7 @@ type confinedClientRenderer struct {
 	mu              sync.Mutex
 	client          *ntmediabox.RenderClient
 	closeFn         func() error
+	workerPages     []workerwire.PageMeta
 	pages           int
 	timeout         time.Duration
 	maxRenderPixels int
@@ -208,6 +219,8 @@ type confinedClientRenderer struct {
 	stopped         bool
 	closed          bool
 }
+
+func (r *confinedClientRenderer) WorkerPages() []workerwire.PageMeta { return r.workerPages }
 
 func (r *confinedClientRenderer) RenderPage(pageNum, dpi int) (image.Image, error) {
 	return r.RenderPageContext(context.Background(), pageNum, dpi)
@@ -295,13 +308,12 @@ func (r *confinedClientRenderer) Close() error {
 // Security perimeter guarantees:
 //   - Wire Meta payloads are capped to 8 KiB and parsed with json.Decoder.DisallowUnknownFields()
 //     so unknown or malformed fields fail closed.
-//   - Requested engines must be in allowedEngines (defaults to [EngineNative] when empty).
 //   - Requested profiles are intersected monotonically via native.IntersectProfiles(serving, req),
 //     so an untrusted peer can tighten gates/budgets but can NEVER open gates, disable
 //     RefuseActiveContent, or raise any resource cap.
 //   - Rendered images are validated against ntmediabox.MaxRenderSide and MaxImagePixels before
 //     wire serialization.
-func ServeWorker(conn io.ReadWriter, allowedEngines []Engine, servingProfile native.Profile) error {
+func ServeWorker(conn io.ReadWriter, servingProfile native.Profile) error {
 	if err := servingProfile.Validate(); err != nil {
 		return err
 	}
@@ -312,18 +324,13 @@ func ServeWorker(conn io.ReadWriter, allowedEngines []Engine, servingProfile nat
 	if servingProfile.Budget.MaxImagePixels > ntmediabox.MaxRenderPixels {
 		servingProfile.Budget.MaxImagePixels = ntmediabox.MaxRenderPixels
 	}
-	if len(allowedEngines) == 0 {
-		allowedEngines = []Engine{EngineNative}
-	}
 	h := &confinedWorkerHandler{
-		allowedEngines: slices.Clone(allowedEngines),
 		servingProfile: servingProfile,
 	}
 	return ntmediabox.ServeRender(conn, h)
 }
 
 type confinedWorkerHandler struct {
-	allowedEngines []Engine
 	servingProfile native.Profile
 
 	r            Renderer
@@ -369,7 +376,6 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 			h.r = nil
 		}
 		effProf := h.servingProfile
-		eng := h.allowedEngines[0]
 		maxDPI := 0
 
 		if len(req.Meta) > 0 {
@@ -378,15 +384,9 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 				return ntmediabox.RenderResponse{Ended: true}, merr
 			}
 			effProf = native.IntersectProfiles(h.servingProfile, m.Profile)
-			if m.Engine != "" {
-				eng = m.Engine
-			}
 			if m.MaxRenderDPI > 0 {
 				maxDPI = m.MaxRenderDPI
 			}
-		}
-		if !slices.Contains(h.allowedEngines, eng) {
-			return ntmediabox.RenderResponse{Ended: true}, fmt.Errorf("engine %q not permitted by worker policy", eng)
 		}
 		if req.MaxPixels > 0 && int64(req.MaxPixels) < effProf.Budget.MaxImagePixels {
 			effProf.Budget.MaxImagePixels = int64(req.MaxPixels)
@@ -400,20 +400,25 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 		ctx, cancel := context.WithTimeout(context.Background(), effProf.Budget.Timeout)
 		defer cancel()
 
-		inv, invErr := ValidateAndCountPages(ctx, req.Data, effProf, eng)
+		inv, invErr := ValidateAndCountPages(ctx, req.Data, effProf)
 		if invErr != nil {
 			return ntmediabox.RenderResponse{Ended: true}, invErr
 		}
 
-		r, oerr := Open(eng, req.Name, req.Data, effProf)
+		r, oerr := Open(req.Name, req.Data, effProf)
 		if oerr != nil {
 			return ntmediabox.RenderResponse{Ended: true}, oerr
+		}
+		metaBytes, merr := buildConfinedWorkerMeta(ctx, req.Data, r, inv, effProf.Budget)
+		if merr != nil {
+			_ = r.Close()
+			return ntmediabox.RenderResponse{Ended: true}, merr
 		}
 		h.r = r
 		h.activeProf = effProf
 		h.maxRenderDPI = maxDPI
 		h.pages = inv
-		return ntmediabox.RenderResponse{Pages: inv}, nil
+		return ntmediabox.RenderResponse{Meta: metaBytes, Pages: inv}, nil
 
 	case "pdf-render":
 		if h.r == nil {
@@ -472,16 +477,16 @@ func (h *confinedWorkerHandler) Close() error {
 //   - If RefuseActiveContent is set on prof, active content (JavaScript, XFA,
 //     Launch, 3D, Multimedia) is refused immediately.
 //   - Page count is bounded against prof.Budget.MaxPages.
-func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile, _ Engine) (int, error) {
-	nr, err := OpenNative("worker-preflight", data, prof)
+func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile) (int, error) {
+	nr, err := Open("worker-preflight", data, prof)
 	if err != nil {
 		return 0, err
 	}
 	defer nr.Close()
 
-	insp, ok := nr.(NativeInspector)
+	insp, ok := nr.(Inspector)
 	if !ok {
-		return 0, errors.New("missing native inspector")
+		return 0, errors.New("missing inspector")
 	}
 	if prof.RefuseActiveContent {
 		if inv := insp.Inventory(); inv != nil {
@@ -505,4 +510,75 @@ func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile
 		return 0, rerr
 	}
 	return 1, nil
+}
+
+func buildConfinedWorkerMeta(ctx context.Context, data []byte, r Renderer, pageCount int, budget native.Budget) ([]byte, error) {
+	wireLimits := workerwire.Limits{
+		MaxPages:         budget.MaxPages,
+		MaxImagesPerPage: workerwire.MaxImagesPerPage,
+	}
+	if pd, err := pdfdoc.Open(data, pdfdoc.Limits{
+		MaxFileBytes:     budget.MaxFileBytes,
+		MaxPages:         budget.MaxPages,
+		MaxStreamBytes:   budget.MaxStreamBytes,
+		MaxInflatedBytes: budget.MaxInflatedBytes,
+		MaxImagePixels:   budget.MaxImagePixels,
+		Timeout:          budget.Timeout,
+		MaxImageDraws:    workerwire.MaxImagesPerPage,
+	}); err == nil && pd.NumPages() == pageCount {
+		pages := make([]workerwire.PageMeta, pageCount)
+		for i := 0; i < pageCount; i++ {
+			box := [4]float64{0, 0, 612, 792}
+			if mb, ok, merr := pd.MediaBox(i + 1); merr == nil && ok {
+				box = [4]float64{mb.X0, mb.Y0, mb.X1, mb.Y1}
+			}
+			runs, rerr := pd.PageTextRuns(i + 1)
+			if rerr != nil || len(runs) > workerwire.MaxRuns {
+				runs = nil
+			}
+			imgs := pd.PageImages(i + 1)
+			if imgs < 0 {
+				imgs = 0
+			} else if imgs > workerwire.MaxImagesPerPage {
+				imgs = workerwire.MaxImagesPerPage
+			}
+			pages[i] = workerwire.PageMeta{Box: box, Runs: runs, Images: imgs}
+		}
+		if meta, eerr := workerwire.EncodePages(pages, wireLimits); eerr == nil {
+			return meta, nil
+		}
+	}
+
+	// Fallback for encrypted or GateRepair-recovered documents accepted by native/doc
+	// where pdfdoc's strict preflight declines.
+	pages := make([]workerwire.PageMeta, pageCount)
+	var stPages int
+	var insp Inspector
+	if v, ok := r.(Inspector); ok {
+		insp = v
+		stPages = len(insp.Structure().Pages)
+	}
+	for i := 0; i < pageCount; i++ {
+		box := [4]float64{0, 0, 612, 792}
+		imgs := 0
+		if insp != nil && i < stPages {
+			pi := insp.Structure().Pages[i]
+			mb := pi.CropBox
+			if mb.Empty() {
+				mb = pi.MediaBox
+			}
+			if !mb.Empty() {
+				box = [4]float64{mb.X0, mb.Y0, mb.X1, mb.Y1}
+			}
+			if dl, derr := insp.DisplayList(ctx, i+1); derr == nil {
+				for _, it := range dl.Items {
+					if it.Kind == displaylist.ItemImage && imgs < workerwire.MaxImagesPerPage {
+						imgs++
+					}
+				}
+			}
+		}
+		pages[i] = workerwire.PageMeta{Box: box, Images: imgs}
+	}
+	return workerwire.EncodePages(pages, wireLimits)
 }

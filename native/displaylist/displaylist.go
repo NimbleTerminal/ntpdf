@@ -308,11 +308,13 @@ type StrokePath struct {
 }
 
 // ClipScope pushes an intersected clipping path onto the active clip stack until
-// a matching ItemPopClip.
+// a matching ItemPopClip, or updates the current scope's clip mask in-place when
+// InPlace is true (because an earlier clip was already pushed in the same q/Q scope).
 type ClipScope struct {
-	Path Path     `json:"path"`
-	Rule FillRule `json:"rule"`
-	CTM  Matrix   `json:"ctm"`
+	Path    Path     `json:"path"`
+	Rule    FillRule `json:"rule"`
+	CTM     Matrix   `json:"ctm"`
+	InPlace bool     `json:"in_place,omitempty"`
 }
 
 // GlyphRun is a contiguous positioned run of glyphs sharing font and paint state.

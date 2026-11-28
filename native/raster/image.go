@@ -8,9 +8,8 @@ import (
 	"image/color"
 	"math"
 
-	"github.com/srwiley/rasterx"
-
 	"nimbleterminal.dev/ntpdf/native/displaylist"
+	"nimbleterminal.dev/ntpdf/native/internal/rasterx"
 )
 
 func (s *surfaceState) drawImage(dst *image.RGBA, id displaylist.ImageDraw) error {

@@ -81,7 +81,7 @@ func ShowPage(ctx context.Context, opts ShowOptions) (*ShowResult, error) {
 	}
 
 	res := &ShowResult{}
-	nr, nerr := render.OpenNative(opts.FilePath, data, opts.Profile)
+	nr, nerr := render.Open(opts.FilePath, data, opts.Profile)
 	if nr != nil {
 		defer nr.Close()
 	}
@@ -321,15 +321,15 @@ func TracePage(ctx context.Context, w io.Writer, pdfPath string, pageNum int, pr
 	if err != nil {
 		return err
 	}
-	nr, err := render.OpenNative(pdfPath, data, profile)
+	nr, err := render.Open(pdfPath, data, profile)
 	if err != nil {
 		return err
 	}
 	defer nr.Close()
 
-	insp, ok := nr.(render.NativeInspector)
+	insp, ok := nr.(render.Inspector)
 	if !ok {
-		return fmt.Errorf("renderer does not implement NativeInspector")
+		return fmt.Errorf("renderer does not implement Inspector")
 	}
 
 	fmt.Fprintf(w, "=== Inventory: %s ===\n", pdfPath)

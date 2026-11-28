@@ -2,14 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // Package render provides profile-gated, pure-Go PDF page rendering and
-// OS-confined worker execution:
-//
-//   - EngineNative ("native"): pure-Go display-list renderer that declines
-//     unsupported or profile-disallowed features cleanly instead of misrendering.
-//   - EngineAuto ("auto"): alias selecting EngineNative by default.
-//
-// Every Result explicitly records Engine provenance, any DeclinedError, and any
-// GateRepair audit entries performed.
+// OS-confined worker execution. Unsupported or profile-disallowed features
+// decline cleanly via *native.DeclinedError instead of misrendering, and every
+// Result records any DeclinedError or GateRepair audit entries performed.
 package render
 
 import (
@@ -27,14 +22,6 @@ import (
 	"nimbleterminal.dev/ntpdf/native/doc"
 	"nimbleterminal.dev/ntpdf/native/inventory"
 	"nimbleterminal.dev/ntpdf/native/raster"
-)
-
-// Engine selects the PDF rendering implementation.
-type Engine string
-
-const (
-	EngineNative Engine = "native"
-	EngineAuto   Engine = "auto"
 )
 
 // Options configures a single page render request.
@@ -57,54 +44,34 @@ func (o Options) effectiveBackground() color.RGBA {
 	return o.Background
 }
 
-// Result holds the rendered bitmap alongside provenance metadata stating which
-// Engine produced it, whether native declined, and any GateRepair audit entries.
+// Result holds the rendered bitmap alongside any DeclinedError and GateRepair
+// audit entries recorded while opening or rendering the page.
 type Result struct {
 	Image    *image.RGBA           `json:"-"`
-	Engine   Engine                `json:"engine"`
 	Declined *native.DeclinedError `json:"declined,omitempty"`
 	Repairs  []string              `json:"repairs,omitempty"`
 }
 
-// Renderer renders pages of an open PDF document and reports engine provenance.
+// Renderer renders pages of an open PDF document in pure Go.
 type Renderer interface {
 	RenderPage(ctx context.Context, pageNum int, opts Options) (Result, error)
 	Close() error
 }
 
-// NativeInspector exposes the native renderer's parsed structure, feature
-// inventory, and display list for conformance testing and triage tools.
-type NativeInspector interface {
+// Inspector exposes the renderer's parsed structure, feature inventory, and
+// display list for conformance testing and triage tools.
+type Inspector interface {
 	Renderer
 	Structure() doc.Structure
 	Inventory() *inventory.Report
 	DisplayList(ctx context.Context, pageNum int) (displaylist.Page, error)
 }
 
-// Open opens data using the requested Engine ("native" or "auto") under profile.
-// An empty engine defaults to EngineNative.
-func Open(engine Engine, name string, data []byte, profile native.Profile) (Renderer, error) {
-	switch engine {
-	case "", EngineNative:
-		return OpenNative(name, data, profile)
-	case EngineAuto:
-		return OpenAuto(name, data, profile)
-	default:
-		return nil, fmt.Errorf("render: unknown engine %q", engine)
-	}
-}
-
-// OpenAuto opens the pure-Go native renderer under profile,additionally
-// enforcing RefuseActiveContent upfront when enabled on profile.
-func OpenAuto(name string, data []byte, profile native.Profile) (Renderer, error) {
-	return OpenNative(name, data, profile)
-}
-
-// Factory adapts Open into an ntpdf.RendererFactory so existing ntpdf.Model
-// callers can supply custom native.Profile policies without API changes.
-func Factory(engine Engine, profile native.Profile) ntpdf.RendererFactory {
+// Factory adapts Open into an ntpdf.RendererFactory so ntpdf.Model callers can
+// supply custom native.Profile policies.
+func Factory(profile native.Profile) ntpdf.RendererFactory {
 	return func(name string, data []byte) (ntpdf.Renderer, error) {
-		r, err := Open(engine, name, data, profile)
+		r, err := Open(name, data, profile)
 		if err != nil {
 			return nil, err
 		}
@@ -130,7 +97,7 @@ func (a *ntpdfAdapter) RenderPageContext(ctx context.Context, pageNum, dpi int) 
 
 func (a *ntpdfAdapter) Close() error { return a.r.Close() }
 
-// nativeRenderer implements Renderer and NativeInspector in pure Go.
+// nativeRenderer implements Renderer and Inspector in pure Go.
 type nativeRenderer struct {
 	name    string
 	data    []byte
@@ -140,22 +107,22 @@ type nativeRenderer struct {
 	openDec *native.DeclinedError // Deferred decline when document-level feature is unsupported
 }
 
-// OpenNative opens a pure-Go native renderer. If the document requires an
-// unsupported or profile-disallowed feature at open time, OpenNative records
-// the DeclinedError so RenderPage surfaces it per page. Hard syntax errors in
+// Open opens a pure-Go PDF renderer under profile. If the document requires an
+// unsupported or profile-disallowed feature at open time, Open records the
+// DeclinedError so RenderPage surfaces it per page. Hard syntax errors in
 // strict mode return an error immediately.
-func OpenNative(name string, data []byte, profile native.Profile) (renderer Renderer, err error) {
+func Open(name string, data []byte, profile native.Profile) (renderer Renderer, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			err = native.RecoverPanic("render.OpenNative", rec)
+			err = native.RecoverPanic("render.Open", rec)
 		}
 	}()
 	budget := profile.Budget.Effective()
 	if len(data) == 0 {
-		return nil, fmt.Errorf("native Open %q: empty PDF data", name)
+		return nil, fmt.Errorf("render Open %q: empty PDF data", name)
 	}
 	if budget.MaxFileBytes > 0 && int64(len(data)) > budget.MaxFileBytes {
-		return nil, fmt.Errorf("native Open %q: %d bytes exceeds MaxFileBytes=%d", name, len(data), budget.MaxFileBytes)
+		return nil, fmt.Errorf("render Open %q: %d bytes exceeds MaxFileBytes=%d", name, len(data), budget.MaxFileBytes)
 	}
 
 	ctx := context.Background()
@@ -236,7 +203,7 @@ func (r *nativeRenderer) DisplayList(ctx context.Context, pageNum int) (dl displ
 func (r *nativeRenderer) RenderPage(ctx context.Context, pageNum int, opts Options) (res Result, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			res = Result{Engine: EngineNative}
+			res = Result{}
 			err = native.RecoverPanic("render.RenderPage", rec)
 		}
 	}()
@@ -244,30 +211,29 @@ func (r *nativeRenderer) RenderPage(ctx context.Context, pageNum int, opts Optio
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{Engine: EngineNative}, err
+		return Result{}, err
 	}
 	if r.openDec != nil {
-		return Result{Engine: EngineNative, Declined: r.openDec}, r.openDec
+		return Result{Declined: r.openDec}, r.openDec
 	}
 	dl, err := r.DisplayList(ctx, pageNum)
 	if err != nil {
 		var dec *native.DeclinedError
 		if errors.As(err, &dec) {
-			return Result{Engine: EngineNative, Declined: dec}, dec
+			return Result{Declined: dec}, dec
 		}
-		return Result{Engine: EngineNative}, err
+		return Result{}, err
 	}
 	img, err := rasterizeDisplayList(ctx, dl, opts, r.profile.Budget.Effective())
 	if err != nil {
 		var dec *native.DeclinedError
 		if errors.As(err, &dec) {
-			return Result{Engine: EngineNative, Declined: dec}, dec
+			return Result{Declined: dec}, dec
 		}
-		return Result{Engine: EngineNative}, err
+		return Result{}, err
 	}
 	return Result{
 		Image:   img,
-		Engine:  EngineNative,
 		Repairs: r.Structure().Repairs,
 	}, nil
 }
@@ -280,7 +246,8 @@ func rasterizeDisplayList(ctx context.Context, dl displaylist.Page, opts Options
 }
 
 // CompositeOverBackground composites src onto a solid bg *image.RGBA buffer so
-// any transparent backdrop pixels resolve deterministically against bg.
+// any transparent backdrop pixels resolve deterministically against bg using
+// Go's premultiplied-alpha Porter-Duff Over semantics.
 func CompositeOverBackground(src image.Image, bg color.RGBA) *image.RGBA {
 	if src == nil {
 		return nil
@@ -300,34 +267,6 @@ func CompositeOverBackground(src image.Image, bg color.RGBA) *image.RGBA {
 			copy(dst.Pix, rgba.Pix)
 			return dst
 		}
-		bgR, bgG, bgB := uint32(bg.R), uint32(bg.G), uint32(bg.B)
-		for y := 0; y < h; y++ {
-			sRow := (y + b.Min.Y - rgba.Rect.Min.Y) * rgba.Stride
-			dRow := y * dst.Stride
-			for x := 0; x < w; x++ {
-				si := sRow + (x+b.Min.X-rgba.Rect.Min.X)*4
-				di := dRow + x*4
-				sa := uint32(rgba.Pix[si+3])
-				if sa == 0 {
-					dst.Pix[di+0] = bg.R
-					dst.Pix[di+1] = bg.G
-					dst.Pix[di+2] = bg.B
-					dst.Pix[di+3] = 255
-				} else if sa == 255 {
-					dst.Pix[di+0] = rgba.Pix[si+0]
-					dst.Pix[di+1] = rgba.Pix[si+1]
-					dst.Pix[di+2] = rgba.Pix[si+2]
-					dst.Pix[di+3] = 255
-				} else {
-					inv := 255 - sa
-					dst.Pix[di+0] = uint8((uint32(rgba.Pix[si+0])*sa + bgR*inv + 127) / 255)
-					dst.Pix[di+1] = uint8((uint32(rgba.Pix[si+1])*sa + bgG*inv + 127) / 255)
-					dst.Pix[di+2] = uint8((uint32(rgba.Pix[si+2])*sa + bgB*inv + 127) / 255)
-					dst.Pix[di+3] = 255
-				}
-			}
-		}
-		return dst
 	}
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
 	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Over)

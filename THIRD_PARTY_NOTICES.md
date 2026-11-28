@@ -3,11 +3,17 @@
 `ntpdf` (`nimbleterminal.dev/ntpdf`) is licensed under the MIT License; see
 [LICENSE.txt](./LICENSE.txt).
 
-## Prior-Art Design References Checked (No Code Copied)
+## Prior-Art & Conformance Oracle References (No Code Copied)
 
-During the design of `ntpdf/native` and `ntpdf/conformance`, the architectures of
-the following open-source projects were studied and their licences verified:
+During the design and differential verification of `ntpdf/native` and
+`ntpdf/conformance`, the following open-source projects were used as
+architectural or differential-testing references and their licences verified:
 
+- **Chromium PDFium** (`https://pdfium.googlesource.com/pdfium`) — **BSD-3-Clause**.
+  Used out-of-band as the differential rendering and structural reference oracle
+  (`pdfium-8111-v4`) during development to validate `ntpdf/native` and calibrate
+  perceptual Oklab comparison thresholds; no PDFium code or WASM binaries are
+  linked or distributed in `ntpdf`.
 - **Mozilla `pdf.js`** (`https://github.com/mozilla/pdf.js`) — **Apache License 2.0**.
   Studied for worker/display separation, flat operator/display-list design, and
   strict vs. xref-recovery modes. No code copied. (Note: individual files in
@@ -158,10 +164,44 @@ Corp; `ntfonts` embeds subsets of Literata, Newsreader, IBM Plex Sans/Mono,
 Source Serif 4, Iosevka, JetBrains Mono, and Noto Sans Symbols 2 / Math under
 **SIL Open Font License 1.1**).
 
-### `github.com/srwiley/rasterx` (`github.com/neomantra/rasterx` v0.1.1)
+### `native/internal/rasterx` (derived from `github.com/srwiley/rasterx` / `github.com/neomantra/rasterx` v0.1.1)
 
 https://github.com/srwiley/rasterx & https://github.com/neomantra/rasterx —
-**BSD-3-Clause** (Copyright 2018 by the rasterx Authors / S.R.Wiley).
+**BSD-3-Clause** (internalized into `native/internal/rasterx` so downstream
+consumers receive even-odd winding and bounded scanline fixes without requiring
+`go.mod` `replace` directives; see `native/internal/rasterx/LICENSE`):
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2018, Steven R Wiley
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ### `github.com/go-text/typesetting` v0.3.5
 

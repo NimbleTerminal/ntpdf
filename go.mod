@@ -11,7 +11,6 @@ require (
 	charm.land/lipgloss/v2 v2.0.6
 	github.com/go-text/typesetting v0.3.5
 	github.com/ledongthuc/pdf v0.0.0-20261020125853-5e46805f718e
-	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
 	golang.org/x/image v0.47.0
 	nimbleterminal.dev/ntfonts v0.3.1
 	nimbleterminal.dev/ntmediabox v0.1.0
@@ -38,6 +37,3 @@ require (
 	nimbleterminal.dev/ntconfine/pkg/confine v0.1.0 // indirect
 	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.1.0 // indirect
 )
-
-// Vector rendering fork shared across ntsvg, nttypeset, nthtml, and ntbrowser.
-replace github.com/srwiley/rasterx => github.com/neomantra/rasterx v0.1.1

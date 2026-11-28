@@ -294,6 +294,7 @@ func (s *surfaceState) evalSoftMask(sm *displaylist.SoftMaskSpec) (*image.Alpha,
 		w:      s.w,
 		h:      s.h,
 		devMat: s.devMat,
+		mem:    s.mem,
 	}
 	if sm.Group.Knockout {
 		initBg := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
@@ -357,6 +358,7 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 		h:          s.h,
 		devMat:     s.devMat,
 		groupAlpha: localGroupAlpha,
+		mem:        s.mem,
 	}
 
 	if grp.Knockout {
@@ -415,17 +417,20 @@ func (s *surfaceState) drawKnockoutItems(
 		elemAlpha = make([]uint8, s.w*s.h)
 	}
 
+	baseClipLen := len(s.clipStack)
+	defer s.popClipsTo(baseClipLen)
+
 	for _, it := range items {
 		switch it.Kind {
 		case displaylist.ItemPushClip:
 			if it.Clip != nil {
-				s.pushClip(*it.Clip)
+				if err := s.pushClip(*it.Clip, baseClipLen); err != nil {
+					return err
+				}
 			}
 			continue
 		case displaylist.ItemPopClip:
-			if len(s.clipStack) > 0 {
-				s.clipStack = s.clipStack[:len(s.clipStack)-1]
-			}
+			s.popOneClip(baseClipLen)
 			continue
 		}
 
@@ -437,6 +442,7 @@ func (s *surfaceState) drawKnockoutItems(
 			h:         s.h,
 			devMat:    s.devMat,
 			clipStack: slices.Clone(s.clipStack),
+			mem:       s.mem,
 		}
 		if err := shapeState.drawItems(shapeBuf, []displaylist.Item{shapeItem}); err != nil {
 			return err
@@ -453,6 +459,7 @@ func (s *surfaceState) drawKnockoutItems(
 			devMat:     s.devMat,
 			clipStack:  slices.Clone(s.clipStack),
 			groupAlpha: elemAlpha,
+			mem:        s.mem,
 		}
 		if err := elemState.drawItems(elemBuf, []displaylist.Item{it}); err != nil {
 			return err

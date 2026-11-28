@@ -564,8 +564,7 @@ func (m *Model) Dispose() tea.Cmd {
 }
 
 // Close releases picture transport and renderer-side resources held by the
-// currently-loaded document (e.g. pdfium document handle and pool instance).
-// Safe to call when no document is loaded.
+// currently-loaded document. Safe to call when no document is loaded.
 func (m *Model) Close() error {
 	bump(m.loadGen)
 	bump(m.renderGen)
@@ -967,8 +966,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case pdfLoadedMsg:
 		if msg.gen != currentGen(m.loadGen) {
 			// Stale load: a newer SetPDF superseded it. Close the Renderer
-			// the stale load built so we don't leak its document handle /
-			// pdfium pool instance.
+			// the stale load built so we don't leak its document handle.
 			if msg.renderer != nil {
 				_ = msg.renderer.Close()
 			}
@@ -1088,7 +1086,7 @@ func (m *Model) dispatchKey(msg tea.KeyMsg) tea.Cmd {
 // specific (document, request) pair. The renderer pointer itself is
 // also captured, so a SetPDF-triggered Close on the previous Renderer
 // must serialize with this in-flight RenderPage call — see
-// pdfiumRenderer's sync.Mutex.
+// nativeDocRenderer's sync.Mutex.
 func (m *Model) renderPageCmd(page int) tea.Cmd {
 	if m.cur == nil || m.path == "" {
 		return nil

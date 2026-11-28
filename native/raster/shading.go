@@ -8,9 +8,8 @@ import (
 	"image/color"
 	"math"
 
-	"github.com/srwiley/rasterx"
-
 	"nimbleterminal.dev/ntpdf/native/displaylist"
+	"nimbleterminal.dev/ntpdf/native/internal/rasterx"
 )
 
 func (s *surfaceState) drawShadingOp(dst *image.RGBA, sd displaylist.ShadingDraw) error {
@@ -140,18 +139,23 @@ func (s *surfaceState) paintTilingPatternInto(
 			w:      stepW,
 			h:      stepH,
 			devMat: displaylist.Matrix{sx, 0, 0, sy, tx, ty},
+			mem:    s.mem,
 		}
 		if bb.Width() < pat.XStep-1e-4 || bb.Height() < pat.YStep-1e-4 {
 			var cellClip displaylist.Path
 			cellClip.AddRect(bb.X0, bb.Y0, bb.Width(), bb.Height())
-			cellState.pushClip(displaylist.ClipScope{
+			if err := cellState.pushClip(displaylist.ClipScope{
 				Path: cellClip,
 				Rule: displaylist.FillNonZero,
 				CTM:  displaylist.Identity(),
-			})
+			}, 0); err != nil {
+				return err
+			}
 		}
-		if err := cellState.drawItems(cellTile, pat.CellItems); err != nil {
-			return err
+		cellErr := cellState.drawItems(cellTile, pat.CellItems)
+		cellState.popClipsTo(0)
+		if cellErr != nil {
+			return cellErr
 		}
 
 		origDev := patToDev.Transform(displaylist.Point{X: bb.X0, Y: bb.Y0})
@@ -229,14 +233,19 @@ func (s *surfaceState) paintTilingPatternInto(
 				w:      s.w,
 				h:      s.h,
 				devMat: tileDevMat,
+				mem:    s.mem,
 			}
-			tileState.pushClip(displaylist.ClipScope{
+			if err := tileState.pushClip(displaylist.ClipScope{
 				Path: cellClipPath,
 				Rule: displaylist.FillNonZero,
 				CTM:  displaylist.Identity(),
-			})
-			if err := tileState.drawItems(layer, pat.CellItems); err != nil {
+			}, 0); err != nil {
 				return err
+			}
+			tileErr := tileState.drawItems(layer, pat.CellItems)
+			tileState.popClipsTo(0)
+			if tileErr != nil {
+				return tileErr
 			}
 		}
 	}

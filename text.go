@@ -17,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/ledongthuc/pdf"
+	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/pdfdoc"
 )
 
@@ -241,7 +242,7 @@ func runLoadFromBytes(name string, data []byte, gen uint64, factory RendererFact
 	if factory != nil {
 		renderer, rendererErr = factory(name, data)
 		var confined *confinedLoadError
-		if errors.As(rendererErr, &confined) {
+		if errors.As(rendererErr, &confined) || workerwire.IsConfinedError(rendererErr) {
 			return pdfErrMsg{err: rendererErr, gen: gen}
 		}
 	}
@@ -251,6 +252,17 @@ func runLoadFromBytes(name string, data []byte, gen uint64, factory RendererFact
 	var lazyPages *lazyDocPages
 	if provider, ok := renderer.(pdfPagesProvider); ok {
 		pages = provider.pdfPages()
+	}
+	if pages == nil {
+		if wp, ok := renderer.(workerwire.PagesProvider); ok {
+			pages = pagesFromWorkerMeta(wp.WorkerPages())
+		}
+	}
+	if pages != nil && limits.MaxPages > 0 && len(pages) > limits.MaxPages {
+		return pdfErrMsg{
+			err: fmt.Errorf("PDF %q has %d pages, exceeds MaxPages=%d", name, len(pages), limits.MaxPages),
+			gen: gen,
+		}
 	}
 	if lp, ok := renderer.(pdfLazyPagesProvider); ok {
 		lazyPages = lp.pdfLazyPages()

@@ -69,7 +69,7 @@ a `/Group /S /Transparency` or non-unit alpha), it fills the bitmap with
 `0x00000000` (transparent black).
 
 ### Decision
-Both the conformance oracle (`conformance/oracle.go`) and `render.OpenPDFium`
+Both the conformance oracle (`conformance/oracle.go`) and `ntpdf/render`
 composite rendered bitmaps over opaque white (`#FFFFFF`) by default (matching
 standard PDF viewer paper backdrop and `ntpicture` light-page presentation),
 ensuring pages with and without transparency groups compare in an identical
@@ -343,5 +343,7 @@ AGPL test-asset dependencies from the repository.
    expectations (`1.33 MiB`) for all 40 committed `micro` and `regress` fixtures
    into `conformance/expected/`, removed `go-pdfium`, `tetratelabs/wazero`,
    `jolestar/go-commons-pool`, and `nimbleterminal.dev/ntshim` (`@embedpdf/pdfium`),
-   and unified `ntpdf.DefaultRendererFactory` across native OS targets,
-   `GOOS=js GOARCH=wasm`, and `GOOS=wasip1 GOARCH=wasm` on pure-Go `ntpdf/native`.
+   simplified `ntpdf/render` (`render.Open`, `render.Factory`, `render.ServeWorker`)
+   to a single pure-Go renderer API without multi-engine dispatch, and unified
+   `ntpdf.DefaultRendererFactory` across native OS targets, `GOOS=js GOARCH=wasm`,
+   and `GOOS=wasip1 GOARCH=wasm` on pure-Go `ntpdf/native`.

@@ -144,7 +144,7 @@ func failureSignature(ctx context.Context, data []byte, pageNum int, _ *Oracle, 
 	)
 	func() {
 		defer func() { panicked = recover() }()
-		nr, openErr = render.OpenNative("reduce-probe", data, profile)
+		nr, openErr = render.Open("reduce-probe", data, profile)
 	}()
 	var perr *native.PanicError
 	if panicked != nil || errors.As(openErr, &perr) {

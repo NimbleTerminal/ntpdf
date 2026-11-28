@@ -45,11 +45,13 @@ type File struct {
 	cryptHandler *crypt.Handler
 	encryptObjID int
 
-	mu      sync.Mutex
-	cache   map[int]Value
-	objStms map[int]map[int]Value
-	loading map[int]bool
-	repairs []string
+	mu          sync.Mutex
+	cache       map[int]Value
+	objStms     map[int]map[int]Value
+	loading     map[int]bool
+	decoding    map[int]bool
+	decodeDepth int
+	repairs     []string
 }
 
 // OpenResult carries partial syntax/encryption feature discoveries alongside
@@ -97,9 +99,10 @@ func OpenDetailed(ctx context.Context, data []byte, profile native.Profile) (Ope
 		budget:  budget,
 		tracker: filter.NewTracker(budget),
 		xref:    make(map[int]xrefEntry),
-		cache:   make(map[int]Value),
-		objStms: make(map[int]map[int]Value),
-		loading: make(map[int]bool),
+		cache:    make(map[int]Value),
+		objStms:  make(map[int]map[int]Value),
+		loading:  make(map[int]bool),
+		decoding: make(map[int]bool),
 	}
 
 	needXRefRepair := false
@@ -373,7 +376,7 @@ func (f *File) parseXRefStreamAt(ctx context.Context, offset int) (Dict, error) 
 	}
 	f.syntaxFeats = append(f.syntaxFeats, ffeats...)
 
-	rawXRef, err := filter.DecodePipeline(ctx, st.Raw, steps, f.profile, f.tracker)
+	rawXRef, err := filter.DecodePipeline(ctx, st.Raw, steps, f.profile, f.StreamTracker(ctx))
 	if err != nil {
 		return Dict{}, err
 	}
@@ -746,8 +749,35 @@ func (f *File) CryptFeatures() []native.Feature {
 	return native.NormalizeFeatures(f.cryptFeats)
 }
 
-// Tracker returns the file's shared decompression budget tracker.
+type streamTrackerKey struct{}
+
+// WithStreamTracker attaches a fresh operation-scoped decompression budget
+// tracker initialized from budget to ctx if ctx does not already carry one.
+// Nested stream decodes within the same operation share that tracker, while
+// subsequent page renders or page checks each receive their own budget.
+func WithStreamTracker(ctx context.Context, budget native.Budget) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Value(streamTrackerKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, streamTrackerKey{}, filter.NewTracker(budget))
+}
+
+// Tracker returns the file's open-time decompression budget tracker.
 func (f *File) Tracker() *filter.Tracker { return f.tracker }
+
+// StreamTracker returns the operation-scoped decompression tracker attached to
+// ctx by WithStreamTracker, or falls back to the file's open-time tracker.
+func (f *File) StreamTracker(ctx context.Context) *filter.Tracker {
+	if ctx != nil {
+		if tr, ok := ctx.Value(streamTrackerKey{}).(*filter.Tracker); ok && tr != nil {
+			return tr
+		}
+	}
+	return f.tracker
+}
 
 // ObjectIDs returns all in-use object IDs in the cross-reference table/streams.
 func (f *File) ObjectIDs() []int {
@@ -976,12 +1006,20 @@ func (f *File) extractFilterSteps(ctx context.Context, d Dict) ([]filter.Step, [
 		fp := ExtractSingleFilterParams(pd)
 		if (nm == "JBIG2Decode") && pd.Has("JBIG2Globals") {
 			if gv, ok := pd.Get("JBIG2Globals"); ok {
-				if gRes, gerr := f.resolveNoLock(ctx, gv, 0); gerr == nil {
-					if gst, ok := gRes.(*Stream); ok {
-						if gBytes, derr := f.decodeStreamNoLock(ctx, gst); derr == nil {
-							fp.JBIG2Globals = gBytes
-						}
+				gRes, gerr := f.resolveNoLock(ctx, gv, 0)
+				if gerr != nil {
+					return nil, nil, fmt.Errorf("native/cos: resolving JBIG2Globals: %w", gerr)
+				}
+				if _, isNull := gRes.(Null); !isNull {
+					gst, ok := gRes.(*Stream)
+					if !ok {
+						return nil, nil, errors.New("native/cos: /JBIG2Globals is not a stream")
 					}
+					gBytes, derr := f.decodeStreamNoLock(ctx, gst)
+					if derr != nil {
+						return nil, nil, fmt.Errorf("native/cos: decoding JBIG2Globals: %w", derr)
+					}
+					fp.JBIG2Globals = gBytes
 				}
 			}
 		}
@@ -1048,6 +1086,27 @@ func ExtractSingleFilterParams(d Dict) filter.Params {
 	return p
 }
 
+func (f *File) beginStreamDecodeNoLock(objID int) error {
+	if f.budget.MaxDepth > 0 && f.decodeDepth >= f.budget.MaxDepth {
+		return fmt.Errorf("native/cos: stream decode nesting depth exceeds MaxDepth=%d", f.budget.MaxDepth)
+	}
+	if objID > 0 {
+		if f.decoding[objID] {
+			return fmt.Errorf("native/cos: cycle detected while decoding stream object %d", objID)
+		}
+		f.decoding[objID] = true
+	}
+	f.decodeDepth++
+	return nil
+}
+
+func (f *File) endStreamDecodeNoLock(objID int) {
+	f.decodeDepth--
+	if objID > 0 {
+		delete(f.decoding, objID)
+	}
+}
+
 // DecodeImageStream decrypts st (when applicable) and runs all stream filters
 // except a trailing image-specific codec (DCTDecode, JBIG2Decode, or JPXDecode),
 // returning the decoded payload alongside any trailing codec name and params.
@@ -1056,7 +1115,12 @@ func (f *File) DecodeImageStream(ctx context.Context, st *Stream, profile native
 		return nil, "", filter.Params{}, nil
 	}
 	f.mu.Lock()
+	if err := f.beginStreamDecodeNoLock(st.ObjID); err != nil {
+		f.mu.Unlock()
+		return nil, "", filter.Params{}, err
+	}
 	steps, _, err := f.extractFilterSteps(ctx, st.Dict)
+	f.endStreamDecodeNoLock(st.ObjID)
 	f.mu.Unlock()
 	if err != nil {
 		return nil, "", filter.Params{}, err
@@ -1119,7 +1183,7 @@ func (f *File) DecodeImageStream(ctx context.Context, st *Stream, profile native
 			pipeSteps = steps[:len(steps)-1]
 		}
 	}
-	data, err := filter.DecodePipeline(ctx, raw, pipeSteps, profile, f.tracker)
+	data, err := filter.DecodePipeline(ctx, raw, pipeSteps, profile, f.StreamTracker(ctx))
 	if err != nil {
 		return nil, "", filter.Params{}, err
 	}
@@ -1137,6 +1201,10 @@ func (f *File) decodeStreamNoLock(ctx context.Context, st *Stream) ([]byte, erro
 	if st == nil {
 		return nil, nil
 	}
+	if err := f.beginStreamDecodeNoLock(st.ObjID); err != nil {
+		return nil, err
+	}
+	defer f.endStreamDecodeNoLock(st.ObjID)
 	steps, _, err := f.extractFilterSteps(ctx, st.Dict)
 	if err != nil {
 		return nil, err
@@ -1158,7 +1226,7 @@ func (f *File) decodeStreamNoLock(ctx context.Context, st *Stream) ([]byte, erro
 			return nil, err
 		}
 	}
-	return filter.DecodePipeline(ctx, raw, steps, f.profile, f.tracker)
+	return filter.DecodePipeline(ctx, raw, steps, f.profile, f.StreamTracker(ctx))
 }
 
 // FormatVersionHelper normalizes e.g. Catalog /Version override if present.

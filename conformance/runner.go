@@ -245,12 +245,12 @@ func evaluateFile(ctx context.Context, entry CorpusEntry, data []byte, cfg RunCo
 	)
 	func() {
 		defer func() { panicked = recover() }()
-		nr, openErr = render.OpenNative(entry.ID, data, cfg.Profile)
+		nr, openErr = render.Open(entry.ID, data, cfg.Profile)
 	}()
 
 	var perr *native.PanicError
 	if panicked != nil || errors.As(openErr, &perr) {
-		detail := fmt.Sprintf("panic in OpenNative: %v", panicked)
+		detail := fmt.Sprintf("panic in render.Open: %v", panicked)
 		if perr != nil {
 			detail = perr.Error()
 		}
@@ -268,9 +268,9 @@ func evaluateFile(ctx context.Context, entry CorpusEntry, data []byte, cfg RunCo
 		defer nr.Close()
 	}
 
-	var inspector render.NativeInspector
+	var inspector render.Inspector
 	if nr != nil {
-		inspector, _ = nr.(render.NativeInspector)
+		inspector, _ = nr.(render.Inspector)
 	}
 
 	// Inventory check
@@ -300,12 +300,12 @@ func evaluateFile(ctx context.Context, entry CorpusEntry, data []byte, cfg RunCo
 		if errors.As(openErr, &dec) {
 			fres.StructureDecline = dec.Label()
 		} else {
-			fres.StructureDiffs = []string{"OpenNative error: " + openErr.Error()}
+			fres.StructureDiffs = []string{"render.Open error: " + openErr.Error()}
 		}
 	} else if inspector != nil {
 		st := inspector.Structure()
 		if st.PageCount == 0 {
-			// OpenNative recorded a deferred document-level decline; check page 1 to retrieve it.
+			// render.Open recorded a deferred document-level decline; check page 1 to retrieve it.
 			_, pErr := nr.RenderPage(fileCtx, 1, render.Options{DPI: 72})
 			var dec *native.DeclinedError
 			if errors.As(pErr, &dec) {
@@ -388,7 +388,7 @@ func evaluateSinglePage(
 	docStructPass bool,
 	docStructDiffs []string,
 	nr render.Renderer,
-	inspector render.NativeInspector,
+	inspector render.Inspector,
 	openErr error,
 	cfg RunConfig,
 ) PageResult {

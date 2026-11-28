@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package raster rasterizes resolution-independent displaylist.Page data into
-// *image.RGBA bitmaps using github.com/srwiley/rasterx (neomantra/rasterx).
+// *image.RGBA bitmaps using native/internal/rasterx.
 package raster
 
 import (
@@ -13,11 +13,11 @@ import (
 	"image/draw"
 	"math"
 
-	"github.com/srwiley/rasterx"
 	"golang.org/x/image/math/fixed"
 
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/displaylist"
+	"nimbleterminal.dev/ntpdf/native/internal/rasterx"
 )
 
 // RenderPage rasterizes dl at dpi onto background bg, respecting budget limits.
@@ -32,7 +32,11 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 		return nil, errors.New("native/raster: invalid PDF page dimensions")
 	}
 
-	maxPixels := budget.MaxImagePixels
+	effBudget := budget.Effective()
+	maxPixels := effBudget.MaxImagePixels
+	if budget.MaxImagePixels > 0 {
+		maxPixels = budget.MaxImagePixels
+	}
 	if maxPixels <= 0 || maxPixels > 400_000_000 {
 		maxPixels = 400_000_000
 	}
@@ -69,6 +73,7 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 		w:      wPx,
 		h:      hPx,
 		devMat: devMat,
+		mem:    newRasterMemTracker(maxPixels),
 	}
 	if err := st.drawItems(pageLayer, dl.Items); err != nil {
 		return nil, err
@@ -94,6 +99,51 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 	return dst, nil
 }
 
+// rasterMemTracker bounds total simultaneously live clip-mask pixels across
+// the root surface and all nested transparency/soft-mask/pattern surfaces.
+type rasterMemTracker struct {
+	liveMaskPixels int64
+	maxMaskPixels  int64
+}
+
+func newRasterMemTracker(maxPixels int64) *rasterMemTracker {
+	return &rasterMemTracker{
+		maxMaskPixels: satMulMaskPixels(maxPixels, 8),
+	}
+}
+
+func satMulMaskPixels(a, b int64) int64 {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt64/b {
+		return math.MaxInt64
+	}
+	return a * b
+}
+
+func (m *rasterMemTracker) allocMask(pixels int64) error {
+	if m == nil || pixels <= 0 {
+		return nil
+	}
+	if m.maxMaskPixels > 0 && (pixels > m.maxMaskPixels || m.liveMaskPixels > m.maxMaskPixels-pixels) {
+		return errors.New("native/raster: live clip-mask memory exceeds budget")
+	}
+	m.liveMaskPixels += pixels
+	return nil
+}
+
+func (m *rasterMemTracker) freeMask(pixels int64) {
+	if m == nil || pixels <= 0 {
+		return
+	}
+	if pixels >= m.liveMaskPixels {
+		m.liveMaskPixels = 0
+	} else {
+		m.liveMaskPixels -= pixels
+	}
+}
+
 type surfaceState struct {
 	ctx        context.Context
 	w, h       int
@@ -101,6 +151,7 @@ type surfaceState struct {
 	clipStack  []*image.Alpha
 	scratch    *image.RGBA
 	groupAlpha []uint8
+	mem        *rasterMemTracker
 }
 
 func (s *surfaceState) activeClip() *image.Alpha {
@@ -108,6 +159,19 @@ func (s *surfaceState) activeClip() *image.Alpha {
 		return nil
 	}
 	return s.clipStack[len(s.clipStack)-1]
+}
+
+func (s *surfaceState) popOneClip(minLen int) {
+	if len(s.clipStack) > minLen {
+		s.clipStack = s.clipStack[:len(s.clipStack)-1]
+		s.mem.freeMask(int64(s.w) * int64(s.h))
+	}
+}
+
+func (s *surfaceState) popClipsTo(minLen int) {
+	for len(s.clipStack) > minLen {
+		s.popOneClip(minLen)
+	}
 }
 
 func (s *surfaceState) ensureScratch() *image.RGBA {
@@ -118,6 +182,9 @@ func (s *surfaceState) ensureScratch() *image.RGBA {
 }
 
 func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) error {
+	baseClipLen := len(s.clipStack)
+	defer s.popClipsTo(baseClipLen)
+
 	for _, it := range items {
 		if s.ctx != nil {
 			if err := s.ctx.Err(); err != nil {
@@ -127,12 +194,12 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 		switch it.Kind {
 		case displaylist.ItemPushClip:
 			if it.Clip != nil {
-				s.pushClip(*it.Clip)
+				if err := s.pushClip(*it.Clip, baseClipLen); err != nil {
+					return err
+				}
 			}
 		case displaylist.ItemPopClip:
-			if len(s.clipStack) > 0 {
-				s.clipStack = s.clipStack[:len(s.clipStack)-1]
-			}
+			s.popOneClip(baseClipLen)
 		case displaylist.ItemFillPath:
 			if it.Fill != nil {
 				if err := s.drawFill(dst, *it.Fill, true); err != nil {
@@ -223,13 +290,28 @@ func isAxisAlignedRectPath(p displaylist.Path, m displaylist.Matrix) (int, int, 
 		int(math.Ceil(maxX - eps)), int(math.Ceil(maxY - eps)), true
 }
 
-func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
+func (s *surfaceState) pushClip(cs displaylist.ClipScope, minOwnLen int) error {
 	totalMat := s.devMat.Mul(cs.CTM)
+	inPlace := cs.InPlace && len(s.clipStack) > minOwnLen
 	if x0, y0, x1, y1, ok := isAxisAlignedRectPath(cs.Path, totalMat); ok {
 		x0 = max(0, min(s.w, x0))
 		y0 = max(0, min(s.h, y0))
 		x1 = max(0, min(s.w, x1))
 		y1 = max(0, min(s.h, y1))
+		if inPlace {
+			mask := s.clipStack[len(s.clipStack)-1]
+			clear(mask.Pix[:y0*s.w])
+			for y := y0; y < y1; y++ {
+				row := y * s.w
+				clear(mask.Pix[row : row+x0])
+				clear(mask.Pix[row+x1 : row+s.w])
+			}
+			clear(mask.Pix[y1*s.w:])
+			return nil
+		}
+		if err := s.mem.allocMask(int64(s.w) * int64(s.h)); err != nil {
+			return err
+		}
 		mask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
 		parent := s.activeClip()
 		for y := y0; y < y1; y++ {
@@ -245,7 +327,7 @@ func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
 			}
 		}
 		s.clipStack = append(s.clipStack, mask)
-		return
+		return nil
 	}
 	tmp := s.ensureScratch()
 	clear(tmp.Pix)
@@ -257,6 +339,20 @@ func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
 	feedTransformedPath(filler, cs.Path, totalMat)
 	filler.Draw()
 
+	if inPlace {
+		mask := s.clipStack[len(s.clipStack)-1]
+		for i := 0; i < len(mask.Pix); i++ {
+			pa := uint32(mask.Pix[i])
+			if pa != 0 {
+				a := uint32(tmp.Pix[i*4+3])
+				mask.Pix[i] = uint8((a*pa + 127) / 255)
+			}
+		}
+		return nil
+	}
+	if err := s.mem.allocMask(int64(s.w) * int64(s.h)); err != nil {
+		return err
+	}
 	mask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
 	parent := s.activeClip()
 	if parent == nil {
@@ -271,6 +367,7 @@ func (s *surfaceState) pushClip(cs displaylist.ClipScope) {
 		}
 	}
 	s.clipStack = append(s.clipStack, mask)
+	return nil
 }
 
 func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath, snapRect bool) error {

@@ -108,7 +108,7 @@ func TestDefaultKeyMapBindsExpectedKeys(t *testing.T) {
 
 // fakeRenderer is a Renderer that returns a single-pixel image. Used to
 // verify the widget plumbs the renderer correctly without depending on
-// pdfium being able to actually open the test file.
+// parsing a real PDF test file.
 type fakeRenderer struct {
 	calls  int
 	page   int
@@ -325,7 +325,7 @@ func TestStaleLoadedMsgClosesRenderer(t *testing.T) {
 	bump(m.loadGen) // gen=2 — current
 
 	// Stale msg carrying gen=1 should be ignored AND its Renderer closed
-	// so we don't leak a pdfium handle.
+	// so we don't leak a renderer handle.
 	msg := pdfLoadedMsg{path: "/tmp/old.pdf", pages: make([]pdfPage, 9), renderer: stale, gen: 1}
 	m, _ = m.Update(msg)
 	if stale.closes != 1 {
@@ -665,7 +665,7 @@ func TestRendererFactoryErrorSurfacesViaRendererErr(t *testing.T) {
 	// Regression: factory errors used to be silently dropped, so
 	// HasRenderer() returned true while m.cur was nil. Now RendererErr
 	// carries the cause and HasRenderer reflects actual attachment.
-	wantErr := errors.New("pdfium boom")
+	wantErr := errors.New("renderer boom")
 	factory := func(string, []byte) (Renderer, error) { return nil, wantErr }
 	m := NewWithConfig(Config{Cols: 80, Rows: 24, RendererFactory: factory})
 	gen := bump(m.loadGen)

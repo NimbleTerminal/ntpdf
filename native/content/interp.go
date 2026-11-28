@@ -35,6 +35,7 @@ type graphicsState struct {
 	ais                bool
 	softMask           *displaylist.SoftMaskSpec
 	clipDepth          int
+	scopeHasClip       bool
 	text               textState
 }
 
@@ -114,6 +115,9 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 	if d == nil {
 		return displaylist.Page{}, errors.New("native/content: nil doc.Document")
 	}
+	budget := profile.Budget.Effective()
+	ctx = cos.WithStreamTracker(ctx, budget)
+
 	st := d.Structure()
 	if pageNum < 1 || pageNum > len(st.Pages) {
 		return displaylist.Page{}, fmt.Errorf("native/content: page %d out of range 1..%d", pageNum, len(st.Pages))
@@ -268,6 +272,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 	var stack []graphicsState
 	gs := initGS.clone()
 	gs.clipDepth = 0
+	gs.scopeHasClip = false
 
 	var curPath displaylist.Path
 	var curPt, subpathStart displaylist.Point
@@ -303,16 +308,21 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return err
 			}
 			if len(curPath.Verbs) > 0 {
+				inPlace := gs.scopeHasClip
 				items = append(items, displaylist.Item{
 					Kind:   displaylist.ItemPushClip,
 					Source: span,
 					Clip: &displaylist.ClipScope{
-						Path: clonePath(curPath),
-						Rule: pendingClipRule,
-						CTM:  gs.ctm,
+						Path:    clonePath(curPath),
+						Rule:    pendingClipRule,
+						CTM:     gs.ctm,
+						InPlace: inPlace,
 					},
 				})
-				gs.clipDepth++
+				if !inPlace {
+					gs.scopeHasClip = true
+					gs.clipDepth++
+				}
 			}
 			pendingClip = false
 		}
@@ -522,6 +532,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 					return fmt.Errorf("native/content: graphics state stack exceeds MaxDepth=%d", it.budget.MaxDepth)
 				}
 				stack = append(stack, gs.clone())
+				gs.scopeHasClip = false
 				return nil
 
 			case "Q":

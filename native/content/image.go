@@ -93,7 +93,7 @@ func (it *interpreter) buildImageDraw(
 		if err := it.requireFeature(native.FeatureJBIG2); err != nil {
 			return nil, err
 		}
-		payload, err = filter.DecodeJBIG2(it.ctx, codecParms.JBIG2Globals, payload, w, h, it.budget.MaxImagePixels, it.file.Tracker())
+		payload, err = filter.DecodeJBIG2(it.ctx, codecParms.JBIG2Globals, payload, w, h, it.budget.MaxImagePixels, it.file.StreamTracker(it.ctx))
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +141,7 @@ func (it *interpreter) buildImageDraw(
 		if err := it.requireFeature(native.FeatureJPX); err != nil {
 			return nil, err
 		}
-		jpxDecoded, err = filter.DecodeJPX(it.ctx, payload, it.budget.MaxImagePixels, it.file.Tracker())
+		jpxDecoded, err = filter.DecodeJPX(it.ctx, payload, it.budget.MaxImagePixels, it.file.StreamTracker(it.ctx))
 		if err != nil {
 			return nil, err
 		}

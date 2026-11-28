@@ -160,3 +160,97 @@ func FuzzCOSOpen(f *testing.F) {
 		}
 	})
 }
+
+func TestJBIG2GlobalsCycleDepthAndErrorsRejected(t *testing.T) {
+	ctx := context.Background()
+	buildPDF := func(objects ...string) []byte {
+		var b []byte
+		b = append(b, "%PDF-1.5\n"...)
+		offsets := make([]int, len(objects))
+		for i, body := range objects {
+			offsets[i] = len(b)
+			b = append(b, []byte(fmt.Sprintf("%d 0 obj\n%s\nendobj\n", i+1, body))...)
+		}
+		xref := len(b)
+		b = append(b, []byte(fmt.Sprintf("xref\n0 %d\n0000000000 65535 f \n", len(objects)+1))...)
+		for _, off := range offsets {
+			b = append(b, []byte(fmt.Sprintf("%010d 00000 n \n", off))...)
+		}
+		b = append(b, []byte(fmt.Sprintf("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref))...)
+		return b
+	}
+
+	// 1. Direct self-cycle (object 4 JBIG2Globals -> 4 0 R) must fail closed without stack overflow.
+	selfCycle := buildPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 4 0 R >> /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream",
+	)
+	cf, err := cos.Open(ctx, selfCycle, native.DefaultProfile())
+	if err != nil {
+		t.Fatalf("cos.Open(selfCycle): %v", err)
+	}
+	v4, err := cf.Resolve(ctx, cos.Ref{Obj: 4, Gen: 0})
+	if err != nil {
+		t.Fatalf("Resolve(4): %v", err)
+	}
+	st4 := v4.(*cos.Stream)
+	if _, err := cf.DecodeStream(ctx, st4); err == nil {
+		t.Fatal("expected DecodeStream on self-cyclic JBIG2Globals to fail")
+	}
+	if _, _, _, err := cf.DecodeImageStream(ctx, st4, native.DefaultProfile()); err == nil {
+		t.Fatal("expected DecodeImageStream on self-cyclic JBIG2Globals to fail")
+	}
+	if _, _, err := cf.ExtractFilterSteps(ctx, st4.Dict); err == nil {
+		t.Fatal("expected ExtractFilterSteps on self-cyclic JBIG2Globals to fail")
+	}
+
+	// 2. Mutual cycle (4 -> 5 -> 4) must fail closed.
+	mutualCycle := buildPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+		"<< /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 5 0 R >> /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream",
+		"<< /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 4 0 R >> /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream",
+	)
+	cf2, err := cos.Open(ctx, mutualCycle, native.DefaultProfile())
+	if err != nil {
+		t.Fatalf("cos.Open(mutualCycle): %v", err)
+	}
+	mv4, _ := cf2.Resolve(ctx, cos.Ref{Obj: 4, Gen: 0})
+	if _, _, _, err := cf2.DecodeImageStream(ctx, mv4.(*cos.Stream), native.DefaultProfile()); err == nil {
+		t.Fatal("expected DecodeImageStream on mutual JBIG2Globals cycle to fail")
+	}
+
+	// 3. Chain exceeding MaxDepth=2 must fail closed.
+	prof := native.DefaultProfile()
+	prof.Budget.MaxDepth = 2
+	deepChain := buildPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+		"<< /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 5 0 R >> /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream",
+		"<< /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >> /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream",
+		"<< /Filter /FlateDecode /Length 4 >>\nstream\nbad!\nendstream",
+	)
+	cf3, err := cos.Open(ctx, deepChain, prof)
+	if err != nil {
+		t.Fatalf("cos.Open(deepChain): %v", err)
+	}
+	dv4, _ := cf3.Resolve(ctx, cos.Ref{Obj: 4, Gen: 0})
+	if _, _, _, err := cf3.DecodeImageStream(ctx, dv4.(*cos.Stream), prof); err == nil {
+		t.Fatal("expected JBIG2Globals chain exceeding MaxDepth to fail")
+	}
+
+	// 4. Corrupt JBIG2Globals stream error must propagate (even within MaxDepth).
+	prof4 := native.DefaultProfile()
+	cf4, err := cos.Open(ctx, deepChain, prof4)
+	if err != nil {
+		t.Fatalf("cos.Open(corruptGlobals): %v", err)
+	}
+	cv4, _ := cf4.Resolve(ctx, cos.Ref{Obj: 4, Gen: 0})
+	if _, _, _, err := cf4.DecodeImageStream(ctx, cv4.(*cos.Stream), prof4); err == nil {
+		t.Fatal("expected corrupt JBIG2Globals Flate stream error to propagate")
+	}
+}

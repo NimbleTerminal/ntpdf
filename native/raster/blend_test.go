@@ -4,9 +4,13 @@
 package raster
 
 import (
+	"context"
+	"image/color"
 	"math"
+	"strings"
 	"testing"
 
+	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/displaylist"
 )
 
@@ -56,5 +60,74 @@ func TestAll16BlendModesInRange(t *testing.T) {
 	lr, lg, lb := evalBlendRGB(displaylist.BlendLuminosity, 0.2, 0.5, 0.8, 0.5, 0.5, 0.5)
 	if math.Abs(lumRGB(lr, lg, lb)-0.5) > 1e-2 {
 		t.Fatalf("Luminosity lum = %v, want ~0.5", lumRGB(lr, lg, lb))
+	}
+}
+
+func TestInPlaceClipReuseAndMaskMemoryCap(t *testing.T) {
+	ctx := context.Background()
+	budget := native.Budget{MaxImagePixels: 10_000} // 100x100 page => maxMaskPixels = 80_000 (8 full masks)
+	white := color.RGBA{255, 255, 255, 255}
+
+	var rectOuter, rectInner, fullPage displaylist.Path
+	rectOuter.AddRect(10, 10, 80, 80)
+	rectInner.AddRect(30, 30, 40, 40)
+	fullPage.AddRect(0, 0, 100, 100)
+
+	// 1. 200 sequential InPlace clips reuse a single mask and intersect accurately.
+	var seqItems []displaylist.Item
+	seqItems = append(seqItems, displaylist.Item{
+		Kind: displaylist.ItemPushClip,
+		Clip: &displaylist.ClipScope{Path: rectOuter, Rule: displaylist.FillNonZero, CTM: displaylist.Identity()},
+	})
+	for i := 0; i < 200; i++ {
+		seqItems = append(seqItems, displaylist.Item{
+			Kind: displaylist.ItemPushClip,
+			Clip: &displaylist.ClipScope{Path: rectInner, Rule: displaylist.FillNonZero, CTM: displaylist.Identity(), InPlace: true},
+		})
+	}
+	seqItems = append(seqItems,
+		displaylist.Item{
+			Kind: displaylist.ItemFillPath,
+			Fill: &displaylist.FillPath{
+				Path:  fullPage,
+				Rule:  displaylist.FillNonZero,
+				CTM:   displaylist.Identity(),
+				Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 1, G: 0, B: 0}, Alpha: 1},
+			},
+		},
+		displaylist.Item{Kind: displaylist.ItemPopClip},
+	)
+
+	dlSeq := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 100, Y1: 100},
+		Items:    seqItems,
+	}
+	img, err := RenderPage(ctx, dlSeq, 72, white, budget)
+	if err != nil {
+		t.Fatalf("RenderPage(200 InPlace clips): %v", err)
+	}
+	if got := img.RGBAAt(50, 50); got != (color.RGBA{255, 0, 0, 255}) {
+		t.Fatalf("inside intersected clip (50,50) = %v, want red", got)
+	}
+	if got := img.RGBAAt(20, 20); got != white {
+		t.Fatalf("outside inner clip (20,20) = %v, want white", got)
+	}
+
+	// 2. Deeply nested non-in-place clip masks exceeding aggregate live mask memory fail closed.
+	var deepItems []displaylist.Item
+	for i := 0; i < 12; i++ {
+		deepItems = append(deepItems, displaylist.Item{
+			Kind: displaylist.ItemPushClip,
+			Clip: &displaylist.ClipScope{Path: rectOuter, Rule: displaylist.FillNonZero, CTM: displaylist.Identity()},
+		})
+	}
+	dlDeep := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 100, Y1: 100},
+		Items:    deepItems,
+	}
+	if _, err := RenderPage(ctx, dlDeep, 72, white, budget); err == nil || !strings.Contains(err.Error(), "clip-mask memory exceeds budget") {
+		t.Fatalf("expected live clip-mask budget error on 12 nested full-page masks, got %v", err)
 	}
 }

@@ -17,7 +17,7 @@ The security boundary depends on the renderer factory selected by the host:
 | Default native widget | Pure-Go text extraction, preflight, and `ntpdf/native` rasterization in the host process | Memory-safe Go resource budgets, capability gates, and panic recovery, without an OS-confined child process |
 | `WorkerRendererFactory` (`ntpdf` or `ntpdf/render`) | Pure-Go PDF preflight, text extraction, page metadata, and `ntpdf/native` rasterization inside an `ntmediabox` + `ntconfine` worker | OS process confinement (`Landlock`+`seccomp` / `sandbox-exec`) plus hostile-peer protocol, monotonic profile intersection, and metadata validation |
 | Browser WASM / WASI | Pure-Go text extraction and `ntpdf/native` rasterization inside the Go WASM runtime | Browser or WASI linear-memory sandbox; no `ntmediabox` OS subprocess |
-| Direct `pdfdoc.Open` / `render.OpenNative` | In the calling process | Resource budgets, capability gates, and panic recovery; no process confinement |
+| Direct `pdfdoc.Open` / `render.Open` | In the calling process | Resource budgets, capability gates, and panic recovery; no process confinement |
 | Custom factory or `WorkerConfig.Start` | Chosen by the application | Application responsibility |
 
 The normal demos use the default rendering path. Selecting ImageMode alone does

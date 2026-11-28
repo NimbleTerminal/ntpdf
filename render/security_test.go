@@ -14,12 +14,24 @@ import (
 	"testing"
 
 	"nimbleterminal.dev/ntmediabox"
+	"nimbleterminal.dev/ntpdf"
+	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/displaylist"
 	"nimbleterminal.dev/ntpdf/native/doc"
 	"nimbleterminal.dev/ntpdf/native/raster"
 	"nimbleterminal.dev/ntpdf/render"
 )
+
+type staticMetaHandler struct {
+	meta []byte
+}
+
+func (h staticMetaHandler) Handle(ntmediabox.RenderRequest) (ntmediabox.RenderResponse, error) {
+	return ntmediabox.RenderResponse{Meta: h.meta, Pages: 1}, nil
+}
+
+func (staticMetaHandler) Close() error { return nil }
 
 func TestSecurityPerimeterControls(t *testing.T) {
 	ctx := context.Background()
@@ -83,9 +95,9 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	}
 
 	// 5. Confined worker wire perimeter:
-	//    - Serving worker runs `locked` profile with only EngineNative allowed.
+	//    - Serving worker runs `locked` profile in pure Go.
 	//    - Valid vector PDF renders cleanly over confined worker pipe.
-	//    - Hostile client requesting EnginePDFium or JS/XFA document is refused!
+	//    - Unknown wire metadata fields and active-content (JS/XFA) documents fail closed!
 	microDir := filepath.Join("..", "conformance", "testdata", "micro")
 	vecPDF, err := os.ReadFile(filepath.Join(microDir, "11-vector-fills.pdf"))
 	if err != nil {
@@ -96,14 +108,14 @@ func TestSecurityPerimeterControls(t *testing.T) {
 		t.Fatalf("read 24-declined-js-xfa.pdf: %v", err)
 	}
 
-	pipeStart := func(allowed []render.Engine, serving native.Profile) func(render.ConfinedWorkerConfig) (io.ReadWriteCloser, func() error, error) {
+	pipeStart := func(serving native.Profile) func(render.ConfinedWorkerConfig) (io.ReadWriteCloser, func() error, error) {
 		return func(_ render.ConfinedWorkerConfig) (io.ReadWriteCloser, func() error, error) {
 			c1, c2 := net.Pipe()
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				defer c2.Close()
-				_ = render.ServeWorker(c2, allowed, serving)
+				_ = render.ServeWorker(c2, serving)
 			}()
 			return c1, func() error {
 				_ = c1.Close()
@@ -114,9 +126,8 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	}
 
 	factory := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
-		Engine:  render.EngineNative,
 		Profile: hostileReq, // Even if client asks for DefaultProfile, serving `locked` clamps it!
-		Start:   pipeStart([]render.Engine{render.EngineNative}, locked),
+		Start:   pipeStart(locked),
 	})
 	wr, err := factory("11-vector-fills.pdf", vecPDF)
 	if err != nil {
@@ -128,31 +139,104 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	}
 	_ = wr.Close()
 
-	// Requesting a non-permitted engine against a native-only worker policy fails closed
-	disallowedAttempt := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
-		Engine:  render.Engine("external"),
-		Profile: hostileReq,
-		Start:   pipeStart([]render.Engine{render.EngineNative}, locked),
-	})
-	if _, err := disallowedAttempt("11-vector-fills.pdf", vecPDF); err == nil {
-		t.Fatal("expected worker policy to reject non-permitted engine request")
+	// Unknown JSON fields in workerOpenMeta (such as a rogue "engine" field) fail closed.
+	c1, c2 := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer c2.Close()
+		_ = render.ServeWorker(c2, locked)
+	}()
+	rawClient := ntmediabox.NewRenderClient(c1)
+	if _, err := rawClient.Do(ctx, ntmediabox.RenderRequest{
+		Kind:      "pdf-open",
+		Name:      "11-vector-fills.pdf",
+		Meta:      []byte(`{"engine":"external","profile":{}}`),
+		Data:      vecPDF,
+		MaxPixels: 4096,
+	}); err == nil {
+		t.Fatal("expected worker open metadata decoder to reject unknown field")
 	}
+	_ = rawClient.Close()
+	_ = c1.Close()
+	<-done
 
-	// Active-content PDF (JS/XFA) is blocked upfront on an EngineAuto + safe worker
+	// Active-content PDF (JS/XFA) is blocked upfront on a safe worker
 	safeProf, _ := native.BuiltinProfile("safe")
 	safeWorker := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
-		Engine:  render.EngineAuto,
 		Profile: safeProf,
-		Start:   pipeStart([]render.Engine{render.EngineAuto, render.EngineNative}, safeProf),
+		Start:   pipeStart(safeProf),
 	})
 	if _, err := safeWorker("24-declined-js-xfa.pdf", jsXFA); err == nil {
 		t.Fatal("expected confined safe worker to block JS/XFA active content upfront")
+	}
+
+	// 6. Widget isolation contract for render.WorkerRendererFactory:
+	//    (a) On success, ntpdf.Model consumes worker-supplied PageMeta without
+	//        parsing bytes in the host process (proven by feeding opaque non-PDF
+	//        bytes that would fail host parsing if touched).
+	mockMeta, err := workerwire.EncodePages([]workerwire.PageMeta{
+		{Box: [4]float64{0, 0, 720, 405}, Images: 2},
+	}, workerwire.Limits{MaxPages: 10})
+	if err != nil {
+		t.Fatalf("EncodePages: %v", err)
+	}
+	mockWorkerFactory := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
+		Profile: safeProf,
+		Start: func(_ render.ConfinedWorkerConfig) (io.ReadWriteCloser, func() error, error) {
+			c1, c2 := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				_ = ntmediabox.ServeRender(c2, staticMetaHandler{meta: mockMeta})
+			}()
+			return c1, func() error {
+				_ = c1.Close()
+				<-done
+				return nil
+			}, nil
+		},
+	})
+	mOK := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: mockWorkerFactory,
+	})
+	defer mOK.Close()
+	loadMsg := mOK.SetPDFData("opaque.bin", []byte("not-a-pdf-host-must-not-parse"))()
+	mOK, _ = mOK.Update(loadMsg)
+	if mOK.Err() != nil {
+		t.Fatalf("expected confined widget load to use worker metadata without host parsing, got err=%v", mOK.Err())
+	}
+	if wPts, hPts, ok := mOK.PagePointSize(1); !ok || wPts != 720 || hPts != 405 {
+		t.Fatalf("PagePointSize(1) = (%v, %v, %v), want (720, 405, true)", wPts, hPts, ok)
+	}
+	if got := mOK.PageImageCount(1); got != 2 {
+		t.Fatalf("PageImageCount(1) = %d, want 2", got)
+	}
+
+	//    (b) On worker failure (startup or policy refusal), ntpdf.Model fails closed
+	//        with an error and zero pages instead of falling back to local parsing,
+	//        even when given a valid PDF that local parsing would succeed on.
+	mFail := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: safeWorker,
+	})
+	defer mFail.Close()
+	failMsg := mFail.SetPDFData("24-declined-js-xfa.pdf", jsXFA)()
+	mFail, _ = mFail.Update(failMsg)
+	if mFail.Err() == nil {
+		t.Fatal("expected confined load failure to surface error on Model")
+	}
+	if mFail.NumPages() != 0 {
+		t.Fatalf("expected confined load failure to prevent host fallback, got NumPages=%d", mFail.NumPages())
 	}
 }
 
 func FuzzConfinedWorkerOpenMeta(f *testing.F) {
 	validMeta, _ := json.Marshal(map[string]any{
-		"engine":  "native",
 		"profile": native.StrictProfile(),
 	})
 	f.Add(validMeta, []byte("%PDF-1.4\n%%EOF\n"))
@@ -172,7 +256,7 @@ func FuzzConfinedWorkerOpenMeta(f *testing.F) {
 		go func() {
 			defer close(done)
 			defer c2.Close()
-			_ = render.ServeWorker(c2, []render.Engine{render.EngineNative}, locked)
+			_ = render.ServeWorker(c2, locked)
 		}()
 		client := ntmediabox.NewRenderClient(c1)
 		_, _ = client.Do(context.Background(), ntmediabox.RenderRequest{

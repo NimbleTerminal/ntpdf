@@ -12,6 +12,8 @@ package ntpdf
 import (
 	"context"
 	"image"
+
+	"nimbleterminal.dev/ntpdf/internal/workerwire"
 )
 
 // withLimits returns a RendererFactory that decorates `inner` with the
@@ -60,7 +62,12 @@ func (l *limitedRenderer) Close() error { return l.inner.Close() }
 // Preserve the confined metadata capability through the DPI wrapper.
 func (l *limitedRenderer) pdfPages() []pdfPage {
 	if p, ok := l.inner.(pdfPagesProvider); ok {
-		return p.pdfPages()
+		if pages := p.pdfPages(); pages != nil {
+			return pages
+		}
+	}
+	if wp, ok := l.inner.(workerwire.PagesProvider); ok {
+		return pagesFromWorkerMeta(wp.WorkerPages())
 	}
 	return nil
 }
@@ -68,6 +75,13 @@ func (l *limitedRenderer) pdfPages() []pdfPage {
 func (l *limitedRenderer) pdfLazyPages() *lazyDocPages {
 	if p, ok := l.inner.(pdfLazyPagesProvider); ok {
 		return p.pdfLazyPages()
+	}
+	return nil
+}
+
+func (l *limitedRenderer) WorkerPages() []workerwire.PageMeta {
+	if p, ok := l.inner.(workerwire.PagesProvider); ok {
+		return p.WorkerPages()
 	}
 	return nil
 }

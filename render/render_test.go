@@ -6,6 +6,8 @@ package render_test
 import (
 	"context"
 	"errors"
+	"image"
+	"image/color"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +16,7 @@ import (
 	"nimbleterminal.dev/ntpdf/render"
 )
 
-func TestRendererSelectionAndProvenance(t *testing.T) {
+func TestRendererProfilesAndProvenance(t *testing.T) {
 	ctx := context.Background()
 	microDir := filepath.Join("..", "conformance", "testdata", "micro")
 
@@ -31,54 +33,39 @@ func TestRendererSelectionAndProvenance(t *testing.T) {
 		t.Fatalf("read 24-declined-js-xfa.pdf: %v", err)
 	}
 
-	// 1. Supported Stage-1 blank page in EngineAuto uses EngineNative directly.
+	// 1. Supported Stage-1 blank page renders cleanly in pure Go.
 	safeProf, _ := native.BuiltinProfile("safe")
-	autoBlank, err := render.Open(render.EngineAuto, "01-blank.pdf", blank, safeProf)
+	docBlank, err := render.Open("01-blank.pdf", blank, safeProf)
 	if err != nil {
-		t.Fatalf("Open(auto, blank): %v", err)
+		t.Fatalf("Open(blank): %v", err)
 	}
-	defer autoBlank.Close()
-	res, err := autoBlank.RenderPage(ctx, 1, render.Options{DPI: 72})
-	if err != nil {
-		t.Fatalf("RenderPage(auto, blank): %v", err)
-	}
-	if res.Engine != render.EngineNative {
-		t.Fatalf("Engine = %q, want native", res.Engine)
+	defer docBlank.Close()
+	res, err := docBlank.RenderPage(ctx, 1, render.Options{DPI: 72})
+	if err != nil || res.Image == nil {
+		t.Fatalf("RenderPage(blank): img=%v err=%v", res.Image, err)
 	}
 
-	// 2. Policy-denied feature declines cleanly in both EngineNative and EngineAuto
-	// with structured Declined provenance and zero external fallback.
+	// 2. Policy-denied feature declines cleanly with structured Declined provenance.
 	denyVec := native.StrictProfile()
 	denyVec.DenyFeatures = []native.Feature{native.FeaturePathFill}
-	natVec, err := render.Open(render.EngineNative, "11-vector-fills.pdf", vecFills, denyVec)
+	natVec, err := render.Open("11-vector-fills.pdf", vecFills, denyVec)
 	if err != nil {
-		t.Fatalf("Open(native, vec): %v", err)
+		t.Fatalf("Open(vec): %v", err)
 	}
 	defer natVec.Close()
 	var dec *native.DeclinedError
-	if _, err := natVec.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
-		t.Fatalf("expected DeclinedError from EngineNative on denied feature, got %v", err)
-	}
-
-	safeDeny := safeProf
-	safeDeny.DenyFeatures = []native.Feature{native.FeaturePathFill}
-	autoVec, err := render.Open(render.EngineAuto, "11-vector-fills.pdf", vecFills, safeDeny)
-	if err != nil {
-		t.Fatalf("Open(auto, vec): %v", err)
-	}
-	defer autoVec.Close()
-	decRes, err := autoVec.RenderPage(ctx, 1, render.Options{DPI: 72})
+	decRes, err := natVec.RenderPage(ctx, 1, render.Options{DPI: 72})
 	if !errors.As(err, &dec) || decRes.Declined == nil {
 		t.Fatalf("expected DeclinedError with recorded Declined provenance, got res=%+v err=%v", decRes, err)
 	}
 
 	// 3. Active content (JS/XFA) under safe profile (RefuseActiveContent=true) is refused.
-	autoJS, err := render.Open(render.EngineAuto, "24-declined-js-xfa.pdf", jsXFA, safeProf)
+	docJS, err := render.Open("24-declined-js-xfa.pdf", jsXFA, safeProf)
 	if err != nil {
-		t.Fatalf("Open(auto, jsXFA): %v", err)
+		t.Fatalf("Open(jsXFA): %v", err)
 	}
-	defer autoJS.Close()
-	if _, err := autoJS.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
+	defer docJS.Close()
+	if _, err := docJS.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
 		t.Fatalf("expected RefuseActiveContent to decline JS/XFA doc, got %v", err)
 	}
 
@@ -88,25 +75,67 @@ func TestRendererSelectionAndProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read 23-broken-xref.pdf: %v", err)
 	}
-	strictBroken, err := render.Open(render.EngineNative, "23-broken-xref.pdf", brokenXRef, native.StrictProfile())
+	strictBroken, err := render.Open("23-broken-xref.pdf", brokenXRef, native.StrictProfile())
 	if err != nil {
-		t.Fatalf("Open(native, 23-broken-xref, strict): %v", err)
+		t.Fatalf("Open(23-broken-xref, strict): %v", err)
 	}
 	defer strictBroken.Close()
 	if _, err := strictBroken.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
 		t.Fatalf("expected StrictProfile RenderPage to decline 23-broken-xref.pdf, got %v", err)
 	}
 
-	repairedDoc, err := render.Open(render.EngineAuto, "23-broken-xref.pdf", brokenXRef, native.DefaultProfile())
+	repairedDoc, err := render.Open("23-broken-xref.pdf", brokenXRef, native.DefaultProfile())
 	if err != nil {
-		t.Fatalf("Open(auto, 23-broken-xref, default): %v", err)
+		t.Fatalf("Open(23-broken-xref, default): %v", err)
 	}
 	defer repairedDoc.Close()
 	repRes, err := repairedDoc.RenderPage(ctx, 1, render.Options{DPI: 72})
 	if err != nil {
 		t.Fatalf("RenderPage(23-broken-xref, default): %v", err)
 	}
-	if repRes.Engine != render.EngineNative || len(repRes.Repairs) == 0 {
-		t.Fatalf("expected EngineNative with non-empty Repairs on 23-broken-xref, got Engine=%q Repairs=%v", repRes.Engine, repRes.Repairs)
+	if len(repRes.Repairs) == 0 {
+		t.Fatalf("expected non-empty Repairs on 23-broken-xref, got Repairs=%v", repRes.Repairs)
+	}
+}
+
+func TestRepeatedRenderDoesNotExhaustInflationBudget(t *testing.T) {
+	ctx := context.Background()
+	microDir := filepath.Join("..", "conformance", "testdata", "micro")
+	lossless, err := os.ReadFile(filepath.Join(microDir, "04-filters-lossless.pdf"))
+	if err != nil {
+		t.Fatalf("read 04-filters-lossless.pdf: %v", err)
+	}
+
+	prof := native.StrictProfile()
+	prof.Budget.MaxInflatedBytes = 1024
+
+	doc, err := render.Open("04-filters-lossless.pdf", lossless, prof)
+	if err != nil {
+		t.Fatalf("Open(04-filters-lossless.pdf): %v", err)
+	}
+	defer doc.Close()
+
+	// Re-rendering a valid page 50 times under a 1 KiB per-render inflation
+	// budget must succeed every time instead of accumulating across renders.
+	for i := 1; i <= 50; i++ {
+		res, err := doc.RenderPage(ctx, 1, render.Options{DPI: 72})
+		if err != nil || res.Image == nil {
+			t.Fatalf("RenderPage iteration %d failed: img=%v err=%v", i, res.Image, err)
+		}
+	}
+}
+
+func TestCompositeOverBackgroundPremultipliedRGBA(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	// Go *image.RGBA stores premultiplied alpha: 50%-transparent pure red is (128, 0, 0, 128).
+	src.SetRGBA(0, 0, color.RGBA{R: 128, G: 0, B: 0, A: 128})
+	src.SetRGBA(1, 0, color.RGBA{R: 0, G: 0, B: 0, A: 0})
+
+	got := render.CompositeOverBackground(src, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	if p0 := got.RGBAAt(0, 0); p0 != (color.RGBA{R: 255, G: 127, B: 127, A: 255}) {
+		t.Fatalf("half-transparent red over white = %v, want (255, 127, 127, 255)", p0)
+	}
+	if p1 := got.RGBAAt(1, 0); p1 != (color.RGBA{R: 255, G: 255, B: 255, A: 255}) {
+		t.Fatalf("transparent pixel over white = %v, want (255, 255, 255, 255)", p1)
 	}
 }

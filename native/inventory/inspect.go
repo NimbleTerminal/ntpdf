@@ -98,7 +98,7 @@ func sortedUsages(m map[native.Feature]*FeatureUsage) []FeatureUsage {
 // Inventory opens the COS object graph using a permissive inspection profile
 // (preserving the caller's Budget limits) so that even features disallowed by
 // the caller's Profile are accurately discovered and reported before
-// DeclinedForPage or OpenNative enforces policy gates. If opening the COS layer
+// DeclinedForPage or render.Open enforces policy gates. If opening the COS layer
 // itself declines (e.g. broken-xref or encrypted-password), Inspect still
 // returns the partial Report alongside the DeclinedError.
 func Inspect(ctx context.Context, data []byte, profile native.Profile) (_ *Report, err error) {
@@ -337,9 +337,10 @@ func (ps *PageScanner) CheckPage(ctx context.Context, pageNum int) (err error) {
 		return cached
 	}
 
+	scanCtx := cos.WithStreamTracker(ctx, ps.budget)
 	acc := newAccumulator(0)
 	s := &scanner{
-		ctx:         ctx,
+		ctx:         scanCtx,
 		file:        ps.file,
 		doc:         ps.doc,
 		budget:      ps.budget,
