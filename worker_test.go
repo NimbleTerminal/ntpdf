@@ -3,8 +3,11 @@
 package ntpdf
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"io"
@@ -217,5 +220,130 @@ func TestCustomWorkerFactoryPreflightsLimitsBeforeInvokingFactory(t *testing.T) 
 	}
 	if factoryCalled {
 		t.Fatal("custom worker factory was invoked before preflight rejected MaxPages")
+	}
+
+	// Verify whole-document MaxStreamBytes (on an unreferenced/image stream skipped
+	// by page text metadata) and aggregate MaxInflatedBytes across multiple pages
+	// are enforced BEFORE invoking a custom factory.
+	flateStream := func(plain []byte) string {
+		var z bytes.Buffer
+		zw := zlib.NewWriter(&z)
+		_, _ = zw.Write(plain)
+		_ = zw.Close()
+		comp := z.Bytes()
+		return fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(comp), comp)
+	}
+	imageStream := func(plain []byte) string {
+		var z bytes.Buffer
+		zw := zlib.NewWriter(&z)
+		_, _ = zw.Write(plain)
+		_ = zw.Close()
+		comp := z.Bytes()
+		return fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(comp), comp)
+	}
+	buildTestPDF := func(objects ...string) []byte {
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.4\n")
+		offsets := make([]int, len(objects))
+		for i, obj := range objects {
+			offsets[i] = buf.Len()
+			fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+		}
+		xref := buf.Len()
+		fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+		for _, off := range offsets {
+			fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+		}
+		fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+		return buf.Bytes()
+	}
+
+	// Case 1: Page content stream is tiny, but an image XObject stream inflates to 4096 bytes > MaxStreamBytes=1024.
+	imgPayloadPDF := buildTestPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+		flateStream([]byte("q /Im1 Do Q")),
+		imageStream(bytes.Repeat([]byte{0x80}, 4096)),
+	)
+
+	// Case 2: Two pages whose content streams each inflate to ~3000 bytes (fitting MaxStreamBytes=4096),
+	// while their document-wide sum (~6000 bytes) exceeds MaxInflatedBytes=4500.
+	pageContent := "BT /F1 12 Tf 10 50 Td (Hello) Tj ET " + strings.Repeat("q Q ", 750)
+	multiStreamPDF := buildTestPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		flateStream([]byte(pageContent)),
+		flateStream([]byte(pageContent)),
+	)
+
+	for _, tc := range []struct {
+		name   string
+		pdf    []byte
+		limits Limits
+	}{
+		{
+			name:   "image-stream-exceeds-MaxStreamBytes",
+			pdf:    imgPayloadPDF,
+			limits: Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 16384},
+		},
+		{
+			name:   "two-page-streams-exceed-MaxInflatedBytes",
+			pdf:    multiStreamPDF,
+			limits: Limits{MaxStreamBytes: 4096, MaxInflatedBytes: 4500},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			wf := WorkerRendererFactory(WorkerConfig{
+				Limits: tc.limits,
+				Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+					a, b := net.Pipe()
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						defer b.Close()
+						_ = ServeWorkerWithFactory(b, cfg.Limits, func(name string, raw []byte) (Renderer, error) {
+							called = true
+							return &stubWorkerPDFRenderer{}, nil
+						})
+					}()
+					return a, func() error {
+						_ = a.Close()
+						<-done
+						return nil
+					}, nil
+				},
+			})
+			if _, err := wf(tc.name+".pdf", tc.pdf); err == nil {
+				t.Fatalf("expected %s to fail preflight", tc.name)
+			}
+			if called {
+				t.Fatalf("custom worker factory was invoked before preflight rejected %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestBuildNativeWorkerMetaFinalPageCancellation(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("conformance", "testdata", "micro", "15-text-cid-tounicode.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lim := Limits{}
+	lim.applyDefaults()
+	r, err := openRendererWithPages("cid.pdf", data, nil, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := buildNativeWorkerMeta(ctx, r, lim); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from buildNativeWorkerMeta, got %v", err)
 	}
 }

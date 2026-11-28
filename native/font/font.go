@@ -911,15 +911,17 @@ func (fn *Font) decodeSimpleByte(c byte, needOutline bool) DecodedGlyph {
 
 	case KindType1:
 		dg.Upem = 1000
-		if fn.type1 != nil && (needOutline || !hasPDFWidth) {
+		if fn.type1 != nil {
 			if gid, ok := fn.type1.GIDByName(gname); ok {
 				dg.GID = gid
-				p, t1w, err := fn.type1.OutlineByGID(gid)
-				if needOutline && err == nil && len(p.Verbs) > 0 {
-					dg.Outline = &p
-				}
-				if !hasPDFWidth {
-					dg.Width1000 = t1w
+				if needOutline || !hasPDFWidth {
+					p, t1w, err := fn.type1.OutlineByGID(gid)
+					if needOutline && err == nil && len(p.Verbs) > 0 {
+						dg.Outline = &p
+					}
+					if !hasPDFWidth {
+						dg.Width1000 = t1w
+					}
 				}
 			}
 		}
@@ -943,7 +945,7 @@ func (fn *Font) decodeSimpleByte(c byte, needOutline bool) DecodedGlyph {
 		return dg
 
 	case KindOutlineFace:
-		if fn.face == nil || (!needOutline && hasPDFWidth) {
+		if fn.face == nil {
 			return dg
 		}
 		var gid gtfont.GID

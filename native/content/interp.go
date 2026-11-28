@@ -105,6 +105,7 @@ type interpreter struct {
 	ocHiddenDepth     int
 	inType3Uncoloured bool
 	metadataOnly      bool
+	streamMetadata    bool
 	onMetadataRun     func(fontName string, fontSize, x, y, w float64, unicode string) error
 	metadataImages    int
 	maxMetadataImages int
@@ -317,6 +318,11 @@ func StreamPageMetadata(
 	if d == nil {
 		return 0, errors.New("native/content: nil doc.Document")
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	budget := profile.Budget.Effective()
 	ctx = cos.WithStreamTracker(ctx, budget)
 
@@ -347,6 +353,9 @@ func StreamPageMetadata(
 		combined = append(combined, dec...)
 	}
 	if len(combined) == 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		return 0, nil
 	}
 
@@ -357,12 +366,16 @@ func StreamPageMetadata(
 		profile:           profile,
 		budget:            budget,
 		metadataOnly:      true,
+		streamMetadata:    true,
 		onMetadataRun:     onRun,
 		maxMetadataImages: maxImages,
 		activeForms:       make(map[int]bool),
 		fontCache:         make(map[string]*font.Font),
 	}
 	if _, err := it.runStream(streamObj, combined, resources, defaultGraphicsState(), 0); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	return it.metadataImages, nil
@@ -1244,6 +1257,11 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 	if gs.clipDepth > 0 {
 		popClipsTo(0, displaylist.SourceSpan{StreamObj: streamObj, Operator: "EOF"})
 	}
+	if it.ctx != nil {
+		if err := it.ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	return items, nil
 }
 
@@ -1493,7 +1511,7 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 
 	case "Image":
 		if it.metadataOnly {
-			if it.onMetadataRun != nil {
+			if it.streamMetadata {
 				if it.ocHiddenDepth == 0 && (it.maxMetadataImages <= 0 || it.metadataImages < it.maxMetadataImages) {
 					it.metadataImages++
 				}

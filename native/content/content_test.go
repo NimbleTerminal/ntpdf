@@ -6,6 +6,7 @@ package content_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,6 +63,83 @@ func TestFormXObjectCycleGuard(t *testing.T) {
 	}
 	if _, err := content.InterpretPage(context.Background(), d, 1, native.StrictProfile()); err == nil {
 		t.Fatal("expected self-recursive Form XObject to return an error")
+	}
+}
+
+func TestStreamPageMetadataCancellationStopsImmediately(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "conformance", "testdata", "micro", "15-text-cid-tounicode.pdf"))
+	if err != nil {
+		t.Fatalf("read 15-text-cid-tounicode.pdf: %v", err)
+	}
+	d, err := doc.Open(context.Background(), raw, native.StrictProfile())
+	if err != nil {
+		t.Fatalf("doc.Open: %v", err)
+	}
+
+	// Sanity check: full extraction delivers 3 glyphs.
+	var full []string
+	if _, err := content.StreamPageMetadata(context.Background(), d, 1, native.StrictProfile(), 0, func(_ string, _, _, _, _ float64, u string) error {
+		full = append(full, u)
+		return nil
+	}); err != nil {
+		t.Fatalf("StreamPageMetadata(full): %v", err)
+	}
+	if len(full) != 3 {
+		t.Fatalf("expected 3 glyphs on 15-text-cid-tounicode.pdf, got %d (%v)", len(full), full)
+	}
+
+	// Cancel in the 1st glyph callback (returning nil): must stop at 1 glyph and return context.Canceled.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	var seen1 int
+	_, err = content.StreamPageMetadata(ctx1, d, 1, native.StrictProfile(), 0, func(_ string, _, _, _, _ float64, _ string) error {
+		seen1++
+		cancel1()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after first glyph cancel, got %v", err)
+	}
+	if seen1 != 1 {
+		t.Fatalf("expected StreamPageMetadata to stop after 1 glyph, delivered %d", seen1)
+	}
+
+	// Cancel in the final (3rd) glyph callback (returning nil): must still fail with context.Canceled.
+	ctxLast, cancelLast := context.WithCancel(context.Background())
+	var seenLast int
+	_, err = content.StreamPageMetadata(ctxLast, d, 1, native.StrictProfile(), 0, func(_ string, _, _, _, _ float64, _ string) error {
+		seenLast++
+		if seenLast == len(full) {
+			cancelLast()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after final glyph cancel, got %v", err)
+	}
+}
+
+func TestStreamPageMetadataNilCallbackCountsImages(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "conformance", "testdata", "micro", "18-image-mask-inline.pdf"))
+	if err != nil {
+		t.Fatalf("read 18-image-mask-inline.pdf: %v", err)
+	}
+	d, err := doc.Open(context.Background(), raw, native.StrictProfile())
+	if err != nil {
+		t.Fatalf("doc.Open: %v", err)
+	}
+
+	withNoop, err := content.StreamPageMetadata(context.Background(), d, 1, native.StrictProfile(), 0, func(string, float64, float64, float64, float64, string) error {
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamPageMetadata(noop): %v", err)
+	}
+	withNil, err := content.StreamPageMetadata(context.Background(), d, 1, native.StrictProfile(), 0, nil)
+	if err != nil {
+		t.Fatalf("StreamPageMetadata(nil): %v", err)
+	}
+	if withNoop != 2 || withNil != 2 {
+		t.Fatalf("expected 2 images in both modes, got noop=%d nil=%d", withNoop, withNil)
 	}
 }
 

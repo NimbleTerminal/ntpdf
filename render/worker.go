@@ -23,6 +23,7 @@ import (
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/content"
+	"nimbleterminal.dev/ntpdf/native/cos"
 )
 
 const maxWorkerOpenMetaBytes = 8 << 10
@@ -414,6 +415,10 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 			_ = r.Close()
 			return ntmediabox.RenderResponse{Ended: true}, merr
 		}
+		if cerr := ctx.Err(); cerr != nil {
+			_ = r.Close()
+			return ntmediabox.RenderResponse{Ended: true}, cerr
+		}
 		h.r = r
 		h.activeProf = effProf
 		h.maxRenderDPI = maxDPI
@@ -526,6 +531,7 @@ func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCoun
 	if nr != nil && nr.openDec != nil {
 		return nil, nr.openDec
 	}
+	ctx = cos.WithStreamTracker(ctx, budget.Effective())
 
 	var stPages int
 	var insp Inspector
@@ -597,6 +603,11 @@ func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCoun
 		}
 		if err := enc.AddPage(workerwire.PageMeta{Box: box}); err != nil {
 			return nil, err
+		}
+	}
+	if ctx != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
 		}
 	}
 	return enc.Bytes()

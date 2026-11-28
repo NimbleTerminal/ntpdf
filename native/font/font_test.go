@@ -8,10 +8,13 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/cos"
+	"nimbleterminal.dev/ntpdf/native/doc"
 	"nimbleterminal.dev/ntpdf/native/font"
 )
 
@@ -40,6 +43,85 @@ func TestParseType1PFAAndStandard14(t *testing.T) {
 	}
 	if got := wFn("A", 'A'); got != 722 {
 		t.Fatalf("Helvetica-Bold 'A' width = %v, want 722", got)
+	}
+}
+
+func TestDecodeEachPreservesGIDWithoutOutlines(t *testing.T) {
+	ctx := context.Background()
+	prof := native.StrictProfile()
+
+	for _, fixture := range []struct {
+		file      string
+		sample    []byte
+		wantType1 bool
+	}{
+		{file: "27-text-type1-cff.pdf", sample: []byte("AB"), wantType1: true},
+		{file: "26-text-truetype-tr.pdf", sample: []byte("AB"), wantType1: false},
+	} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "conformance", "testdata", "micro", fixture.file))
+		if err != nil {
+			t.Fatalf("read %s: %v", fixture.file, err)
+		}
+		d, err := doc.Open(ctx, raw, prof)
+		if err != nil {
+			t.Fatalf("doc.Open(%s): %v", fixture.file, err)
+		}
+		_, resources, _, ok := d.PageDict(1)
+		if !ok {
+			t.Fatalf("PageDict(%s) not found", fixture.file)
+		}
+		fVal, ok := resources.Get("Font")
+		if !ok {
+			t.Fatalf("missing /Font resources in %s", fixture.file)
+		}
+		rv, err := d.COS().Resolve(ctx, fVal)
+		if err != nil {
+			t.Fatalf("Resolve(/Font): %v", err)
+		}
+		fontDict := rv.(cos.Dict)
+		sawType1 := false
+		for _, entry := range fontDict.Entries {
+			fn, err := font.Load(ctx, d.COS(), entry.Val, prof)
+			if err != nil {
+				t.Fatalf("font.Load(%s/%s): %v", fixture.file, entry.Key, err)
+			}
+			if fn.Kind == font.KindType1 {
+				sawType1 = true
+			}
+			var withOutline, withoutOutline []font.DecodedGlyph
+			if err := fn.DecodeEach(fixture.sample, true, func(dg font.DecodedGlyph) error {
+				withOutline = append(withOutline, dg)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := fn.DecodeEach(fixture.sample, false, func(dg font.DecodedGlyph) error {
+				withoutOutline = append(withoutOutline, dg)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(withOutline) != len(withoutOutline) || len(withOutline) == 0 {
+				t.Fatalf("%s/%s glyph count mismatch: %d vs %d", fixture.file, entry.Key, len(withOutline), len(withoutOutline))
+			}
+			for i := range withOutline {
+				a, b := withOutline[i], withoutOutline[i]
+				if b.Outline != nil {
+					t.Fatalf("%s/%s[%d]: expected nil outline when needOutline=false", fixture.file, entry.Key, i)
+				}
+				if a.GID != b.GID || a.CharCode != b.CharCode || a.ByteLen != b.ByteLen ||
+					a.CID != b.CID || a.GlyphName != b.GlyphName || a.Unicode != b.Unicode ||
+					a.Width1000 != b.Width1000 || a.VisualScale != b.VisualScale || a.Upem != b.Upem {
+					t.Fatalf("%s/%s[%d] mismatch:\n withOutline=%+v\n withoutOutline=%+v", fixture.file, entry.Key, i, a, b)
+				}
+				if fn.Kind == font.KindType1 && a.CharCode == 'A' && b.GID != 1 {
+					t.Fatalf("%s/%s Type1 'A' GID = %d, want 1", fixture.file, entry.Key, b.GID)
+				}
+			}
+		}
+		if fixture.wantType1 && !sawType1 {
+			t.Fatalf("expected embedded Type1 font in %s", fixture.file)
+		}
 	}
 }
 

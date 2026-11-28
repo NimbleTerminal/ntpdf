@@ -17,6 +17,8 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native/content"
+	"nimbleterminal.dev/ntpdf/native/cos"
+	"nimbleterminal.dev/ntpdf/pdfdoc"
 )
 
 // DefaultWorkerTimeout bounds each worker open (including text extraction) or render.
@@ -337,6 +339,16 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 		openCtx, openCancel := context.WithTimeout(context.Background(), max(h.timeout, DefaultWorkerTimeout))
 		defer openCancel()
 
+		// When a caller supplies a custom factory, run whole-document stream
+		// preflight across every stream in req.Data first so MaxStreamBytes,
+		// MaxInflatedBytes, MaxImagePixels, and xref framing are enforced before
+		// the custom factory ever touches untrusted bytes.
+		if h.factory != nil {
+			if err := validateWorkerPreflight(openCtx, req.Data, lim); err != nil {
+				return ntmediabox.RenderResponse{Ended: true}, err
+			}
+		}
+
 		// Open and stream page metadata through the budgeted native parser FIRST so
 		// page, stream, inflation, run-count, and metadata-byte limits are enforced
 		// per glyph before any caller-supplied custom factory touches req.Data.
@@ -356,6 +368,10 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 			_ = preflightRenderer.Close()
 			return ntmediabox.RenderResponse{Ended: true}, err
 		}
+		if cerr := openCtx.Err(); cerr != nil {
+			_ = preflightRenderer.Close()
+			return ntmediabox.RenderResponse{Ended: true}, cerr
+		}
 
 		if h.factory != nil {
 			_ = preflightRenderer.Close()
@@ -368,6 +384,10 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 			}
 			if r == nil {
 				return ntmediabox.RenderResponse{Ended: true}, errors.New("pdf renderer factory returned nil")
+			}
+			if cerr := openCtx.Err(); cerr != nil {
+				_ = r.Close()
+				return ntmediabox.RenderResponse{Ended: true}, cerr
 			}
 			h.r = r
 			h.renderLimits, h.pages = lim, pageCount
@@ -439,11 +459,40 @@ func unwrapNativeDocRenderer(r Renderer) *nativeDocRenderer {
 	return nil
 }
 
+func validateWorkerPreflight(ctx context.Context, data []byte, lim Limits) error {
+	var deadline time.Time
+	if ctx != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if d, ok := ctx.Deadline(); ok {
+			deadline = d
+		}
+	}
+	_, err := pdfdoc.Open(data, pdfdoc.Limits{
+		MaxFileBytes:     lim.MaxFileBytes,
+		MaxPages:         lim.MaxPages,
+		MaxStreamBytes:   lim.MaxStreamBytes,
+		MaxInflatedBytes: lim.MaxInflatedBytes,
+		MaxImagePixels:   int64(lim.MaxRenderPixels),
+		MaxImageDraws:    lim.MaxImagesPerPage,
+		Deadline:         deadline,
+	})
+	if err != nil {
+		return err
+	}
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
+}
+
 func buildNativeWorkerMeta(ctx context.Context, r Renderer, lim Limits) ([]byte, int, error) {
 	nr := unwrapNativeDocRenderer(r)
 	if nr == nil || nr.doc == nil {
 		return nil, 0, errors.New("missing native PDF document")
 	}
+	ctx = cos.WithStreamTracker(ctx, nr.profile.Budget.Effective())
 	wireLimits := workerwire.Limits{
 		MaxPages:         lim.MaxPages,
 		MaxImagesPerPage: lim.MaxImagesPerPage,
@@ -501,6 +550,11 @@ func buildNativeWorkerMeta(ctx context.Context, r Renderer, lim Limits) ([]byte,
 		}
 		if err := pe.Finish(imgs); err != nil {
 			return nil, 0, err
+		}
+	}
+	if ctx != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, 0, cerr
 		}
 	}
 	raw, err := enc.Bytes()

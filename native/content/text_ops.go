@@ -360,7 +360,7 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 	ts := gs.text.rise
 	startTM := gs.text.tm
 
-	if it.metadataOnly && it.onMetadataRun != nil {
+	if it.streamMetadata {
 		effSizePt := math.Hypot(gs.ctm[0], gs.ctm[1]) * math.Hypot(startTM[0], startTM[1]) * math.Abs(tfs)
 		if effSizePt == 0 {
 			effSizePt = math.Abs(tfs)
@@ -370,6 +370,11 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 		hidden := it.ocHiddenDepth > 0
 
 		for _, seg := range segs {
+			if it.ctx != nil {
+				if err := it.ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			if !seg.isBytes {
 				if fn.Vertical {
 					dy := -(seg.adj / 1000.0) * tfs
@@ -381,6 +386,11 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 				continue
 			}
 			if err := fn.DecodeEach(seg.raw, false, func(dg font.DecodedGlyph) error {
+				if it.ctx != nil {
+					if err := it.ctx.Err(); err != nil {
+						return err
+					}
+				}
 				pageBefore := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts})
 				tw := 0.0
 				if dg.ByteLen == 1 && dg.CharCode == 0x20 {
@@ -393,7 +403,7 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 					tx := (((dg.Width1000 / 1000.0) * tfs) + gs.text.charSpace + tw) * th
 					gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, tx, 0})
 				}
-				if hidden || dg.Unicode == "" {
+				if hidden || dg.Unicode == "" || it.onMetadataRun == nil {
 					return nil
 				}
 				pageAfter := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts})
@@ -403,7 +413,15 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 				if w < 0 {
 					w = math.Hypot(advX, advY)
 				}
-				return it.onMetadataRun(fontName, em, pageBefore.X, pageBefore.Y, w, dg.Unicode)
+				if err := it.onMetadataRun(fontName, em, pageBefore.X, pageBefore.Y, w, dg.Unicode); err != nil {
+					return err
+				}
+				if it.ctx != nil {
+					if err := it.ctx.Err(); err != nil {
+						return err
+					}
+				}
+				return nil
 			}); err != nil {
 				return nil, err
 			}
