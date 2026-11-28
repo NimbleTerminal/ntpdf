@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,6 +42,54 @@ type pdfPage struct {
 	height int
 }
 
+type pdfLazyPagesProvider interface {
+	pdfLazyPages() *lazyDocPages
+}
+
+// lazyDocPages defers expensive per-page text and image-count extraction until
+// a page is actually viewed in TextMode (or queried via TextView / PageImageCount).
+// Shared by pointer across Bubble Tea value copies of Model and guarded by mu.
+type lazyDocPages struct {
+	mu        sync.Mutex
+	doc       *pdfdoc.Document
+	pages     []pdfPage
+	extracted []bool
+	remaining int
+}
+
+func (l *lazyDocPages) get(pageNum int) (pdfPage, bool) {
+	if l == nil {
+		return pdfPage{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if pageNum < 1 || pageNum > len(l.pages) {
+		return pdfPage{}, false
+	}
+	idx := pageNum - 1
+	if !l.extracted[idx] {
+		l.pages[idx] = extractPage(l.doc, pageNum)
+		l.extracted[idx] = true
+		l.remaining--
+		if l.remaining <= 0 {
+			l.doc = nil
+		}
+	}
+	return l.pages[idx], true
+}
+
+func (l *lazyDocPages) isExtracted(pageNum int) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if pageNum < 1 || pageNum > len(l.extracted) {
+		return false
+	}
+	return l.extracted[pageNum-1]
+}
+
 // pdfLoadedMsg is delivered when a SetPDF Cmd completes successfully.
 // renderer is non-nil when the configured RendererFactory produced one
 // for this load; the Model takes ownership of Closing it. rendererErr
@@ -50,6 +99,7 @@ type pdfPage struct {
 type pdfLoadedMsg struct {
 	path        string
 	pages       []pdfPage
+	lazyPages   *lazyDocPages
 	renderer    Renderer
 	rendererErr error
 	gen         uint64
@@ -198,12 +248,16 @@ func runLoadFromBytes(name string, data []byte, gen uint64, factory RendererFact
 	// Worker metadata is required for confined loads: never reparse their PDF
 	// bytes in the host, including when the worker fails to start or open.
 	var pages []pdfPage
+	var lazyPages *lazyDocPages
 	if provider, ok := renderer.(pdfPagesProvider); ok {
 		pages = provider.pdfPages()
 	}
+	if lp, ok := renderer.(pdfLazyPagesProvider); ok {
+		lazyPages = lp.pdfLazyPages()
+	}
 	if pages == nil {
 		var err error
-		pages, err = extractDocumentPages(data, limits)
+		pages, lazyPages, err = openLazyDocumentPages(data, limits)
 		if err != nil {
 			return pdfErrMsg{err: fmt.Errorf("parse %q: %w", name, err), gen: gen}
 		}
@@ -211,13 +265,49 @@ func runLoadFromBytes(name string, data []byte, gen uint64, factory RendererFact
 	return pdfLoadedMsg{
 		path:        name,
 		pages:       pages,
+		lazyPages:   lazyPages,
 		renderer:    renderer,
 		rendererErr: rendererErr,
 		gen:         gen,
 	}
 }
 
-// extractDocumentPages runs only in the local loader or inside a PDF worker.
+// openLazyDocumentPages validates stream budgets and resolves page count and
+// MediaBoxes up front while deferring per-page text/image extraction to lazyDocPages.
+func openLazyDocumentPages(data []byte, limits Limits) ([]pdfPage, *lazyDocPages, error) {
+	doc, err := pdfdoc.Open(data, pdfdoc.Limits{
+		MaxFileBytes: limits.MaxFileBytes, MaxPages: limits.MaxPages,
+		MaxStreamBytes: limits.MaxStreamBytes, MaxInflatedBytes: limits.MaxInflatedBytes,
+		MaxImagePixels: int64(limits.MaxRenderPixels), MaxImageDraws: limits.MaxImagesPerPage,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	n := doc.NumPages()
+	pages := make([]pdfPage, n)
+	lazySlice := make([]pdfPage, n)
+	for i := range pages {
+		mb := defaultMediaBox()
+		if box, ok, merr := doc.MediaBox(i + 1); merr == nil && ok {
+			mb = mediaBox{x0: box.X0, y0: box.Y0, x1: box.X1, y1: box.Y1}
+		}
+		pages[i] = pdfPage{media: mb}
+		lazySlice[i] = pdfPage{media: mb}
+	}
+	var retained *pdfdoc.Document
+	if n > 0 {
+		retained = doc
+	}
+	lp := &lazyDocPages{
+		doc:       retained,
+		pages:     lazySlice,
+		extracted: make([]bool, n),
+		remaining: n,
+	}
+	return pages, lp, nil
+}
+
+// extractDocumentPages runs eager all-pages extraction inside a confined PDF worker.
 func extractDocumentPages(data []byte, limits Limits) ([]pdfPage, error) {
 	doc, err := pdfdoc.Open(data, pdfdoc.Limits{
 		MaxFileBytes: limits.MaxFileBytes, MaxPages: limits.MaxPages,
@@ -239,8 +329,13 @@ func extractDocumentPages(data []byte, limits Limits) ([]pdfPage, error) {
 // returns a zero-valued pdfPage with the default US Letter MediaBox so a
 // single malformed page degrades to an empty placeholder rather than failing
 // the whole document load.
-func extractPage(doc *pdfdoc.Document, pageNum int) pdfPage {
-	out := pdfPage{media: defaultMediaBox()}
+func extractPage(doc *pdfdoc.Document, pageNum int) (out pdfPage) {
+	out = pdfPage{media: defaultMediaBox()}
+	defer func() {
+		if recover() != nil {
+			out = pdfPage{media: defaultMediaBox()}
+		}
+	}()
 	if doc == nil {
 		return out
 	}
@@ -291,6 +386,11 @@ func (m Model) PageImageCount(n int) int {
 	if n < 1 || n > len(m.docPages) {
 		return 0
 	}
+	if m.lazyPages != nil {
+		if lp, ok := m.lazyPages.get(n); ok {
+			return lp.imageCount
+		}
+	}
 	return m.docPages[n-1].imageCount
 }
 
@@ -312,6 +412,13 @@ func (m Model) renderTextPage() string {
 		return m.style.Status.Render("(empty)")
 	}
 	pg := m.docPages[m.page-1]
+	if m.lazyPages != nil {
+		if lp, ok := m.lazyPages.get(m.page); ok {
+			pg.runs = lp.runs
+			pg.imageCount = lp.imageCount
+			pg.media = lp.media
+		}
+	}
 
 	cols, rows := m.cols, m.rows
 	if cols <= 0 {

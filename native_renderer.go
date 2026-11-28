@@ -27,10 +27,11 @@ import (
 // RenderPageContext and Close across goroutines.
 type nativeDocRenderer struct {
 	pages           []pdfPage
+	lazyPages       *lazyDocPages
 	mu              sync.Mutex
 	profile         native.Profile
 	doc             *doc.Document
-	inv             *inventory.Report
+	scanner         *inventory.PageScanner
 	maxRenderPixels int
 	closed          bool
 	stopped         bool
@@ -55,11 +56,18 @@ func DefaultRendererFactory() RendererFactory {
 func DefaultRendererFactoryWithLimits(limits Limits) RendererFactory {
 	limits.applyDefaults()
 	return func(name string, data []byte) (Renderer, error) {
-		pages, err := extractDocumentPages(data, limits)
+		pages, lazyPages, err := openLazyDocumentPages(data, limits)
 		if err != nil {
 			return nil, err
 		}
-		return openRendererWithPages(name, data, pages, limits)
+		r, err := openRendererWithPages(name, data, pages, limits)
+		if err != nil {
+			return nil, err
+		}
+		if nr, ok := r.(*nativeDocRenderer); ok {
+			nr.lazyPages = lazyPages
+		}
+		return r, nil
 	}
 }
 
@@ -108,7 +116,7 @@ func openRendererWithPages(name string, data []byte, pages []pdfPage, limits Lim
 		defer cancel()
 	}
 
-	inv, invErr := inventory.Inspect(ctx, data, profile)
+	scanner, invErr := inventory.NewPageScanner(ctx, data, profile)
 	if invErr != nil {
 		return nil, fmt.Errorf("native OpenDocument %q: %w", name, invErr)
 	}
@@ -121,7 +129,7 @@ func openRendererWithPages(name string, data []byte, pages []pdfPage, limits Lim
 		pages:           pages,
 		profile:         profile,
 		doc:             d,
-		inv:             inv,
+		scanner:         scanner,
 		maxRenderPixels: limits.MaxRenderPixels,
 	}, nil
 }
@@ -181,9 +189,15 @@ func (r *nativeDocRenderer) RenderPageContext(ctx context.Context, pageNum, dpi 
 		return nil, fmt.Errorf("RenderPage page=%d: %w", pageNum, cerr)
 	}
 
-	if r.inv != nil {
-		if dec := r.inv.DeclinedForPage(pageNum, r.profile); len(dec) > 0 {
-			return nil, native.Decline("unsupported or disallowed page features", dec...)
+	if r.scanner != nil {
+		scanErr := r.scanner.CheckPage(ctx, pageNum)
+		if cerr := ctx.Err(); cerr != nil {
+			r.doc = nil
+			r.stopped = true
+			return nil, fmt.Errorf("RenderPage page=%d: %w", pageNum, cerr)
+		}
+		if scanErr != nil {
+			return nil, scanErr
 		}
 	}
 
@@ -271,7 +285,9 @@ func (r *nativeDocRenderer) Close() error {
 	defer r.mu.Unlock()
 	r.closed = true
 	r.doc = nil
+	r.scanner = nil
 	return nil
 }
 
-func (r *nativeDocRenderer) pdfPages() []pdfPage { return r.pages }
+func (r *nativeDocRenderer) pdfPages() []pdfPage          { return r.pages }
+func (r *nativeDocRenderer) pdfLazyPages() *lazyDocPages { return r.lazyPages }

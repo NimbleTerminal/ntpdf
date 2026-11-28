@@ -64,3 +64,10 @@ func (l *limitedRenderer) pdfPages() []pdfPage {
 	}
 	return nil
 }
+
+func (l *limitedRenderer) pdfLazyPages() *lazyDocPages {
+	if p, ok := l.inner.(pdfLazyPagesProvider); ok {
+		return p.pdfLazyPages()
+	}
+	return nil
+}

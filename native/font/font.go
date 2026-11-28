@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	gtfont "github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/cff"
@@ -82,6 +83,13 @@ type Font struct {
 	FontBBox   displaylist.Rect
 	Type3Res   cos.Dict
 	CharProcs  map[string]*cos.Stream
+
+	mu           sync.Mutex
+	outlineCache map[uint32]cachedOutline
+}
+
+type cachedOutline struct {
+	path *displaylist.Path
 }
 
 // DecodedGlyph represents a single positioned character code resolved against Font.
@@ -722,6 +730,8 @@ func (fn *Font) DecodeString(raw []byte) []DecodedGlyph {
 	if fn == nil || len(raw) == 0 {
 		return nil
 	}
+	fn.mu.Lock()
+	defer fn.mu.Unlock()
 	if fn.IsComposite {
 		units := fn.CMap.DecodeCodeUnits(raw, 2)
 		out := make([]DecodedGlyph, 0, len(units))
@@ -774,7 +784,7 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 	case KindOutlineFace:
 		if fn.Embedded {
 			dg.GID = gid
-			dg.Outline = extractFaceOutline(fn.face, gtfont.GID(gid))
+			dg.Outline = fn.cachedFaceOutline(gtfont.GID(gid))
 		} else {
 			// Substituted unembedded CIDFont: map via resolved Unicode rune when available
 			var r rune
@@ -785,7 +795,7 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 			if r != 0 {
 				if subGID, ok := fn.face.NominalGlyph(r); ok {
 					dg.GID = uint32(subGID)
-					dg.Outline = extractFaceOutline(fn.face, subGID)
+					dg.Outline = fn.cachedFaceOutline(subGID)
 					natAdv := float64(fn.face.HorizontalAdvance(subGID)) * 1000.0 / dg.Upem
 					if fn.afmWidthFn != nil && natAdv > 1 {
 						targetW := fn.afmWidthFn("", r)
@@ -801,7 +811,7 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 		}
 		dg.GID = gid
 		dg.Upem = float64(max(1, int(fn.Ref.UnitsPerEm)))
-		dg.Outline = extractRawCFFOutline(fn.rawCFF, gid)
+		dg.Outline = fn.cachedRawCFFOutline(gid)
 	}
 
 	if dg.Unicode == "" && fn.CIDOrdering != "" {
@@ -880,7 +890,7 @@ func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
 			}
 		}
 		dg.GID = gid
-		dg.Outline = extractRawCFFOutline(fn.rawCFF, gid)
+		dg.Outline = fn.cachedRawCFFOutline(gid)
 		if !hasPDFWidth {
 			dg.Width1000 = 600
 		}
@@ -937,7 +947,7 @@ func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
 
 		if found {
 			dg.GID = uint32(gid)
-			dg.Outline = extractFaceOutline(fn.face, gid)
+			dg.Outline = fn.cachedFaceOutline(gid)
 			natAdv := float64(fn.face.HorizontalAdvance(gid)) * 1000.0 / dg.Upem
 			if !hasPDFWidth {
 				if fn.afmWidthFn != nil {
@@ -958,6 +968,33 @@ func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
 		}
 	}
 	return dg
+}
+
+func (fn *Font) cachedFaceOutline(gid gtfont.GID) *displaylist.Path {
+	key := uint32(gid)
+	if fn.outlineCache != nil {
+		if c, ok := fn.outlineCache[key]; ok {
+			return c.path
+		}
+	} else {
+		fn.outlineCache = make(map[uint32]cachedOutline)
+	}
+	p := extractFaceOutline(fn.face, gid)
+	fn.outlineCache[key] = cachedOutline{path: p}
+	return p
+}
+
+func (fn *Font) cachedRawCFFOutline(gid uint32) *displaylist.Path {
+	if fn.outlineCache != nil {
+		if c, ok := fn.outlineCache[gid]; ok {
+			return c.path
+		}
+	} else {
+		fn.outlineCache = make(map[uint32]cachedOutline)
+	}
+	p := extractRawCFFOutline(fn.rawCFF, gid)
+	fn.outlineCache[gid] = cachedOutline{path: p}
+	return p
 }
 
 func extractFaceOutline(face *gtfont.Face, gid gtfont.GID) *displaylist.Path {

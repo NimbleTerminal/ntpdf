@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/cos"
@@ -201,6 +202,190 @@ func Inspect(ctx context.Context, data []byte, profile native.Profile) (_ *Repor
 	}
 
 	return rep, nil
+}
+
+// PageScanner performs lazy per-page feature inspection. At construction time
+// it validates document-level syntax, encryption, and Catalog features without
+// decoding or scanning page content streams; individual pages are scanned on
+// demand via CheckPage and cached by page number.
+type PageScanner struct {
+	mu          sync.Mutex
+	file        *cos.File
+	doc         *doc.Document
+	profile     native.Profile
+	budget      native.Budget
+	standard14s map[string]bool
+	checked     map[int]error
+}
+
+// NewPageScanner opens data for lazy per-page policy enforcement under profile.
+// Document-level policy declines (syntax, encryption, or forbidden Catalog
+// actions when RefuseActiveContent is set) are returned immediately.
+func NewPageScanner(ctx context.Context, data []byte, profile native.Profile) (_ *PageScanner, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = native.RecoverPanic("inventory.NewPageScanner", rec)
+		}
+	}()
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	inspectProf := native.StrictProfile()
+	inspectProf.Budget = profile.Budget
+	if profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+		inspectProf.Gates[native.GateRepair] = true
+	}
+
+	openRes, err := cos.OpenDetailed(ctx, data, inspectProf)
+	if err != nil {
+		return nil, err
+	}
+	f := openRes.File
+	d, docErr := doc.OpenFromCOS(ctx, f, inspectProf)
+	if docErr != nil {
+		return nil, docErr
+	}
+
+	st := d.Structure()
+	acc := newAccumulator(0)
+	acc.add(0, 0, "Syntax", f.SyntaxFeatures()...)
+	acc.add(0, 0, "Encrypt", f.CryptFeatures()...)
+
+	std14 := standard14Set()
+	s := &scanner{
+		ctx:         ctx,
+		file:        f,
+		doc:         d,
+		budget:      profile.Budget.Effective(),
+		acc:         acc,
+		scannedObjs: make(map[pageObjKey]bool),
+		standard14s: std14,
+	}
+	if err := s.scanCatalog(d.Catalog()); err != nil {
+		return nil, err
+	}
+	if len(st.Outlines) > 0 {
+		acc.add(0, 0, "Catalog/Outlines", native.FeatureOutlines)
+	}
+
+	var docDeclined []native.Feature
+	for feat := range acc.docUsages {
+		info, ok := native.Lookup(feat)
+		if !ok {
+			docDeclined = append(docDeclined, feat)
+			continue
+		}
+		if profile.RefuseActiveContent && info.Gate == native.GateForbidden {
+			docDeclined = append(docDeclined, feat)
+			continue
+		}
+		if info.Stage == 1 || feat == native.FeatureBrokenXRef || feat == native.FeatureRepair || feat == native.FeatureCryptPubKey || feat == native.FeatureXFA {
+			if !profile.SupportsAndAllows(feat) {
+				docDeclined = append(docDeclined, feat)
+			}
+		}
+	}
+	for _, sf := range f.SyntaxFeatures() {
+		if !profile.SupportsAndAllows(sf) {
+			docDeclined = append(docDeclined, sf)
+		}
+	}
+	for _, cf := range f.CryptFeatures() {
+		if !profile.SupportsAndAllows(cf) {
+			docDeclined = append(docDeclined, cf)
+		}
+	}
+	if dec := native.NormalizeFeatures(docDeclined); len(dec) > 0 {
+		return nil, native.Decline("document feature unsupported or disallowed by profile", dec...)
+	}
+
+	return &PageScanner{
+		file:        f,
+		doc:         d,
+		profile:     profile,
+		budget:      profile.Budget.Effective(),
+		standard14s: std14,
+		checked:     make(map[int]error),
+	}, nil
+}
+
+// CheckPage scans 1-indexed pageNum on first access and returns a
+// *native.DeclinedError if the page requires any unsupported or
+// profile-disallowed feature. Subsequent calls for the same pageNum return the
+// cached verdict without re-scanning.
+func (ps *PageScanner) CheckPage(ctx context.Context, pageNum int) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = native.RecoverPanic("inventory.CheckPage", rec)
+		}
+	}()
+	if ps == nil {
+		return nil
+	}
+	if ctx != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+	}
+
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	if cached, ok := ps.checked[pageNum]; ok {
+		return cached
+	}
+
+	acc := newAccumulator(0)
+	s := &scanner{
+		ctx:         ctx,
+		file:        ps.file,
+		doc:         ps.doc,
+		budget:      ps.budget,
+		acc:         acc,
+		scannedObjs: make(map[pageObjKey]bool),
+		standard14s: ps.standard14s,
+	}
+	if scanErr := s.scanPage(pageNum); scanErr != nil {
+		var dec *native.DeclinedError
+		if errors.As(scanErr, &dec) {
+			acc.add(pageNum, 0, "Declined", dec.Features...)
+		} else {
+			if ctx != nil && ctx.Err() != nil {
+				return scanErr
+			}
+			ps.checked[pageNum] = scanErr
+			return scanErr
+		}
+	}
+
+	var declined []native.Feature
+	for feat := range acc.docUsages {
+		info, ok := native.Lookup(feat)
+		if !ok {
+			declined = append(declined, feat)
+			continue
+		}
+		if !ps.profile.AllowsFeature(feat) {
+			declined = append(declined, feat)
+			continue
+		}
+		if info.AffectPage && info.Status != native.StatusSupported {
+			declined = append(declined, feat)
+			continue
+		}
+		if info.Stage == 1 && !ps.profile.SupportsAndAllows(feat) {
+			declined = append(declined, feat)
+		}
+	}
+
+	var resErr error
+	if dec := native.NormalizeFeatures(declined); len(dec) > 0 {
+		resErr = native.Decline("unsupported or disallowed page features", dec...)
+	}
+	ps.checked[pageNum] = resErr
+	return resErr
 }
 
 type pageObjKey struct {

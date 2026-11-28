@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/cos"
@@ -17,6 +18,11 @@ type resolvedPage struct {
 	info      PageInfo
 	pageDict  cos.Dict
 	resources cos.Dict
+}
+
+type fontCacheKey struct {
+	objID       int
+	profileMask uint32
 }
 
 // Document is an open, read-only PDF document resolved by native/doc.
@@ -30,6 +36,7 @@ type Document struct {
 	namedDests  map[string]cos.Value
 	oc          ocState
 	structure   Structure
+	fontCache   sync.Map
 }
 
 type inheritedAttrs struct {
@@ -138,6 +145,25 @@ func (d *Document) COS() *cos.File {
 		return nil
 	}
 	return d.file
+}
+
+// LoadCachedFont returns a previously loaded font instance for indirect object
+// objID and font-feature profileMask, allowing multi-page documents to share
+// parsed font tables across pages without re-inflating font streams.
+func (d *Document) LoadCachedFont(objID int, profileMask uint32) (any, bool) {
+	if d == nil || objID <= 0 {
+		return nil, false
+	}
+	return d.fontCache.Load(fontCacheKey{objID: objID, profileMask: profileMask})
+}
+
+// StoreCachedFont caches a loaded font instance for indirect object objID and
+// font-feature profileMask.
+func (d *Document) StoreCachedFont(objID int, profileMask uint32, fn any) {
+	if d == nil || objID <= 0 || fn == nil {
+		return
+	}
+	d.fontCache.Store(fontCacheKey{objID: objID, profileMask: profileMask}, fn)
 }
 
 // Catalog returns the resolved root `/Catalog` dictionary.

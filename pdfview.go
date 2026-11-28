@@ -46,7 +46,8 @@ type Model struct {
 
 	// docPages holds the per-page positioned-text + image-count caches.
 	// Indexed by page-1. NumPages() returns len(docPages).
-	docPages []pdfPage
+	docPages  []pdfPage
+	lazyPages *lazyDocPages
 
 	// sourceImage is the un-cropped image returned by the most recent
 	// Renderer.RenderPage call (or SetPageImage). nil until the first
@@ -628,6 +629,7 @@ func (m *Model) SetPDFData(name string, data []byte) tea.Cmd {
 	m.path = name
 	m.page = m.cfg.InitialPage
 	m.docPages = nil
+	m.lazyPages = nil
 	m.sourceImage = nil
 	m.sourceImmutable = false
 	m.sourceImagePresented = false
@@ -678,6 +680,7 @@ func (m *Model) SetPDF(path string) tea.Cmd {
 	m.path = path
 	m.page = m.cfg.InitialPage
 	m.docPages = nil
+	m.lazyPages = nil
 	m.sourceImage = nil
 	m.sourceImmutable = false
 	m.sourceImagePresented = false
@@ -693,6 +696,17 @@ func (m *Model) SetPDF(path string) tea.Cmd {
 	// new document's current page would be accepted as fresh.
 	bump(m.renderGen)
 	return loadPDFFromPathCmd(path, gen, m.loadGen, m.cfg.RendererFactory, m.cfg.Limits)
+}
+
+func (m *Model) syncLazyPage(pageNum int) {
+	if m.lazyPages == nil || pageNum < 1 || pageNum > len(m.docPages) {
+		return
+	}
+	if lp, ok := m.lazyPages.get(pageNum); ok {
+		lp.width = m.docPages[pageNum-1].width
+		lp.height = m.docPages[pageNum-1].height
+		m.docPages[pageNum-1] = lp
+	}
 }
 
 // SetPage jumps to the given 1-indexed page. Returns a render Cmd when
@@ -718,6 +732,7 @@ func (m *Model) SetPage(n int) tea.Cmd {
 	if m.mode == ImageMode {
 		return m.renderPageCmd(n)
 	}
+	m.syncLazyPage(n)
 	return nil
 }
 
@@ -742,6 +757,7 @@ func (m *Model) ToggleMode() tea.Cmd {
 		return nil
 	}
 	m.mode = TextMode
+	m.syncLazyPage(m.page)
 	m.sourceImagePresented = false
 	// Drop any on-screen Kitty placement.
 	return m.presentImage(nil, true)
@@ -960,6 +976,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		m.path = msg.path
 		m.docPages = msg.pages
+		m.lazyPages = msg.lazyPages
 		m.cur = msg.renderer
 		m.clearCache()
 		m.rendererErr = msg.rendererErr
@@ -973,6 +990,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if m.mode == ImageMode && m.cur != nil {
 			cmds = append(cmds, m.renderPageCmd(m.page))
 		} else {
+			m.syncLazyPage(m.page)
 			m.sourceImagePresented = false
 			if c := m.presentImage(nil, true); c != nil {
 				cmds = append(cmds, c)
@@ -1140,6 +1158,10 @@ func (m Model) View() tea.View {
 			content = lipgloss.Place(m.cols, m.rows, lipgloss.Left, lipgloss.Top, content)
 		}
 		return tea.NewView(content)
+	}
+	if m.mode == ImageMode && m.cur != nil && m.err == nil && !m.lazyPages.isExtracted(m.page) {
+		return tea.NewView(m.placeholderView(m.style.Status,
+			fmt.Sprintf("Rendering page %d…", m.page)))
 	}
 	// Either TextMode, or ImageMode with no rasterized image yet. Size
 	// the rendered text to the same (cols × rows) envelope so a

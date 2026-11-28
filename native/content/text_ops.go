@@ -39,11 +39,29 @@ func defaultTextState() textState {
 	}
 }
 
-func (it *interpreter) resolveFont(name string, resources cos.Dict) (*font.Font, error) {
-	if cached, ok := it.fontCache[name]; ok && cached != nil {
-		// Verify cached only when resources match top-level; key by object ID below when possible
-		_ = cached
+func fontProfileMask(p native.Profile) uint32 {
+	feats := [...]native.Feature{
+		native.FeatureText,
+		native.FeatureToUnicode,
+		native.FeatureCID,
+		native.FeatureType3,
+		native.FeatureTrueType,
+		native.FeatureType1,
+		native.FeatureCFF,
+		native.FeatureStandard14,
+		native.FeatureCMap,
+		native.FeatureBrokenXRef,
 	}
+	var mask uint32
+	for i, f := range feats {
+		if p.SupportsAndAllows(f) {
+			mask |= 1 << uint(i)
+		}
+	}
+	return mask
+}
+
+func (it *interpreter) resolveFont(name string, resources cos.Dict) (*font.Font, error) {
 	fDictVal, ok := resources.Get("Font")
 	if !ok {
 		return nil, fmt.Errorf("native/content: missing /Font in resources for %q", name)
@@ -62,17 +80,31 @@ func (it *interpreter) resolveFont(name string, resources cos.Dict) (*font.Font,
 	}
 
 	cacheKey := name
-	if ref, isRef := entryVal.(cos.Ref); isRef {
+	var refObj int
+	if ref, isRef := entryVal.(cos.Ref); isRef && ref.Obj > 0 {
+		refObj = ref.Obj
 		cacheKey = fmt.Sprintf("obj:%d", ref.Obj)
 	}
 	if cached, ok := it.fontCache[cacheKey]; ok {
 		return cached, nil
+	}
+	mask := fontProfileMask(it.profile)
+	if refObj > 0 && it.doc != nil {
+		if v, ok := it.doc.LoadCachedFont(refObj, mask); ok {
+			if cached, ok := v.(*font.Font); ok && cached != nil {
+				it.fontCache[cacheKey] = cached
+				return cached, nil
+			}
+		}
 	}
 	loaded, err := font.Load(it.ctx, it.file, entryVal, it.profile)
 	if err != nil {
 		return nil, err
 	}
 	it.fontCache[cacheKey] = loaded
+	if refObj > 0 && it.doc != nil {
+		it.doc.StoreCachedFont(refObj, mask, loaded)
+	}
 	return loaded, nil
 }
 

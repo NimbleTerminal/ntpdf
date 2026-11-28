@@ -1155,3 +1155,76 @@ func TestOversizeInitialDataAndSetPDFDataRejected(t *testing.T) {
 		t.Fatalf("SetPDFData oversize msg = %#v, want pdfErrMsg with MaxFileBytes=4", msg)
 	}
 }
+
+func TestLazyTextExtractionSkipsUnvisitedPagesInImageMode(t *testing.T) {
+	path := repoTestdata(t, "Example.pdf")
+	m := NewWithConfig(Config{
+		Cols:        80,
+		Rows:        24,
+		DefaultMode: ImageMode,
+	})
+	defer m.Close()
+
+	// Drain only the load message (before executing the async renderPageCmd)
+	// so we can verify both load time and pre-render View() in ImageMode avoid
+	// triggering lazy text extraction.
+	loadCmd := m.SetPDF(path)
+	if loadCmd == nil {
+		t.Fatal("SetPDF returned nil cmd")
+	}
+	loadedMsg := loadCmd()
+	m, _ = m.Update(loadedMsg)
+	if err := m.Err(); err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if m.NumPages() != 3 {
+		t.Fatalf("NumPages() = %d, want 3", m.NumPages())
+	}
+	if m.lazyPages == nil {
+		t.Fatal("expected non-nil lazyPages on local load")
+	}
+	for p := 1; p <= 3; p++ {
+		if m.lazyPages.isExtracted(p) {
+			t.Fatalf("page %d was eagerly extracted on ImageMode load", p)
+		}
+		if w, h, ok := m.PagePointSize(p); !ok || w <= 0 || h <= 0 {
+			t.Fatalf("PagePointSize(%d) = (%v, %v, %v), want positive MediaBox", p, w, h, ok)
+		}
+	}
+
+	// Pre-render View() in ImageMode should show a rendering status without extracting text.
+	_ = m.View()
+	for p := 1; p <= 3; p++ {
+		if m.lazyPages.isExtracted(p) {
+			t.Fatalf("page %d extracted during pre-render ImageMode View()", p)
+		}
+	}
+
+	// Navigating in ImageMode still avoids text extraction.
+	_ = m.SetPage(2)
+	for p := 1; p <= 3; p++ {
+		if m.lazyPages.isExtracted(p) {
+			t.Fatalf("page %d extracted during ImageMode SetPage(2)", p)
+		}
+	}
+
+	// Switching to TextMode extracts ONLY the active page (page 2).
+	_ = m.ToggleMode()
+	if m.lazyPages.isExtracted(1) || !m.lazyPages.isExtracted(2) || m.lazyPages.isExtracted(3) {
+		t.Fatalf("after ToggleMode to TextMode on page 2: extracted=(%v,%v,%v), want (false,true,false)",
+			m.lazyPages.isExtracted(1), m.lazyPages.isExtracted(2), m.lazyPages.isExtracted(3))
+	}
+	if got := m.PageImageCount(2); got < 1 {
+		t.Fatalf("PageImageCount(2) = %d, want >= 1", got)
+	}
+
+	// Navigating to page 1 in TextMode extracts page 1 while leaving page 3 unextracted.
+	_ = m.SetPage(1)
+	if !m.lazyPages.isExtracted(1) || !m.lazyPages.isExtracted(2) || m.lazyPages.isExtracted(3) {
+		t.Fatalf("after SetPage(1) in TextMode: extracted=(%v,%v,%v), want (true,true,false)",
+			m.lazyPages.isExtracted(1), m.lazyPages.isExtracted(2), m.lazyPages.isExtracted(3))
+	}
+	if !strings.Contains(m.View().Content, "CIELAB") {
+		t.Fatal("expected CIELAB in TextMode View() on page 1")
+	}
+}
