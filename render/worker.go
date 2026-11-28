@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ledongthuc/pdf"
 	"nimbleterminal.dev/ntmediabox"
 	"nimbleterminal.dev/ntpdf"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
@@ -550,15 +551,44 @@ func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCoun
 				mb = mb.Normalize()
 				box = [4]float64{mb.X0, mb.Y0, mb.X1, mb.Y1}
 			}
+			if nr != nil && nr.doc != nil {
+				if !nr.profile.SupportsAndAllows(native.FeatureText) && nr.inv != nil {
+					if dec := nr.inv.DeclinedForPage(i+1, nr.profile); len(dec) > 0 {
+						return nil, native.Decline("unsupported or disallowed page features", dec...)
+					}
+				}
+				pe, err := enc.BeginPage(box)
+				if err != nil {
+					return nil, err
+				}
+				imgs, serr := content.StreamPageMetadata(
+					ctx,
+					nr.doc,
+					i+1,
+					nr.profile,
+					workerwire.MaxImagesPerPage,
+					func(fontName string, fontSize, x, y, w float64, unicode string) error {
+						return pe.AddRun(pdf.Text{
+							Font:     fontName,
+							FontSize: fontSize,
+							X:        x,
+							Y:        y,
+							W:        w,
+							S:        unicode,
+						})
+					},
+				)
+				if serr != nil {
+					return nil, serr
+				}
+				if err := pe.Finish(imgs); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			dl, derr := insp.DisplayList(ctx, i+1)
 			if derr != nil {
-				var dec *native.DeclinedError
-				if errors.As(derr, &dec) && nr != nil && nr.doc != nil && nr.profile.SupportsAndAllows(native.FeatureText) {
-					dl, derr = content.InterpretPageMetadata(ctx, nr.doc, i+1, nr.profile)
-				}
-				if derr != nil {
-					return nil, derr
-				}
+				return nil, derr
 			}
 			if err := workerwire.StreamDisplayListPageMeta(dl, box, workerwire.MaxImagesPerPage, enc); err != nil {
 				return nil, err

@@ -408,7 +408,7 @@ func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group
 	}
 
 	var childUnionShape []uint8
-	if outShape != nil && !grp.AIS {
+	if outShape != nil {
 		var releaseUnionShape func()
 		childUnionShape, releaseUnionShape, err = s.allocByteSlice(s.w * s.h)
 		if err != nil {
@@ -470,10 +470,12 @@ func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group
 
 	if outShape != nil {
 		if grp.AIS {
+			// ISO 32000-2 §11.3.7.2 & Table 57: When AIS is true, the group's
+			// constant alpha and soft mask act as additional shape factors on the
+			// constituent shape union (rather than re-reading composited opacity).
 			shapeScale := uint32(aScale*255 + 0.5)
-			for idx := 0; idx < len(outShape); idx++ {
-				pa := uint32(grpBuf.Pix[idx*4+3])
-				if pa == 0 {
+			for idx, f := range childUnionShape {
+				if f == 0 {
 					continue
 				}
 				sc := shapeScale
@@ -491,7 +493,7 @@ func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group
 					}
 					sc = (sc*sma + 127) / 255
 				}
-				outShape[idx] = uint8((pa*sc + 127) / 255)
+				outShape[idx] = uint8((uint32(f)*sc + 127) / 255)
 			}
 		} else {
 			// ISO 32000-2 §11.4.3 & §11.4.6: When AIS is false, the group's
@@ -682,12 +684,25 @@ func (s *surfaceState) drawKnockoutItemsWithShape(
 					grpAlpha[idx] = elemAlpha[idx]
 				}
 			} else {
-				grpBuf.Pix[po+0] = uint8((uint32(grpBuf.Pix[po+0])*inv + uint32(elemBuf.Pix[po+0])*fj + 127) / 255)
-				grpBuf.Pix[po+1] = uint8((uint32(grpBuf.Pix[po+1])*inv + uint32(elemBuf.Pix[po+1])*fj + 127) / 255)
-				grpBuf.Pix[po+2] = uint8((uint32(grpBuf.Pix[po+2])*inv + uint32(elemBuf.Pix[po+2])*fj + 127) / 255)
-				grpBuf.Pix[po+3] = uint8((uint32(grpBuf.Pix[po+3])*inv + uint32(elemBuf.Pix[po+3])*fj + 127) / 255)
+				// ISO 32000-2 §11.4.6: elemBuf was already composited onto
+				// initBackdrop with element alpha f_j * q_j, so it equals
+				// (1 - f_j) * P_0 + f_j * P_unit. Interpolating between P_{j-1}
+				// and P_unit therefore equals elemBuf + (1 - f_j) * (P_{j-1} - P_0)
+				// without scaling elemBuf's opacity a second time by f_j.
+				for c := 0; c < 4; c++ {
+					diff := int32(grpBuf.Pix[po+c]) - int32(initBackdrop.Pix[po+c])
+					adj := diff * int32(inv)
+					if adj >= 0 {
+						adj = (adj + 127) / 255
+					} else {
+						adj = -((-adj + 127) / 255)
+					}
+					v := int32(elemBuf.Pix[po+c]) + adj
+					grpBuf.Pix[po+c] = uint8(max(int32(0), min(int32(255), v)))
+				}
 				if grpAlpha != nil {
-					grpAlpha[idx] = uint8((uint32(grpAlpha[idx])*inv + uint32(elemAlpha[idx])*fj + 127) / 255)
+					v := uint32(elemAlpha[idx]) + (uint32(grpAlpha[idx])*inv+127)/255
+					grpAlpha[idx] = uint8(min(255, v))
 				}
 			}
 		}

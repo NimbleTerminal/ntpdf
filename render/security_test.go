@@ -453,6 +453,43 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	if _, err := noTextWorker("no-text.pdf", fillAndTextPDF); err == nil {
 		t.Fatal("expected worker to surface page error when text extraction is also disallowed")
 	}
+
+	//    (j) Disabling path-stroke still allows opening readable stroked text (1 Tr)
+	//        in the worker while declining rasterization.
+	strokedTextPDF := buildSinglePageStreamPDF(
+		"[0 0 200 200]",
+		"[0 0 200 200]",
+		"",
+		[]byte("BT /F1 12 Tf 1 Tr 20 100 Td (Stroked worker text) Tj ET"),
+	)
+	noStrokeProf := native.StrictProfile()
+	noStrokeProf.DenyFeatures = []native.Feature{native.FeaturePathStroke}
+	noStrokeWorker := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
+		Profile: noStrokeProf,
+		Start:   pipeStart(noStrokeProf),
+	})
+	mNoStroke := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: noStrokeWorker,
+	})
+	defer mNoStroke.Close()
+	nsMsg := mNoStroke.SetPDFData("stroked-text.pdf", strokedTextPDF)()
+	mNoStroke, _ = mNoStroke.Update(nsMsg)
+	if mNoStroke.Err() != nil {
+		t.Fatalf("expected worker load with path-stroke disabled to retain 1 Tr text, got err=%v", mNoStroke.Err())
+	}
+	if tv := mNoStroke.TextView(80, 24); !strings.Contains(tv, "Stroked worker text") {
+		t.Fatalf("expected TextView to contain 'Stroked worker text', got:\n%s", tv)
+	}
+
+	//    (k) Single-page PDF exceeding 100,000 glyphs aborts during glyph decoding
+	//        before constructing a full-page display list.
+	singlePageBomb := buildSharedPageTextBombPDF(1, 105_000)
+	if _, err := strictWorker("single-page-bomb.pdf", singlePageBomb); err == nil ||
+		(!strings.Contains(err.Error(), "text run budget exceeded") && !strings.Contains(err.Error(), "metadata byte budget exceeded")) {
+		t.Fatalf("expected single-page glyph-decode budget rejection, got %v", err)
+	}
 }
 
 func buildSinglePageStreamPDF(mediaBox, cropBox, extraStreamDict string, streamRaw []byte) []byte {

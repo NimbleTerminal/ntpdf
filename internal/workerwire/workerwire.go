@@ -163,12 +163,11 @@ type PageEncoder struct {
 	enc    *Encoder
 	buf    bytes.Buffer
 	hasRun bool
-	images int
 	closed bool
 }
 
-// BeginPage validates page box and image counts and begins streaming a page into e.
-func (e *Encoder) BeginPage(box [4]float64, images int) (*PageEncoder, error) {
+// BeginPage validates the page box and begins streaming a page into e.
+func (e *Encoder) BeginPage(box [4]float64) (*PageEncoder, error) {
 	if len(e.pages) >= e.maxPages {
 		return nil, errors.New("PDF page metadata budget exceeded")
 	}
@@ -180,22 +179,12 @@ func (e *Encoder) BeginPage(box [4]float64, images int) (*PageEncoder, error) {
 	if box[2] <= box[0] || box[3] <= box[1] {
 		return nil, errors.New("invalid PDF page dimensions")
 	}
-	maxImages := MaxImagesPerPage
-	if e.limits.MaxImagesPerPage > 0 {
-		maxImages = min(maxImages, e.limits.MaxImagesPerPage)
-	}
-	if images < 0 || images > maxImages {
-		return nil, errors.New("invalid PDF image count")
-	}
 
 	boxRaw, err := json.Marshal(box)
 	if err != nil {
 		return nil, err
 	}
-	pe := &PageEncoder{
-		enc:    e,
-		images: images,
-	}
+	pe := &PageEncoder{enc: e}
 	headerLen := len(`{"box":`) + len(boxRaw) + len(`,"runs":[`)
 	if e.totalSize+headerLen > MaxMetadataBytes-64 {
 		return nil, errors.New("PDF metadata byte budget exceeded")
@@ -247,13 +236,20 @@ func (pe *PageEncoder) AddRun(r pdf.Text) error {
 	return nil
 }
 
-// Finish closes the runs array, writes the images count, and commits the page to Encoder.
-func (pe *PageEncoder) Finish() error {
+// Finish validates images, closes the runs array, and commits the page to Encoder.
+func (pe *PageEncoder) Finish(images int) error {
 	if pe.closed {
 		return errors.New("PDF page encoder already closed")
 	}
+	maxImages := MaxImagesPerPage
+	if pe.enc.limits.MaxImagesPerPage > 0 {
+		maxImages = min(maxImages, pe.enc.limits.MaxImagesPerPage)
+	}
+	if images < 0 || images > maxImages {
+		return errors.New("invalid PDF image count")
+	}
 	pe.closed = true
-	footer := fmt.Sprintf(`],"images":%d}`, pe.images)
+	footer := fmt.Sprintf(`],"images":%d}`, images)
 	added := len(footer) + 1 // +1 for comma separator in outer pages array
 	if pe.enc.totalSize+added > MaxMetadataBytes-64 {
 		return errors.New("PDF metadata byte budget exceeded")
@@ -266,7 +262,7 @@ func (pe *PageEncoder) Finish() error {
 
 // AddPage validates and streams page run-by-run against remaining run and byte budgets.
 func (e *Encoder) AddPage(page PageMeta) error {
-	pe, err := e.BeginPage(page.Box, page.Images)
+	pe, err := e.BeginPage(page.Box)
 	if err != nil {
 		return err
 	}
@@ -275,7 +271,7 @@ func (e *Encoder) AddPage(page PageMeta) error {
 			return err
 		}
 	}
-	return pe.Finish()
+	return pe.Finish(page.Images)
 }
 
 // StreamDisplayListPageMeta streams positioned Unicode text runs and drawn
@@ -287,7 +283,7 @@ func StreamDisplayListPageMeta(dl displaylist.Page, box [4]float64, imageCap int
 		limitImgs = imageCap
 	}
 	imgs := countDisplayListImages(dl.Items, limitImgs)
-	pe, err := enc.BeginPage(box, imgs)
+	pe, err := enc.BeginPage(box)
 	if err != nil {
 		return err
 	}
@@ -334,7 +330,7 @@ func StreamDisplayListPageMeta(dl displaylist.Page, box [4]float64, imageCap int
 	if err := walkRuns(dl.Items); err != nil {
 		return err
 	}
-	return pe.Finish()
+	return pe.Finish(imgs)
 }
 
 func countDisplayListImages(items []displaylist.Item, limit int) int {

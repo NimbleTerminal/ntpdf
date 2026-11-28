@@ -288,6 +288,28 @@ type CodeUnit struct {
 	ByteLen int
 }
 
+// NextCodeUnit decodes the leading character code from raw according to cm's
+// codespaceranges (defaulting to defaultWidth: 1 for simple fonts, 2 for CID)
+// and returns the decoded CodeUnit along with the number of bytes consumed.
+func (cm *CMap) NextCodeUnit(raw []byte, defaultWidth int) (CodeUnit, int) {
+	if len(raw) == 0 {
+		return CodeUnit{}, 0
+	}
+	if defaultWidth <= 0 {
+		defaultWidth = 1
+	}
+	if cm != nil && len(cm.CodeSpaces) > 0 {
+		for width := 1; width <= 4 && width <= len(raw); width++ {
+			val := bytesToUint32(raw[:width])
+			if cm.inCodeSpace(width, val) {
+				return CodeUnit{Code: val, ByteLen: width}, width
+			}
+		}
+	}
+	w := min(defaultWidth, len(raw))
+	return CodeUnit{Code: bytesToUint32(raw[:w]), ByteLen: w}, w
+}
+
 // DecodeCodeUnits splits raw string bytes into character codes according to
 // cm's codespaceranges (defaulting to defaultWidth: 1 for simple fonts, 2 for CID).
 func (cm *CMap) DecodeCodeUnits(raw []byte, defaultWidth int) []CodeUnit {
@@ -295,26 +317,13 @@ func (cm *CMap) DecodeCodeUnits(raw []byte, defaultWidth int) []CodeUnit {
 		defaultWidth = 1
 	}
 	var out []CodeUnit
-	i := 0
-	for i < len(raw) {
-		if cm != nil && len(cm.CodeSpaces) > 0 {
-			matched := false
-			for width := 1; width <= 4 && i+width <= len(raw); width++ {
-				val := bytesToUint32(raw[i : i+width])
-				if cm.inCodeSpace(width, val) {
-					out = append(out, CodeUnit{Code: val, ByteLen: width})
-					i += width
-					matched = true
-					break
-				}
-			}
-			if matched {
-				continue
-			}
+	for i := 0; i < len(raw); {
+		cu, n := cm.NextCodeUnit(raw[i:], defaultWidth)
+		if n <= 0 {
+			break
 		}
-		w := min(defaultWidth, len(raw)-i)
-		out = append(out, CodeUnit{Code: bytesToUint32(raw[i : i+w]), ByteLen: w})
-		i += w
+		out = append(out, cu)
+		i += n
 	}
 	return out
 }

@@ -204,15 +204,17 @@ func (it *interpreter) handleTextOp(
 		if len(ops) >= 1 {
 			if v, ok := ops[len(ops)-1].asInt(); ok && v >= 0 && v <= 7 {
 				mode := displaylist.TextRenderMode(v)
-				if mode >= displaylist.TextFillClip {
-					if err := it.requireFeature(native.FeatureTextClip); err != nil {
-						return nil, err
+				if !it.metadataOnly {
+					if mode >= displaylist.TextFillClip {
+						if err := it.requireFeature(native.FeatureTextClip); err != nil {
+							return nil, err
+						}
 					}
-				}
-				if mode == displaylist.TextStroke || mode == displaylist.TextFillStroke ||
-					mode == displaylist.TextStrokeClip || mode == displaylist.TextFillStrokeClip {
-					if err := it.requireFeature(native.FeaturePathStroke); err != nil {
-						return nil, err
+					if mode == displaylist.TextStroke || mode == displaylist.TextFillStroke ||
+						mode == displaylist.TextStrokeClip || mode == displaylist.TextFillStrokeClip {
+						if err := it.requireFeature(native.FeaturePathStroke); err != nil {
+							return nil, err
+						}
 					}
 				}
 				gs.text.renderMode = mode
@@ -357,6 +359,57 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 	th := gs.text.horizScale / 100.0
 	ts := gs.text.rise
 	startTM := gs.text.tm
+
+	if it.metadataOnly && it.onMetadataRun != nil {
+		effSizePt := math.Hypot(gs.ctm[0], gs.ctm[1]) * math.Hypot(startTM[0], startTM[1]) * math.Abs(tfs)
+		if effSizePt == 0 {
+			effSizePt = math.Abs(tfs)
+		}
+		em := max(1.0, effSizePt)
+		fontName := fn.Ref.BaseFont
+		hidden := it.ocHiddenDepth > 0
+
+		for _, seg := range segs {
+			if !seg.isBytes {
+				if fn.Vertical {
+					dy := -(seg.adj / 1000.0) * tfs
+					gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, 0, dy})
+				} else {
+					dx := -(seg.adj / 1000.0) * tfs * th
+					gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, dx, 0})
+				}
+				continue
+			}
+			if err := fn.DecodeEach(seg.raw, false, func(dg font.DecodedGlyph) error {
+				pageBefore := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts})
+				tw := 0.0
+				if dg.ByteLen == 1 && dg.CharCode == 0x20 {
+					tw = gs.text.wordSpace
+				}
+				if fn.Vertical {
+					ty := ((dg.Width1000 / 1000.0) * tfs) + gs.text.charSpace + tw
+					gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, 0, ty})
+				} else {
+					tx := (((dg.Width1000 / 1000.0) * tfs) + gs.text.charSpace + tw) * th
+					gs.text.tm = gs.text.tm.Mul(displaylist.Matrix{1, 0, 0, 1, tx, 0})
+				}
+				if hidden || dg.Unicode == "" {
+					return nil
+				}
+				pageAfter := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts})
+				advX := pageAfter.X - pageBefore.X
+				advY := pageAfter.Y - pageBefore.Y
+				w := advX
+				if w < 0 {
+					w = math.Hypot(advX, advY)
+				}
+				return it.onMetadataRun(fontName, em, pageBefore.X, pageBefore.Y, w, dg.Unicode)
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}
 
 	var placed []displaylist.PlacedGlyph
 	var uniBuf strings.Builder

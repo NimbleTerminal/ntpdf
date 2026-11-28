@@ -105,6 +105,9 @@ type interpreter struct {
 	ocHiddenDepth     int
 	inType3Uncoloured bool
 	metadataOnly      bool
+	onMetadataRun     func(fontName string, fontSize, x, y, w float64, unicode string) error
+	metadataImages    int
+	maxMetadataImages int
 	activeForms       map[int]bool
 	xobjectStack      []string
 	fontCache         map[string]*font.Font
@@ -295,6 +298,74 @@ func InterpretPageMetadata(ctx context.Context, d *doc.Document, pageNum int, pr
 	}
 	out.Items = items
 	return out, nil
+}
+
+// StreamPageMetadata streams positioned Unicode glyph runs directly to onRun as
+// each glyph is decoded without building a display list or retaining glyph
+// slices in memory, and returns the non-annotation drawn image count (capped at
+// maxImages when > 0). Non-text vector/shading/clipping operators do not
+// trigger declines, while stream, resource-budget, text/font feature, and onRun
+// budget errors abort immediately.
+func StreamPageMetadata(
+	ctx context.Context,
+	d *doc.Document,
+	pageNum int,
+	profile native.Profile,
+	maxImages int,
+	onRun func(fontName string, fontSize, x, y, w float64, unicode string) error,
+) (int, error) {
+	if d == nil {
+		return 0, errors.New("native/content: nil doc.Document")
+	}
+	budget := profile.Budget.Effective()
+	ctx = cos.WithStreamTracker(ctx, budget)
+
+	st := d.Structure()
+	if pageNum < 1 || pageNum > len(st.Pages) {
+		return 0, fmt.Errorf("native/content: page %d out of range 1..%d", pageNum, len(st.Pages))
+	}
+	_, resources, pageObjID, _ := d.PageDict(pageNum)
+
+	streams, err := d.PageContentStreams(ctx, pageNum)
+	if err != nil {
+		return 0, err
+	}
+
+	var combined []byte
+	streamObj := pageObjID
+	for i, s := range streams {
+		if i == 0 && s.ObjID > 0 {
+			streamObj = s.ObjID
+		}
+		dec, err := d.COS().DecodeStream(ctx, s)
+		if err != nil {
+			return 0, err
+		}
+		if len(combined) > 0 {
+			combined = append(combined, '\n')
+		}
+		combined = append(combined, dec...)
+	}
+	if len(combined) == 0 {
+		return 0, nil
+	}
+
+	it := &interpreter{
+		ctx:               ctx,
+		file:              d.COS(),
+		doc:               d,
+		profile:           profile,
+		budget:            budget,
+		metadataOnly:      true,
+		onMetadataRun:     onRun,
+		maxMetadataImages: maxImages,
+		activeForms:       make(map[int]bool),
+		fontCache:         make(map[string]*font.Font),
+	}
+	if _, err := it.runStream(streamObj, combined, resources, defaultGraphicsState(), 0); err != nil {
+		return 0, err
+	}
+	return it.metadataImages, nil
 }
 
 type operand struct {
@@ -1422,6 +1493,12 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 
 	case "Image":
 		if it.metadataOnly {
+			if it.onMetadataRun != nil {
+				if it.ocHiddenDepth == 0 && (it.maxMetadataImages <= 0 || it.metadataImages < it.maxMetadataImages) {
+					it.metadataImages++
+				}
+				return nil, nil
+			}
 			return []displaylist.Item{{
 				Kind: displaylist.ItemImage,
 				Source: displaylist.SourceSpan{

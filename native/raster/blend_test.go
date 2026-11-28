@@ -255,31 +255,44 @@ func TestDeepNestedKnockoutGroupsLinearTimeAndWorkBudget(t *testing.T) {
 		t.Fatalf("flat 50%% red over white = %v, want (255, 127, 127, 255)", wantCenter)
 	}
 
-	for _, depth := range []int{1, 2, 4, 48} {
-		cur := leafRed
-		for d := 0; d < depth; d++ {
-			cur = []displaylist.Item{{
-				Kind: displaylist.ItemGroup,
-				Group: &displaylist.Group{
-					Isolated: d%2 == 0,
-					Knockout: d%3 != 1, // exercise both knockout and non-knockout wrappers
-					Alpha:    1.0,
-					Blend:    displaylist.BlendNormal,
-					Items:    cur,
-				},
-			}}
-		}
-		dl := displaylist.Page{
-			PageNum:  1,
-			MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 8, Y1: 8},
-			Items:    cur,
-		}
-		img, err := RenderPage(ctx, dl, 72, white, native.StrictProfile().Budget)
-		if err != nil {
-			t.Fatalf("RenderPage(%d nested groups): %v", depth, err)
-		}
-		if got := img.RGBAAt(4, 4); got != wantCenter {
-			t.Fatalf("depth %d center pixel = %v, want %v", depth, got, wantCenter)
+	for _, ais := range []bool{false, true} {
+		leaf := []displaylist.Item{{
+			Kind: displaylist.ItemFillPath,
+			Fill: &displaylist.FillPath{
+				Path:  rect,
+				Rule:  displaylist.FillNonZero,
+				CTM:   displaylist.Identity(),
+				AIS:   ais,
+				Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 1, G: 0, B: 0}, Alpha: float32(128.0 / 255.0)},
+			},
+		}}
+		for _, depth := range []int{1, 2, 4, 48} {
+			cur := leaf
+			for d := 0; d < depth; d++ {
+				cur = []displaylist.Item{{
+					Kind: displaylist.ItemGroup,
+					Group: &displaylist.Group{
+						Isolated: d%2 == 0,
+						Knockout: d%3 != 1, // exercise both knockout and non-knockout wrappers
+						AIS:      ais,
+						Alpha:    1.0,
+						Blend:    displaylist.BlendNormal,
+						Items:    cur,
+					},
+				}}
+			}
+			dl := displaylist.Page{
+				PageNum:  1,
+				MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 8, Y1: 8},
+				Items:    cur,
+			}
+			img, err := RenderPage(ctx, dl, 72, white, native.StrictProfile().Budget)
+			if err != nil {
+				t.Fatalf("RenderPage(ais=%v, %d nested groups): %v", ais, depth, err)
+			}
+			if got := img.RGBAAt(4, 4); got != wantCenter {
+				t.Fatalf("ais=%v depth=%d center pixel = %v, want %v", ais, depth, got, wantCenter)
+			}
 		}
 	}
 

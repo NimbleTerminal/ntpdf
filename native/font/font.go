@@ -736,19 +736,57 @@ func (fn *Font) DecodeString(raw []byte) []DecodedGlyph {
 		units := fn.CMap.DecodeCodeUnits(raw, 2)
 		out := make([]DecodedGlyph, 0, len(units))
 		for _, cu := range units {
-			out = append(out, fn.decodeCompositeUnit(cu))
+			out = append(out, fn.decodeCompositeUnit(cu, true))
 		}
 		return out
 	}
 
 	out := make([]DecodedGlyph, 0, len(raw))
 	for _, b := range raw {
-		out = append(out, fn.decodeSimpleByte(b))
+		out = append(out, fn.decodeSimpleByte(b, true))
 	}
 	return out
 }
 
-func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
+// DecodeEach decodes raw PDF character bytes one glyph at a time without
+// allocating a slice of glyphs or outlines (when needOutline is false),
+// stopping immediately if emit returns a non-nil error.
+func (fn *Font) DecodeEach(raw []byte, needOutline bool, emit func(DecodedGlyph) error) error {
+	if fn == nil || len(raw) == 0 {
+		return nil
+	}
+	if fn.IsComposite {
+		for i := 0; i < len(raw); {
+			fn.mu.Lock()
+			cu, n := fn.CMap.NextCodeUnit(raw[i:], 2)
+			var dg DecodedGlyph
+			if n > 0 {
+				dg = fn.decodeCompositeUnit(cu, needOutline)
+			}
+			fn.mu.Unlock()
+			if n <= 0 {
+				break
+			}
+			i += n
+			if err := emit(dg); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for _, b := range raw {
+		fn.mu.Lock()
+		dg := fn.decodeSimpleByte(b, needOutline)
+		fn.mu.Unlock()
+		if err := emit(dg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (fn *Font) decodeCompositeUnit(cu text.CodeUnit, needOutline bool) DecodedGlyph {
 	cid, _ := fn.CMap.LookupCID(cu)
 	dg := DecodedGlyph{
 		CharCode: cu.Code,
@@ -784,7 +822,9 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 	case KindOutlineFace:
 		if fn.Embedded {
 			dg.GID = gid
-			dg.Outline = fn.cachedFaceOutline(gtfont.GID(gid))
+			if needOutline {
+				dg.Outline = fn.cachedFaceOutline(gtfont.GID(gid))
+			}
 		} else {
 			// Substituted unembedded CIDFont: map via resolved Unicode rune when available
 			var r rune
@@ -795,7 +835,9 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 			if r != 0 {
 				if subGID, ok := fn.face.NominalGlyph(r); ok {
 					dg.GID = uint32(subGID)
-					dg.Outline = fn.cachedFaceOutline(subGID)
+					if needOutline {
+						dg.Outline = fn.cachedFaceOutline(subGID)
+					}
 					natAdv := float64(fn.face.HorizontalAdvance(subGID)) * 1000.0 / dg.Upem
 					if fn.afmWidthFn != nil && natAdv > 1 {
 						targetW := fn.afmWidthFn("", r)
@@ -811,7 +853,9 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 		}
 		dg.GID = gid
 		dg.Upem = float64(max(1, int(fn.Ref.UnitsPerEm)))
-		dg.Outline = fn.cachedRawCFFOutline(gid)
+		if needOutline {
+			dg.Outline = fn.cachedRawCFFOutline(gid)
+		}
 	}
 
 	if dg.Unicode == "" && fn.CIDOrdering != "" {
@@ -825,7 +869,7 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 	return dg
 }
 
-func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
+func (fn *Font) decodeSimpleByte(c byte, needOutline bool) DecodedGlyph {
 	cu := text.CodeUnit{Code: uint32(c), ByteLen: 1}
 	gname := fn.Encoding.Names[c]
 	r, hasRune := GlyphToUnicode(gname)
@@ -860,18 +904,18 @@ func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
 		}
 		// Scale Type 3 width from glyph space into 1/1000 text space via FontMatrix[0]
 		dg.Width1000 = dg.Width1000 * math.Abs(fn.FontMatrix[0]) * 1000.0
-		if gname != "" && fn.CharProcs != nil {
+		if needOutline && gname != "" && fn.CharProcs != nil {
 			dg.Type3Stream = fn.CharProcs[gname]
 		}
 		return dg
 
 	case KindType1:
 		dg.Upem = 1000
-		if fn.type1 != nil {
+		if fn.type1 != nil && (needOutline || !hasPDFWidth) {
 			if gid, ok := fn.type1.GIDByName(gname); ok {
 				dg.GID = gid
 				p, t1w, err := fn.type1.OutlineByGID(gid)
-				if err == nil && len(p.Verbs) > 0 {
+				if needOutline && err == nil && len(p.Verbs) > 0 {
 					dg.Outline = &p
 				}
 				if !hasPDFWidth {
@@ -890,14 +934,16 @@ func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
 			}
 		}
 		dg.GID = gid
-		dg.Outline = fn.cachedRawCFFOutline(gid)
+		if needOutline {
+			dg.Outline = fn.cachedRawCFFOutline(gid)
+		}
 		if !hasPDFWidth {
 			dg.Width1000 = 600
 		}
 		return dg
 
 	case KindOutlineFace:
-		if fn.face == nil {
+		if fn.face == nil || (!needOutline && hasPDFWidth) {
 			return dg
 		}
 		var gid gtfont.GID
@@ -947,7 +993,9 @@ func (fn *Font) decodeSimpleByte(c byte) DecodedGlyph {
 
 		if found {
 			dg.GID = uint32(gid)
-			dg.Outline = fn.cachedFaceOutline(gid)
+			if needOutline {
+				dg.Outline = fn.cachedFaceOutline(gid)
+			}
 			natAdv := float64(fn.face.HorizontalAdvance(gid)) * 1000.0 / dg.Upem
 			if !hasPDFWidth {
 				if fn.afmWidthFn != nil {

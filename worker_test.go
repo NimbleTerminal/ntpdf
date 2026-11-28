@@ -144,35 +144,45 @@ func TestWorkerTextModeCJKPredefinedCMap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", cjkPath, err)
 	}
-	factory := WorkerRendererFactory(WorkerConfig{
-		Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
-			a, b := net.Pipe()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				defer b.Close()
-				_ = ServeWorker(b, cfg.Limits)
-			}()
-			return a, func() error {
-				_ = a.Close()
-				<-done
-				return nil
-			}, nil
-		},
-	})
-	m := NewWithConfig(Config{
-		Cols:            80,
-		Rows:            24,
-		RendererFactory: factory,
-	})
-	defer m.Close()
-	msg := m.SetPDFData("37-text-cjk-predefined-cmap.pdf", cjkPDF)()
-	m, _ = m.Update(msg)
-	if m.Err() != nil {
-		t.Fatalf("SetPDFData(37-text-cjk-predefined-cmap.pdf): %v", m.Err())
-	}
-	if tv := m.TextView(80, 24); !strings.Contains(tv, "CJKＡＢ") {
-		t.Fatalf("expected WorkerRendererFactory TextView to contain 'CJKＡＢ', got:\n%s", tv)
+	for _, tc := range []struct {
+		name    string
+		factory RendererFactory
+	}{
+		{"nil-factory", nil},
+		{"explicit-default-factory", DefaultRendererFactory()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			factory := WorkerRendererFactory(WorkerConfig{
+				Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+					a, b := net.Pipe()
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						defer b.Close()
+						_ = ServeWorkerWithFactory(b, cfg.Limits, tc.factory)
+					}()
+					return a, func() error {
+						_ = a.Close()
+						<-done
+						return nil
+					}, nil
+				},
+			})
+			m := NewWithConfig(Config{
+				Cols:            80,
+				Rows:            24,
+				RendererFactory: factory,
+			})
+			defer m.Close()
+			msg := m.SetPDFData("37-text-cjk-predefined-cmap.pdf", cjkPDF)()
+			m, _ = m.Update(msg)
+			if m.Err() != nil {
+				t.Fatalf("SetPDFData(37-text-cjk-predefined-cmap.pdf): %v", m.Err())
+			}
+			if tv := m.TextView(80, 24); !strings.Contains(tv, "CJKＡＢ") {
+				t.Fatalf("expected WorkerRendererFactory (%s) TextView to contain 'CJKＡＢ', got:\n%s", tc.name, tv)
+			}
+		})
 	}
 }
 

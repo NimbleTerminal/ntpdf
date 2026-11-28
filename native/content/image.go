@@ -922,6 +922,12 @@ func (it *interpreter) parseAndEmitInlineImage(
 	}
 	lex.SetPos(endAfterEI)
 	if it.metadataOnly {
+		if it.onMetadataRun != nil {
+			if it.ocHiddenDepth == 0 && (it.maxMetadataImages <= 0 || it.metadataImages < it.maxMetadataImages) {
+				it.metadataImages++
+			}
+			return nil, nil
+		}
 		return &displaylist.Item{
 			Kind:   displaylist.ItemImage,
 			Source: span,
