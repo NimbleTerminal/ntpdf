@@ -313,32 +313,41 @@ func (s *surfaceState) drawFill(dst *image.RGBA, fp displaylist.FillPath, snapRe
 		}
 	}
 
-	target := dst
-	if clip != nil || needsGeneral {
-		target = s.ensureScratch()
-		clear(target.Pix)
+	bx0, by0, bx1, by1, ok := pathDeviceBounds(fp.Path, totalMat, 2.0, s.w, s.h)
+	if !ok {
+		return nil
 	}
+	subW, subH := bx1-bx0, by1-by0
 
-	scanner := rasterx.NewScannerGV(s.w, s.h, target, target.Bounds())
-	filler := rasterx.NewFiller(s.w, s.h, scanner)
-	filler.SetWinding(fp.Rule == displaylist.FillNonZero)
-	filler.SetColor(col)
-	feedTransformedPath(filler, fp.Path, totalMat)
-	filler.Draw()
-
-	if needsGeneral {
-		// Copy target before evalSoftMask in case evalSoftMask uses its own scratch
-		layer := image.NewRGBA(image.Rect(0, 0, s.w, s.h))
-		copy(layer.Pix, target.Pix)
-		smAlpha, err := s.evalSoftMask(fp.SoftMask)
+	var smAlpha *image.Alpha
+	if needsGeneral && fp.SoftMask != nil {
+		var err error
+		smAlpha, err = s.evalSoftMask(fp.SoftMask)
 		if err != nil {
 			return err
 		}
-		compositePremulLayerBlend(dst, layer, 1.0, fp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
+	}
+
+	target := dst
+	if clip != nil || needsGeneral {
+		target = s.ensureScratch()
+		clearRectRGBA(target, bx0, by0, bx1, by1)
+	}
+	subTarget := subRGBA(target, bx0, by0, bx1, by1)
+
+	scanner := rasterx.NewScannerGV(subW, subH, subTarget, subTarget.Bounds())
+	filler := rasterx.NewFiller(subW, subH, scanner)
+	filler.SetWinding(fp.Rule == displaylist.FillNonZero)
+	filler.SetColor(col)
+	feedTransformedPathOffset(filler, fp.Path, totalMat, bx0, by0)
+	filler.Draw()
+
+	if needsGeneral {
+		compositePremulLayerBlend(dst, target, 1.0, fp.Blend, clip, smAlpha, bx0, by0, bx1, by1, s.groupAlpha)
 		return nil
 	}
 	if clip != nil {
-		compositeMaskedOver(dst, target, clip)
+		compositeMaskedOverRect(dst, target, clip, bx0, by0, bx1, by1)
 	}
 	return nil
 }
@@ -466,16 +475,34 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 	needsGeneral := (sp.Blend != "" && sp.Blend != displaylist.BlendNormal && sp.Blend != "Compatible") ||
 		sp.SoftMask != nil || s.groupAlpha != nil
 
-	target := dst
-	if isComplex || needsGeneral {
-		target = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
-	} else if clip != nil {
-		target = s.ensureScratch()
-		clear(target.Pix)
+	devHalfW := 0.5 * (widthScaled * invPre) * max(sx, sy, 1.0)
+	strokePad := devHalfW*min(miter, 16.0) + 4.0
+	bx0, by0, bx1, by1, ok := pathDeviceBounds(sp.Path, totalMat, strokePad, s.w, s.h)
+	if !ok {
+		return nil
+	}
+	subW, subH := bx1-bx0, by1-by0
+
+	var smAlpha *image.Alpha
+	if !isComplex && needsGeneral && sp.SoftMask != nil {
+		var err error
+		smAlpha, err = s.evalSoftMask(sp.SoftMask)
+		if err != nil {
+			return err
+		}
 	}
 
-	baseScanner := rasterx.NewScannerGV(s.w, s.h, target, target.Bounds())
-	tScanner := &transformScanner{Scanner: baseScanner, m: postMat}
+	target := dst
+	if isComplex {
+		target = image.NewRGBA(image.Rect(0, 0, s.w, s.h))
+	} else if clip != nil || needsGeneral {
+		target = s.ensureScratch()
+		clearRectRGBA(target, bx0, by0, bx1, by1)
+	}
+	subTarget := subRGBA(target, bx0, by0, bx1, by1)
+
+	baseScanner := rasterx.NewScannerGV(subW, subH, subTarget, subTarget.Bounds())
+	tScanner := &transformScanner{Scanner: baseScanner, m: postMat, ox: bx0, oy: by0}
 	dasher := rasterx.NewDasher(s.w, s.h, tScanner)
 	dasher.SetColor(col)
 	dasher.SetStroke(
@@ -495,21 +522,20 @@ func (s *surfaceState) drawStroke(dst *image.RGBA, sp displaylist.StrokePath) er
 
 	if isComplex {
 		shapeMask := image.NewAlpha(image.Rect(0, 0, s.w, s.h))
-		for i := 0; i < len(shapeMask.Pix); i++ {
-			shapeMask.Pix[i] = target.Pix[i*4+3]
+		for y := by0; y < by1; y++ {
+			for x := bx0; x < bx1; x++ {
+				i := y*s.w + x
+				shapeMask.Pix[i] = target.Pix[i*4+3]
+			}
 		}
 		return s.paintComplexPaint(dst, sp.Paint, sp.Blend, sp.SoftMask, shapeMask)
 	}
 	if needsGeneral {
-		smAlpha, err := s.evalSoftMask(sp.SoftMask)
-		if err != nil {
-			return err
-		}
-		compositePremulLayerBlend(dst, target, 1.0, sp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
+		compositePremulLayerBlend(dst, target, 1.0, sp.Blend, clip, smAlpha, bx0, by0, bx1, by1, s.groupAlpha)
 		return nil
 	}
 	if clip != nil {
-		compositeMaskedOver(dst, target, clip)
+		compositeMaskedOverRect(dst, target, clip, bx0, by0, bx1, by1)
 	}
 	return nil
 }
@@ -596,7 +622,8 @@ func (s *surfaceState) drawGlyphRun(dst *image.RGBA, gr displaylist.GlyphRun) er
 // right-handed user space into final device pixel coordinates on ScannerGV.
 type transformScanner struct {
 	rasterx.Scanner
-	m displaylist.Matrix
+	m      displaylist.Matrix
+	ox, oy int
 }
 
 func (ts *transformScanner) mapPt(p fixed.Point26_6) fixed.Point26_6 {
@@ -605,8 +632,8 @@ func (ts *transformScanner) mapPt(p fixed.Point26_6) fixed.Point26_6 {
 	dx := ts.m[0]*x + ts.m[2]*y + ts.m[4]
 	dy := ts.m[1]*x + ts.m[3]*y + ts.m[5]
 	return fixed.Point26_6{
-		X: floatToFixed(dx),
-		Y: floatToFixed(dy),
+		X: floatToFixed(dx) - fixed.Int26_6(ts.ox)<<6,
+		Y: floatToFixed(dy) - fixed.Int26_6(ts.oy)<<6,
 	}
 }
 
@@ -619,6 +646,18 @@ func (ts *transformScanner) Line(b fixed.Point26_6) {
 }
 
 func feedTransformedPath(adder rasterx.Adder, p displaylist.Path, m displaylist.Matrix) {
+	feedTransformedPathOffset(adder, p, m, 0, 0)
+}
+
+func feedTransformedPathOffset(adder rasterx.Adder, p displaylist.Path, m displaylist.Matrix, ox, oy int) {
+	fx := fixed.Int26_6(ox) << 6
+	fy := fixed.Int26_6(oy) << 6
+	toFix := func(pt displaylist.Point) fixed.Point26_6 {
+		return fixed.Point26_6{
+			X: floatToFixed(pt.X) - fx,
+			Y: floatToFixed(pt.Y) - fy,
+		}
+	}
 	pi := 0
 	inSub := false
 	for _, v := range p.Verbs {
@@ -629,23 +668,23 @@ func feedTransformedPath(adder rasterx.Adder, p displaylist.Path, m displaylist.
 			}
 			pt := m.Transform(p.Points[pi])
 			pi++
-			adder.Start(ptToFixed(pt))
+			adder.Start(toFix(pt))
 			inSub = true
 		case displaylist.VerbLineTo:
 			pt := m.Transform(p.Points[pi])
 			pi++
 			if !inSub {
-				adder.Start(ptToFixed(pt))
+				adder.Start(toFix(pt))
 				inSub = true
 			} else {
-				adder.Line(ptToFixed(pt))
+				adder.Line(toFix(pt))
 			}
 		case displaylist.VerbQuadTo:
 			c := m.Transform(p.Points[pi])
 			e := m.Transform(p.Points[pi+1])
 			pi += 2
 			if inSub {
-				adder.QuadBezier(ptToFixed(c), ptToFixed(e))
+				adder.QuadBezier(toFix(c), toFix(e))
 			}
 		case displaylist.VerbCubicTo:
 			c1 := m.Transform(p.Points[pi])
@@ -653,7 +692,7 @@ func feedTransformedPath(adder rasterx.Adder, p displaylist.Path, m displaylist.
 			e := m.Transform(p.Points[pi+2])
 			pi += 3
 			if inSub {
-				adder.CubeBezier(ptToFixed(c1), ptToFixed(c2), ptToFixed(e))
+				adder.CubeBezier(toFix(c1), toFix(c2), toFix(e))
 			}
 		case displaylist.VerbClose:
 			if inSub {
@@ -664,6 +703,77 @@ func feedTransformedPath(adder rasterx.Adder, p displaylist.Path, m displaylist.
 	}
 	if inSub {
 		adder.Stop(false)
+	}
+}
+
+func pathDeviceBounds(p displaylist.Path, m displaylist.Matrix, pad float64, maxW, maxH int) (int, int, int, int, bool) {
+	if len(p.Points) == 0 || maxW <= 0 || maxH <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	pt0 := m.Transform(p.Points[0])
+	minX, maxX := pt0.X, pt0.X
+	minY, maxY := pt0.Y, pt0.Y
+	for i := 1; i < len(p.Points); i++ {
+		pt := m.Transform(p.Points[i])
+		if pt.X < minX {
+			minX = pt.X
+		}
+		if pt.X > maxX {
+			maxX = pt.X
+		}
+		if pt.Y < minY {
+			minY = pt.Y
+		}
+		if pt.Y > maxY {
+			maxY = pt.Y
+		}
+	}
+	if math.IsNaN(minX) || math.IsNaN(minY) || math.IsNaN(maxX) || math.IsNaN(maxY) {
+		return 0, 0, 0, 0, false
+	}
+	x0 := max(0, min(maxW, int(math.Floor(minX-pad))))
+	y0 := max(0, min(maxH, int(math.Floor(minY-pad))))
+	x1 := max(0, min(maxW, int(math.Ceil(maxX+pad))))
+	y1 := max(0, min(maxH, int(math.Ceil(maxY+pad))))
+	if x1 <= x0 || y1 <= y0 {
+		return 0, 0, 0, 0, false
+	}
+	return x0, y0, x1, y1, true
+}
+
+func subRGBA(img *image.RGBA, x0, y0, x1, y1 int) *image.RGBA {
+	return &image.RGBA{
+		Pix:    img.Pix[y0*img.Stride+x0*4:],
+		Stride: img.Stride,
+		Rect:   image.Rect(0, 0, x1-x0, y1-y0),
+	}
+}
+
+func compositeMaskedOverRect(dst, src *image.RGBA, mask *image.Alpha, x0, y0, x1, y1 int) {
+	w := mask.Bounds().Dx()
+	for y := y0; y < y1; y++ {
+		mRow := y * w
+		pRow := y * dst.Stride
+		for x := x0; x < x1; x++ {
+			ma := uint32(mask.Pix[mRow+x])
+			if ma == 0 {
+				continue
+			}
+			po := pRow + x*4
+			sa := (uint32(src.Pix[po+3]) * ma) / 255
+			if sa == 0 {
+				continue
+			}
+			sr := (uint32(src.Pix[po+0])*ma + 127) / 255
+			sg := (uint32(src.Pix[po+1])*ma + 127) / 255
+			sb := (uint32(src.Pix[po+2])*ma + 127) / 255
+
+			inv := 255 - sa
+			dst.Pix[po+0] = uint8(min(255, sr+(uint32(dst.Pix[po+0])*inv+127)/255))
+			dst.Pix[po+1] = uint8(min(255, sg+(uint32(dst.Pix[po+1])*inv+127)/255))
+			dst.Pix[po+2] = uint8(min(255, sb+(uint32(dst.Pix[po+2])*inv+127)/255))
+			dst.Pix[po+3] = uint8(min(255, sa+(uint32(dst.Pix[po+3])*inv+127)/255))
+		}
 	}
 }
 

@@ -111,10 +111,12 @@ type model struct {
 }
 
 func initialModel(cfg ntpdf.Config) model {
+	cfg.DefaultMode = ntpdf.ImageMode
 	cfg.PictureOptions.AutoMode = true
 	if runtime.GOOS == "js" {
-		cfg.DefaultMode = ntpdf.ImageMode
 		cfg.PictureConfig.KittyMedium = picture.KittyMediumSharedMemory
+	} else {
+		cfg.DynamicDPI = true
 	}
 	return model{
 		pv:   ntpdf.NewWithConfig(cfg),

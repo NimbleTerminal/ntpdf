@@ -197,13 +197,14 @@ func decodeJ2KCodestream(ctx context.Context, box jp2BoxInfo, maxPixels int64, t
 	pos := 2
 
 	var (
-		hasSIZ, hasCOD, hasQCD           bool
-		xsiz, ysiz, xosiz, yosiz         int
-		xtsiz, ytsiz, xtosiz, ytosiz     int
-		comps                            []j2kCompParam
-		cod                              j2kCodingStyle
-		qcd                              j2kQuantStyle
-		tileData                         = make(map[int][]byte)
+		hasSIZ, hasCOD, hasQCD       bool
+		xsiz, ysiz, xosiz, yosiz     int
+		xtsiz, ytsiz, xtosiz, ytosiz int
+		comps                        []j2kCompParam
+		cod                          j2kCodingStyle
+		qcd                          j2kQuantStyle
+		qcc                          = make(map[int]j2kQuantStyle)
+		tileData                     = make(map[int][]byte)
 	)
 
 	for pos+2 <= len(cs) {
@@ -305,35 +306,30 @@ func decodeJ2KCodestream(ctx context.Context, box jp2BoxInfo, maxPixels int64, t
 			hasCOD = true
 
 		case 0xFF5C: // QCD
-			if len(seg) < 1 {
-				return nil, native.Decline("short QCD marker", native.FeatureJPX)
+			parsedQCD, err := parseJ2KQuantBody(seg)
+			if err != nil {
+				return nil, err
 			}
-			qcd.qStyle = seg[0] & 0x1F
-			qcd.guardBits = int(seg[0] >> 5)
-			switch qcd.qStyle {
-			case 0: // No quantization (reversible)
-				for i := 1; i < len(seg); i++ {
-					qcd.exps = append(qcd.exps, int(seg[i]>>3))
-					qcd.mantissas = append(qcd.mantissas, 0)
-				}
-			case 1: // Scalar derived
-				if len(seg) >= 3 {
-					v := binary.BigEndian.Uint16(seg[1:3])
-					e0 := int(v >> 11)
-					m0 := int(v & 0x7FF)
-					qcd.exps = append(qcd.exps, e0)
-					qcd.mantissas = append(qcd.mantissas, m0)
-				}
-			case 2: // Scalar expounded
-				for i := 1; i+2 <= len(seg); i += 2 {
-					v := binary.BigEndian.Uint16(seg[i : i+2])
-					qcd.exps = append(qcd.exps, int(v>>11))
-					qcd.mantissas = append(qcd.mantissas, int(v&0x7FF))
-				}
-			default:
-				return nil, native.Decline("unsupported J2K QCD quantization style", native.FeatureJPX)
-			}
+			qcd = parsedQCD
 			hasQCD = true
+
+		case 0xFF5D: // QCC (Quantization Component)
+			compIdxWidth := 1
+			if len(comps) > 256 {
+				compIdxWidth = 2
+			}
+			if len(seg) < compIdxWidth+1 {
+				return nil, native.Decline("short QCC marker", native.FeatureJPX)
+			}
+			cIdx := int(seg[0])
+			if compIdxWidth == 2 {
+				cIdx = int(binary.BigEndian.Uint16(seg[0:2]))
+			}
+			parsedQCC, err := parseJ2KQuantBody(seg[compIdxWidth:])
+			if err != nil {
+				return nil, err
+			}
+			qcc[cIdx] = parsedQCC
 
 		case 0xFF53, 0xFF5E: // COC / RGN
 			return nil, native.Decline("J2K per-component COC/RGN unsupported", native.FeatureJPX)
@@ -437,7 +433,7 @@ func decodeJ2KCodestream(ctx context.Context, box jp2BoxInfo, maxPixels int64, t
 				continue
 			}
 
-			tilePlanes, err := decodeJ2KTile(rawTile, tx0, ty0, tx1, ty1, comps, cod, qcd)
+			tilePlanes, err := decodeJ2KTile(rawTile, tx0, ty0, tx1, ty1, comps, cod, qcd, qcc)
 			if err != nil {
 				return nil, err
 			}
@@ -487,20 +483,60 @@ type j2kResLevel struct {
 	bands  []*j2kSubband
 }
 
+func parseJ2KQuantBody(seg []byte) (j2kQuantStyle, error) {
+	var q j2kQuantStyle
+	if len(seg) < 1 {
+		return q, native.Decline("short QCD/QCC marker", native.FeatureJPX)
+	}
+	q.qStyle = seg[0] & 0x1F
+	q.guardBits = int(seg[0] >> 5)
+	switch q.qStyle {
+	case 0: // No quantization (reversible)
+		for i := 1; i < len(seg); i++ {
+			q.exps = append(q.exps, int(seg[i]>>3))
+			q.mantissas = append(q.mantissas, 0)
+		}
+	case 1: // Scalar derived
+		if len(seg) >= 3 {
+			v := binary.BigEndian.Uint16(seg[1:3])
+			q.exps = append(q.exps, int(v>>11))
+			q.mantissas = append(q.mantissas, int(v&0x7FF))
+		}
+	case 2: // Scalar expounded
+		for i := 1; i+2 <= len(seg); i += 2 {
+			v := binary.BigEndian.Uint16(seg[i : i+2])
+			q.exps = append(q.exps, int(v>>11))
+			q.mantissas = append(q.mantissas, int(v&0x7FF))
+		}
+	default:
+		return q, native.Decline("unsupported J2K quantization style", native.FeatureJPX)
+	}
+	return q, nil
+}
+
 func decodeJ2KTile(
 	raw []byte,
 	tx0, ty0, tx1, ty1 int,
 	comps []j2kCompParam,
 	cod j2kCodingStyle,
 	qcd j2kQuantStyle,
+	qcc map[int]j2kQuantStyle,
 ) ([][]int32, error) {
 	nComps := len(comps)
 	nl := cod.numDecomp
 	cbW := 1 << cod.cbWExp
 	cbH := 1 << cod.cbHExp
 
+	compQuant := func(c int) j2kQuantStyle {
+		if cq, ok := qcc[c]; ok {
+			return cq
+		}
+		return qcd
+	}
+
 	compLevels := make([][]*j2kResLevel, nComps)
 	for c := 0; c < nComps; c++ {
+		cq := compQuant(c)
 		tcx0 := ceilDiv(tx0, comps[c].xrsiz)
 		tcy0 := ceilDiv(ty0, comps[c].yrsiz)
 		tcx1 := ceilDiv(tx1, comps[c].xrsiz)
@@ -515,7 +551,7 @@ func decodeJ2KTile(
 			rl := &j2kResLevel{r: r, x0: rx0, y0: ry0, w: max(0, rx1-rx0), h: max(0, ry1-ry0)}
 
 			if r == 0 {
-				sb := buildSubband(0, rx0, ry0, rx1, ry1, cbW, cbH, bandSeq, r, nl, comps[c].bitDepth, qcd)
+				sb := buildSubband(0, rx0, ry0, rx1, ry1, cbW, cbH, bandSeq, r, nl, comps[c].bitDepth, cq)
 				bandSeq++
 				rl.bands = []*j2kSubband{sb}
 			} else {
@@ -528,9 +564,9 @@ func decodeJ2KTile(
 				dx0, dy0 := ceilDiv(tcx0-pScale, 2*pScale), ceilDiv(tcy0-pScale, 2*pScale)
 				dx1, dy1 := ceilDiv(tcx1-pScale, 2*pScale), ceilDiv(tcy1-pScale, 2*pScale)
 
-				sbHL := buildSubband(1, hx0, hy0, hx1, hy1, cbW, cbH, bandSeq, r, nl, comps[c].bitDepth, qcd)
-				sbLH := buildSubband(2, lx0, ly0, lx1, ly1, cbW, cbH, bandSeq+1, r, nl, comps[c].bitDepth, qcd)
-				sbHH := buildSubband(3, dx0, dy0, dx1, dy1, cbW, cbH, bandSeq+2, r, nl, comps[c].bitDepth, qcd)
+				sbHL := buildSubband(1, hx0, hy0, hx1, hy1, cbW, cbH, bandSeq, r, nl, comps[c].bitDepth, cq)
+				sbLH := buildSubband(2, lx0, ly0, lx1, ly1, cbW, cbH, bandSeq+1, r, nl, comps[c].bitDepth, cq)
+				sbHH := buildSubband(3, dx0, dy0, dx1, dy1, cbW, cbH, bandSeq+2, r, nl, comps[c].bitDepth, cq)
 				bandSeq += 3
 				rl.bands = []*j2kSubband{sbHL, sbLH, sbHH}
 			}
@@ -670,16 +706,17 @@ func decodeJ2KTile(
 	intPlanes := make([][]int32, nComps)
 
 	for c := 0; c < nComps; c++ {
+		cq := compQuant(c)
 		levels := compLevels[c]
 		tcw := levels[nl].w
 		tch := levels[nl].h
 		if cod.reversible {
-			curLL := decodeSubbandReversible(levels[0].bands[0], qcd.guardBits)
+			curLL := decodeSubbandReversible(levels[0].bands[0], cq.guardBits, cod.cbStyle)
 			for r := 1; r <= nl; r++ {
 				rl := levels[r]
-				hl := decodeSubbandReversible(rl.bands[0], qcd.guardBits)
-				lh := decodeSubbandReversible(rl.bands[1], qcd.guardBits)
-				hh := decodeSubbandReversible(rl.bands[2], qcd.guardBits)
+				hl := decodeSubbandReversible(rl.bands[0], cq.guardBits, cod.cbStyle)
+				lh := decodeSubbandReversible(rl.bands[1], cq.guardBits, cod.cbStyle)
+				hh := decodeSubbandReversible(rl.bands[2], cq.guardBits, cod.cbStyle)
 				curLL = idwt2D53(curLL, levels[r-1].w, levels[r-1].h,
 					hl, rl.bands[0].w, rl.bands[0].h,
 					lh, rl.bands[1].w, rl.bands[1].h,
@@ -688,12 +725,12 @@ func decodeJ2KTile(
 			}
 			intPlanes[c] = curLL
 		} else {
-			curLL := decodeSubbandIrreversible(levels[0].bands[0], qcd.guardBits, comps[c].bitDepth)
+			curLL := decodeSubbandIrreversible(levels[0].bands[0], cq.guardBits, comps[c].bitDepth, cod.cbStyle)
 			for r := 1; r <= nl; r++ {
 				rl := levels[r]
-				hl := decodeSubbandIrreversible(rl.bands[0], qcd.guardBits, comps[c].bitDepth)
-				lh := decodeSubbandIrreversible(rl.bands[1], qcd.guardBits, comps[c].bitDepth)
-				hh := decodeSubbandIrreversible(rl.bands[2], qcd.guardBits, comps[c].bitDepth)
+				hl := decodeSubbandIrreversible(rl.bands[0], cq.guardBits, comps[c].bitDepth, cod.cbStyle)
+				lh := decodeSubbandIrreversible(rl.bands[1], cq.guardBits, comps[c].bitDepth, cod.cbStyle)
+				hh := decodeSubbandIrreversible(rl.bands[2], cq.guardBits, comps[c].bitDepth, cod.cbStyle)
 				curLL = idwt2D97(curLL, levels[r-1].w, levels[r-1].h,
 					hl, rl.bands[0].w, rl.bands[0].h,
 					lh, rl.bands[1].w, rl.bands[1].h,
@@ -943,7 +980,7 @@ func (tt *j2kTagTree) decode(r *j2kPktBitReader, x, y, threshold int) (int, bool
 
 // --- Tier-1 EBCOT 19-Context Bitplane Decoder (ISO/IEC 15444-1 Annex D) ---
 
-func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int) {
+func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int, cbStyle byte) ([]int32, []int) {
 	w, h := cb.w, cb.h
 	out := make([]int32, w*h)
 	nDecodedPlanes := make([]int, w*h)
@@ -957,6 +994,10 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 	ctxs[18] = mqContext{index: 46, mps: 0}
 	mq := newMQDecoder(cb.data)
 
+	vsc := (cbStyle & 0x08) != 0
+	segSym := (cbStyle & 0x20) != 0
+	stripeEndY := h
+
 	sig := make([]bool, w*h)
 	sign := make([]int32, w*h)
 	mag := make([]int32, w*h)
@@ -964,7 +1005,7 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 	codedInSPP := make([]bool, w*h)
 
 	isSig := func(x, y int) int {
-		if x < 0 || x >= w || y < 0 || y >= h {
+		if x < 0 || x >= w || y < 0 || y >= stripeEndY {
 			return 0
 		}
 		if sig[y*w+x] {
@@ -973,7 +1014,7 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 		return 0
 	}
 	getSign := func(x, y int) int {
-		if x < 0 || x >= w || y < 0 || y >= h || !sig[y*w+x] {
+		if x < 0 || x >= w || y < 0 || y >= stripeEndY || !sig[y*w+x] {
 			return 0
 		}
 		if sign[y*w+x] != 0 {
@@ -1095,6 +1136,9 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 			clear(codedInSPP)
 			for sy := 0; sy < h; sy += 4 {
 				sh := min(4, h-sy)
+				if vsc {
+					stripeEndY = sy + sh
+				}
 				for x := 0; x < w; x++ {
 					for dy := 0; dy < sh; dy++ {
 						y := sy + dy
@@ -1102,11 +1146,11 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 						if sig[idx] {
 							continue
 						}
-						if zcContext(x, y) != 0 || (isSig(x-1, y)+isSig(x+1, y)+isSig(x, y-1)+isSig(x, y+1)+
-							isSig(x-1, y-1)+isSig(x+1, y-1)+isSig(x-1, y+1)+isSig(x+1, y+1)) > 0 {
+						zc := zcContext(x, y)
+						if zc != 0 {
 							codedInSPP[idx] = true
 							nDecodedPlanes[idx] = Mb - bitPlane
-							if mq.decodeBit(&ctxs[zcContext(x, y)]) != 0 {
+							if mq.decodeBit(&ctxs[zc]) != 0 {
 								sig[idx] = true
 								mag[idx] |= bpBit
 								sign[idx] = decodeSign(x, y)
@@ -1119,6 +1163,9 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 		case 1: // Magnitude Refinement Pass (MRP)
 			for sy := 0; sy < h; sy += 4 {
 				sh := min(4, h-sy)
+				if vsc {
+					stripeEndY = sy + sh
+				}
 				for x := 0; x < w; x++ {
 					for dy := 0; dy < sh; dy++ {
 						y := sy + dy
@@ -1139,14 +1186,15 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 		case 2: // Cleanup Pass (CUP)
 			for sy := 0; sy < h; sy += 4 {
 				sh := min(4, h-sy)
+				if vsc {
+					stripeEndY = sy + sh
+				}
 				for x := 0; x < w; x++ {
 					canRLC := sh == 4
 					for dy := 0; dy < sh && canRLC; dy++ {
 						y := sy + dy
 						idx := y*w + x
-						if sig[idx] || codedInSPP[idx] ||
-							(isSig(x-1, y)+isSig(x+1, y)+isSig(x, y-1)+isSig(x, y+1)+
-								isSig(x-1, y-1)+isSig(x+1, y-1)+isSig(x-1, y+1)+isSig(x+1, y+1)) > 0 {
+						if sig[idx] || codedInSPP[idx] || zcContext(x, y) != 0 {
 							canRLC = false
 						}
 					}
@@ -1181,6 +1229,11 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 					}
 				}
 			}
+			if segSym {
+				for i := 0; i < 4; i++ {
+					_ = mq.decodeBit(&ctxs[18])
+				}
+			}
 		}
 
 		passType = (passType + 1) % 3
@@ -1200,11 +1253,11 @@ func decodeEBCOTCodeBlock(cb j2kCodeBlock, bandType int, Mb int) ([]int32, []int
 	return out, nDecodedPlanes
 }
 
-func decodeSubbandReversible(sb *j2kSubband, guardBits int) []int32 {
+func decodeSubbandReversible(sb *j2kSubband, guardBits int, cbStyle byte) []int32 {
 	out := make([]int32, sb.w*sb.h)
 	mb := guardBits + sb.qExp - 1
 	for _, cb := range sb.cbs {
-		vals, nb := decodeEBCOTCodeBlock(cb, sb.bandType, mb)
+		vals, nb := decodeEBCOTCodeBlock(cb, sb.bandType, mb, cbStyle)
 		for y := 0; y < cb.h; y++ {
 			for x := 0; x < cb.w; x++ {
 				v := vals[y*cb.w+x]
@@ -1226,7 +1279,7 @@ func decodeSubbandReversible(sb *j2kSubband, guardBits int) []int32 {
 	return out
 }
 
-func decodeSubbandIrreversible(sb *j2kSubband, guardBits, rb int) []float64 {
+func decodeSubbandIrreversible(sb *j2kSubband, guardBits, rb int, cbStyle byte) []float64 {
 	out := make([]float64, sb.w*sb.h)
 	mb := guardBits + sb.qExp - 1
 	gain := 0
@@ -1239,7 +1292,7 @@ func decodeSubbandIrreversible(sb *j2kSubband, guardBits, rb int) []float64 {
 	step := math.Ldexp(1.0+float64(sb.qMant)/2048.0, rbBand-sb.qExp)
 
 	for _, cb := range sb.cbs {
-		vals, nb := decodeEBCOTCodeBlock(cb, sb.bandType, mb)
+		vals, nb := decodeEBCOTCodeBlock(cb, sb.bandType, mb, cbStyle)
 		for y := 0; y < cb.h; y++ {
 			for x := 0; x < cb.w; x++ {
 				v := vals[y*cb.w+x]
@@ -1392,22 +1445,23 @@ func idwt1D97(low, high []float64, x0, n int) []float64 {
 	)
 	if n == 1 {
 		if x0%2 == 0 && len(low) > 0 {
-			out[0] = low[0] / kGain
+			out[0] = low[0]
 		} else if len(high) > 0 {
-			out[0] = high[0] * (kGain * 0.5)
+			out[0] = high[0] * 0.5
 		}
 		return out
 	}
 	li, hi := 0, 0
+	invK := 1.0 / kGain
 	for k := 0; k < n; k++ {
 		if (x0+k)&1 == 0 {
 			if li < len(low) {
-				out[k] = low[li] / kGain
+				out[k] = low[li] * kGain
 				li++
 			}
 		} else {
 			if hi < len(high) {
-				out[k] = high[hi] * kGain
+				out[k] = high[hi] * invK
 				hi++
 			}
 		}
