@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"encoding/ascii85"
 	"errors"
+	"io"
 	"testing"
+	"time"
 
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/filter"
@@ -112,6 +115,148 @@ func TestDecompressionBombAndProfileGates(t *testing.T) {
 	var dec *native.DeclinedError
 	if !errors.As(err, &dec) || len(dec.Features) != 1 || dec.Features[0] != native.FeatureLZW {
 		t.Fatalf("expected DECLINED(lzw) under locked profile, got %v", err)
+	}
+}
+
+func TestFilterChainChargesFinalOutputOnceAndValidatesOrderBeforeDecoding(t *testing.T) {
+	ctx := context.Background()
+	prof := native.StrictProfile()
+	prof.Budget.MaxStreamBytes = 1024
+	prof.Budget.MaxInflatedBytes = 64
+
+	plain := []byte("0123456789ABCDEF") // 16 bytes
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	_, _ = zw.Write(plain)
+	_ = zw.Close()
+	deflated := zbuf.Bytes()
+
+	var a85Buf bytes.Buffer
+	aw := ascii85.NewEncoder(&a85Buf)
+	_, _ = aw.Write(deflated)
+	_ = aw.Close()
+	a85Buf.WriteString("~>")
+
+	for _, tc := range []struct {
+		name  string
+		input []byte
+		steps []filter.Step
+	}{
+		{"raw-unfiltered", plain, nil},
+		{"identity-crypt-single", plain, []filter.Step{{Name: "Crypt"}}},
+		{"identity-crypt-then-flate", deflated, []filter.Step{{Name: "Crypt"}, {Name: "FlateDecode"}}},
+		{"ascii85-then-flate", a85Buf.Bytes(), []filter.Step{{Name: "ASCII85Decode"}, {Name: "FlateDecode"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := filter.NewTracker(prof.Budget)
+			out, err := filter.DecodePipeline(ctx, tc.input, tc.steps, prof, tr)
+			if err != nil {
+				t.Fatalf("DecodePipeline(%s): %v", tc.name, err)
+			}
+			if !bytes.Equal(out, plain) {
+				t.Fatalf("got %q, want %q", out, plain)
+			}
+			if tr.InflatedBytes() != int64(len(plain)) {
+				t.Fatalf("tracker charged %d bytes, want exact final output %d", tr.InflatedBytes(), len(plain))
+			}
+		})
+	}
+
+	// Identity /Crypt exceeding remaining document budget must fail with ErrBudgetExceeded.
+	tightProf := native.StrictProfile()
+	tightProf.Budget.MaxStreamBytes = 1024
+	tightProf.Budget.MaxInflatedBytes = 10
+	tightTracker := filter.NewTracker(tightProf.Budget)
+	if _, err := filter.DecodePipeline(ctx, plain, []filter.Step{{Name: "Crypt"}}, tightProf, tightTracker); !errors.Is(err, filter.ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded on over-budget Crypt stream, got %v", err)
+	}
+
+	// Unsupported filter orderings must be rejected BEFORE decoding stage 0.
+	// Stage 0 input is invalid zlib: if stage 0 ran, it would return a zlib header error;
+	// upfront validation rejects the chain before touching stage 0 and charges 0 bytes.
+	var bombBuf bytes.Buffer
+	bzw := zlib.NewWriter(&bombBuf)
+	_, _ = bzw.Write(bytes.Repeat([]byte("X"), 2048)) // > MaxStreamBytes=1024 if decoded!
+	_ = bzw.Close()
+
+	for _, bad := range [][]filter.Step{
+		{{Name: "FlateDecode"}, {Name: "Crypt"}},
+		{{Name: "CCITTFaxDecode"}, {Name: "FlateDecode"}},
+		{{Name: "FlateDecode"}, {Name: "DCTDecode"}},
+		{{Name: "DCTDecode"}, {Name: "FlateDecode"}},
+		{{Name: "FlateDecode"}, {Name: "NoSuchFilter"}},
+	} {
+		tr := filter.NewTracker(prof.Budget)
+		_, err := filter.DecodePipeline(ctx, bombBuf.Bytes(), bad, prof, tr)
+		if err == nil {
+			t.Fatalf("expected invalid chain %+v to fail", bad)
+		}
+		if errors.Is(err, filter.ErrBudgetExceeded) {
+			t.Fatalf("stage 0 ran before rejecting invalid chain %+v: %v", bad, err)
+		}
+		if tr.InflatedBytes() != 0 {
+			t.Fatalf("invalid chain %+v charged %d bytes", bad, tr.InflatedBytes())
+		}
+	}
+}
+
+type partialErrorReader struct {
+	data []byte
+	err  error
+	used bool
+}
+
+func (r *partialErrorReader) Read(p []byte) (int, error) {
+	if r.used {
+		return 0, io.EOF
+	}
+	r.used = true
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+type infiniteClearLZWReader struct {
+	off int
+}
+
+func (r *infiniteClearLZWReader) Read(p []byte) (int, error) {
+	// Eight 9-bit Clear codes (256 = 0b1_0000_0000) pack into 9 repeating bytes:
+	// 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00 (emitting 0 output bytes forever).
+	pat := [9]byte{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00}
+	for i := range p {
+		p[i] = pat[r.off%9]
+		r.off++
+	}
+	return len(p), nil
+}
+
+func TestLZWReaderPeriodicCancellationAndPreservesUnderlyingIOError(t *testing.T) {
+	// 1. Periodic context polling while consuming zero-output Clear codes.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	lr, err := filter.NewLZWReaderContext(ctx, &infiniteClearLZWReader{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf [64]byte
+	_, err = lr.Read(buf[:])
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded during zero-output LZW clear loop, got %v", err)
+	}
+
+	// 2. Preserve non-EOF underlying reader error returned alongside final bytes.
+	sentinel := errors.New("underlying transport reset")
+	truncated := packMSB9([]int{256, 'A', 'B'}) // valid codes without EOD 257
+	lrErr, err := filter.NewLZWReader(&partialErrorReader{data: truncated, err: sentinel}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(lrErr)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel transport error, got %v (decoded=%q)", err, got)
+	}
+	if string(got) != "AB" {
+		t.Fatalf("expected decoded prefix 'AB' before error, got %q", got)
 	}
 }
 

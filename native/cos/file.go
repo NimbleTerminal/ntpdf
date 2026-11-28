@@ -1155,13 +1155,7 @@ func (f *File) DecodeImageStream(ctx context.Context, st *Stream, profile native
 		return nil, "", filter.Params{}, native.Decline("unsupported or disallowed image stream filter", declined...)
 	}
 
-	hasIdentityCrypt := false
-	for _, s := range steps {
-		if s.Name == "Crypt" && s.Params.Effective().CryptName == "Identity" {
-			hasIdentityCrypt = true
-			break
-		}
-	}
+	hasIdentityCrypt := len(steps) > 0 && steps[0].Name == "Crypt" && steps[0].Params.Effective().CryptName == "Identity"
 
 	raw := st.Raw
 	if f.cryptHandler != nil {
@@ -1211,13 +1205,7 @@ func (f *File) decodeStreamNoLock(ctx context.Context, st *Stream) ([]byte, erro
 	}
 	isMeta := st.Dict.NameValue("Type") == "Metadata"
 	isXRef := st.Dict.NameValue("Type") == "XRef"
-	hasIdentityCrypt := false
-	for _, s := range steps {
-		if s.Name == "Crypt" && s.Params.Effective().CryptName == "Identity" {
-			hasIdentityCrypt = true
-			break
-		}
-	}
+	hasIdentityCrypt := len(steps) > 0 && steps[0].Name == "Crypt" && steps[0].Params.Effective().CryptName == "Identity"
 
 	raw := st.Raw
 	if f.cryptHandler != nil && !isXRef {

@@ -291,19 +291,46 @@ func (r *workerRenderer) Close() error {
 	return nil
 }
 
+// WorkerServerConfig configures the confined worker server run by
+// ServeWorkerWithConfig.
+type WorkerServerConfig struct {
+	// Limits caps file size, page count, stream/inflation bytes, image counts,
+	// DPI, and render pixels. Client requests may tighten these caps but cannot
+	// raise them.
+	Limits Limits
+	// Factory constructs the per-document Renderer after preflight and metadata
+	// extraction succeed. When nil, DefaultRendererFactoryWithLimits is used.
+	Factory RendererFactory
+	// MaxTimeout caps the per-open and per-render timeout a client may select.
+	// When positive, client timeouts larger than MaxTimeout (or omitted client
+	// timeouts when DefaultWorkerTimeout exceeds MaxTimeout) are clamped to
+	// MaxTimeout.
+	MaxTimeout time.Duration
+}
+
 // ServeWorker runs the confined worker side of a PDF renderer over conn using
 // DefaultRendererFactoryWithLimits(limits).
 func ServeWorker(conn io.ReadWriter, limits Limits) error {
-	return ServeWorkerWithFactory(conn, limits, nil)
+	return ServeWorkerWithConfig(conn, WorkerServerConfig{Limits: limits})
 }
 
 // ServeWorkerWithFactory runs the confined worker side of a PDF renderer over conn.
 // When factory is nil, DefaultRendererFactoryWithLimits is used.
 func ServeWorkerWithFactory(conn io.ReadWriter, limits Limits, factory RendererFactory) error {
-	limits.applyDefaults()
+	return ServeWorkerWithConfig(conn, WorkerServerConfig{
+		Limits:  limits,
+		Factory: factory,
+	})
+}
+
+// ServeWorkerWithConfig runs the confined worker side of a PDF renderer over
+// conn using cfg.
+func ServeWorkerWithConfig(conn io.ReadWriter, cfg WorkerServerConfig) error {
+	cfg.Limits.applyDefaults()
 	h := &pdfWorkerHandler{
-		limits:  limits,
-		factory: factory,
+		limits:  cfg.Limits,
+		factory: cfg.Factory,
+		timeout: cfg.MaxTimeout,
 	}
 	return ntmediabox.ServeRender(conn, h)
 }

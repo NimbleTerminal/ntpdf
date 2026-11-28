@@ -246,6 +246,70 @@ func TestPDFPredictorAndTotalBudget(t *testing.T) {
 	if _, err := Open(lzw512PDF, Limits{MaxStreamBytes: 256, MaxInflatedBytes: 768}); err == nil {
 		t.Fatal("512-byte LZW stream accepted under MaxStreamBytes=256")
 	}
+
+	// Stream-order independence: a 24-byte stream and a chained ASCII85+Flate
+	// stream with >16 bytes of intermediate zlib bytes and 4 bytes of final
+	// output (28 bytes total final output) must pass in BOTH orders under
+	// MaxInflatedBytes=32 and fail in BOTH orders under MaxInflatedBytes=27.
+	raw24 := bytes.Repeat([]byte("X"), 24)
+	flate4 := deflateForTest(t, []byte("ABCD")) // >= 12..17 bytes compressed, 4 bytes final
+	a85Flate4 := ascii85ForTest(flate4)
+	if len(flate4) <= 8 {
+		t.Fatalf("expected zlib stream > 8 bytes, got %d", len(flate4))
+	}
+	stm24 := fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(raw24), raw24)
+	stm4 := fmt.Sprintf("<< /Filter [/ASCII85Decode /FlateDecode] /Length %d >>\nstream\n%s\nendstream", len(a85Flate4), a85Flate4)
+
+	orderAB := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 5 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 6 0 R >>",
+		stm24,
+		stm4,
+	)
+	orderBA := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 5 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 6 0 R >>",
+		stm4,
+		stm24,
+	)
+	for name, pdfBytes := range map[string][]byte{"AB": orderAB, "BA": orderBA} {
+		if _, err := Open(pdfBytes, Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 32}); err != nil {
+			t.Fatalf("order %s (28 final bytes) rejected under MaxInflatedBytes=32: %v", name, err)
+		}
+		if _, err := Open(pdfBytes, Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 27}); err == nil {
+			t.Fatalf("order %s (28 final bytes) accepted under MaxInflatedBytes=27", name)
+		}
+	}
+
+	// LZW PageText and PageTextRuns extraction on preflight-accepted LZW document.
+	var lzwTextStream bytes.Buffer
+	ltw := lzw.NewWriter(&lzwTextStream, lzw.MSB, 8)
+	_, _ = ltw.Write([]byte("BT /F1 12 Tf 20 100 Td (Worker metadata.) Tj ET"))
+	_ = ltw.Close()
+	lzwTextRaw := lzwTextStream.Bytes()
+	lzwTextPDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> /Length %d >>\nstream\n%s\nendstream", len(lzwTextRaw), lzwTextRaw),
+	)
+	lzwDoc, err := Open(lzwTextPDF, Limits{})
+	if err != nil {
+		t.Fatalf("Open(lzwTextPDF): %v", err)
+	}
+	gotText, err := lzwDoc.PageText(1)
+	if err != nil || !strings.Contains(gotText, "Worker metadata.") {
+		t.Fatalf("lzwDoc.PageText(1) = %q, %v; want 'Worker metadata.'", gotText, err)
+	}
+	gotRuns, err := lzwDoc.PageTextRuns(1)
+	if err != nil || len(gotRuns) == 0 {
+		t.Fatalf("lzwDoc.PageTextRuns(1) = %v, %v; want non-empty runs", gotRuns, err)
+	}
 }
 
 func FuzzPDFStreamPreflight(f *testing.F) {

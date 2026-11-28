@@ -511,6 +511,29 @@ func TestCustomWorkerFactorySupportsLZWAndEnforcesLZWBudget(t *testing.T) {
 	if called {
 		t.Fatal("custom factory invoked despite over-budget LZW stream")
 	}
+
+	// Local non-worker TextMode (both default factory and nil RendererFactory)
+	// must also extract and display text from the accepted LZW page.
+	for _, tc := range []struct {
+		name    string
+		factory RendererFactory
+	}{
+		{"local-default-factory", DefaultRendererFactory()},
+		{"local-nil-factory", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithConfig(Config{Cols: 80, Rows: 24, RendererFactory: tc.factory})
+			defer m.Close()
+			msg := m.SetPDFData("lzw-local.pdf", lzwPDF)()
+			m, _ = m.Update(msg)
+			if m.Err() != nil {
+				t.Fatalf("%s SetPDFData(lzw-local.pdf): %v", tc.name, m.Err())
+			}
+			if tv := m.TextView(80, 24); !strings.Contains(tv, "Worker metadata.") {
+				t.Fatalf("%s local TextView missing 'Worker metadata.':\n%s", tc.name, tv)
+			}
+		})
+	}
 }
 
 type closeTrackingStubRenderer struct {
@@ -564,8 +587,8 @@ func TestWorkerOpenHonorsConfiguredTimeoutAndPreservesExplicitServerCap(t *testi
 	}
 	_ = r.Close()
 
-	// 2. An explicit server-side timeout cap (h.timeout > 0) still bounds a larger
-	//    client Timeout and closes any late renderer cleanly.
+	// 2. An explicit server-side timeout cap via ServeWorkerWithConfig still
+	//    bounds a larger client Timeout and closes any late renderer cleanly.
 	var closedLate atomic.Int32
 	wfServerCapped := WorkerRendererFactory(WorkerConfig{
 		Timeout: 2 * time.Second,
@@ -575,17 +598,14 @@ func TestWorkerOpenHonorsConfiguredTimeoutAndPreservesExplicitServerCap(t *testi
 			go func() {
 				defer close(done)
 				defer b.Close()
-				lim := cfg.Limits
-				lim.applyDefaults()
-				h := &pdfWorkerHandler{
-					limits:  lim,
-					timeout: 40 * time.Millisecond,
-					factory: func(name string, raw []byte) (Renderer, error) {
+				_ = ServeWorkerWithConfig(b, WorkerServerConfig{
+					Limits:     cfg.Limits,
+					MaxTimeout: 40 * time.Millisecond,
+					Factory: func(name string, raw []byte) (Renderer, error) {
 						time.Sleep(100 * time.Millisecond)
 						return &closeTrackingStubRenderer{closed: &closedLate}, nil
 					},
-				}
-				_ = ntmediabox.ServeRender(b, h)
+				})
 			}()
 			return a, func() error {
 				_ = a.Close()

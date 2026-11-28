@@ -22,10 +22,17 @@ const (
 // supporting both EarlyChange=1 (PDF default) and EarlyChange=0 in fixed working
 // memory without per-code heap allocations.
 func NewLZWReader(r io.Reader, earlyChange int) (io.Reader, error) {
+	return NewLZWReaderContext(context.Background(), r, earlyChange)
+}
+
+// NewLZWReaderContext returns a streaming PDF MSB-first LZW decoder like
+// NewLZWReader that also polls ctx periodically as compressed codes are consumed.
+func NewLZWReaderContext(ctx context.Context, r io.Reader, earlyChange int) (io.Reader, error) {
 	if earlyChange != 0 && earlyChange != 1 {
 		return nil, fmt.Errorf("native/filter LZWDecode: invalid EarlyChange=%d", earlyChange)
 	}
 	lr := &lzwReader{
+		ctx:         ctx,
 		r:           r,
 		earlyChange: earlyChange,
 		codeWidth:   9,
@@ -42,7 +49,7 @@ func NewLZWReader(r io.Reader, earlyChange int) (io.Reader, error) {
 // decodeLZW decodes a PDF MSB-first LZW stream (ISO 32000-2 §7.4.5), supporting
 // both EarlyChange=1 (PDF default) and EarlyChange=0.
 func decodeLZW(ctx context.Context, src []byte, earlyChange int, maxStream int64, tracker *Tracker) ([]byte, error) {
-	lr, err := NewLZWReader(bytes.NewReader(src), earlyChange)
+	lr, err := NewLZWReaderContext(ctx, bytes.NewReader(src), earlyChange)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +57,7 @@ func decodeLZW(ctx context.Context, src []byte, earlyChange int, maxStream int64
 }
 
 type lzwReader struct {
+	ctx         context.Context
 	r           io.Reader
 	earlyChange int
 	prefix      [lzwMaxCode]uint16
@@ -62,9 +70,11 @@ type lzwReader struct {
 	prevCode    int
 	accum       uint32
 	bits        int
+	steps       uint64
 	buf         [4096]byte
 	bufPos      int
 	bufEnd      int
+	readErr     error
 	done        bool
 	err         error
 }
@@ -94,10 +104,26 @@ func (lr *lzwReader) decodeSeq(code int) ([]byte, byte, error) {
 func (lr *lzwReader) readBits(width int) (int, error) {
 	for lr.bits < width {
 		if lr.bufPos >= lr.bufEnd {
+			if lr.readErr != nil {
+				err := lr.readErr
+				lr.readErr = nil
+				if err == io.EOF {
+					return 0, io.ErrUnexpectedEOF
+				}
+				return 0, err
+			}
+			if lr.ctx != nil {
+				if err := lr.ctx.Err(); err != nil {
+					return 0, err
+				}
+			}
 			n, err := lr.r.Read(lr.buf[:])
 			if n > 0 {
 				lr.bufPos = 0
 				lr.bufEnd = n
+				if err != nil {
+					lr.readErr = err
+				}
 			} else {
 				if err == io.EOF {
 					return 0, io.ErrUnexpectedEOF
@@ -136,6 +162,14 @@ func (lr *lzwReader) Read(p []byte) (int, error) {
 		}
 		if lr.done {
 			return total, io.EOF
+		}
+
+		lr.steps++
+		if lr.steps&1023 == 0 && lr.ctx != nil {
+			if err := lr.ctx.Err(); err != nil {
+				lr.err = err
+				return total, err
+			}
 		}
 
 		code, err := lr.readBits(lr.codeWidth)

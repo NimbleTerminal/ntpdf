@@ -6,6 +6,7 @@ package pdfdoc
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/ascii85"
 	"encoding/binary"
 	"encoding/hex"
@@ -533,8 +534,9 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 	if a, ok := d["DecodeParms"].([]any); ok {
 		params = a
 	}
-	startTotal := b.total
-	var r io.Reader = bytes.NewReader(raw)
+	ctx, cancel := context.WithDeadline(context.Background(), b.until)
+	defer cancel()
+	var r io.Reader = &pdfDeadlineReader{r: bytes.NewReader(raw), until: b.until}
 	var closers []io.Closer
 	defer func() {
 		for _, c := range closers {
@@ -592,7 +594,7 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			closers = append(closers, z)
 			r = z
 		case "LZWDecode", "LZW":
-			lr, err := filter.NewLZWReader(r, earlyChange)
+			lr, err := filter.NewLZWReaderContext(ctx, r, earlyChange)
 			if err != nil {
 				return fmt.Errorf("PDF LZW stream: %w", err)
 			}
@@ -634,13 +636,14 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			return fmt.Errorf("PDF filter %s cannot be safely budgeted", name)
 		}
 		if i < len(filters)-1 {
-			// Bound each intermediate stage against MaxStreamBytes and the remaining
-			// document budget without double-charging b.total on the final output.
+			// Bound each intermediate stage independently by MaxStreamBytes so
+			// acceptance never depends on stream order, while charging b.total
+			// only on the final output.
 			r = &pdfBudgetReader{
 				r:            r,
 				b:            b,
 				intermediate: true,
-				maxAllowed:   min(b.maxStream, b.maxTotal-startTotal),
+				maxAllowed:   b.maxStream,
 			}
 		}
 	}
@@ -696,6 +699,18 @@ func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 		return 0, errors.New("PDF decoded streams exceed size limit")
 	}
 	return n, err
+}
+
+type pdfDeadlineReader struct {
+	r     io.Reader
+	until time.Time
+}
+
+func (d *pdfDeadlineReader) Read(p []byte) (int, error) {
+	if time.Now().After(d.until) {
+		return 0, errors.New("PDF stream decoding timed out")
+	}
+	return d.r.Read(p)
 }
 
 // PDF ASCII85 ends with ~>, unlike encoding/ascii85's raw stream API.

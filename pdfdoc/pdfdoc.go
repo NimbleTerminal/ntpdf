@@ -36,14 +36,19 @@ package pdfdoc
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/ledongthuc/pdf"
+	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/content"
+	ndoc "nimbleterminal.dev/ntpdf/native/doc"
 )
 
 // Default resource caps applied by Open when the corresponding Limits field is zero.
@@ -234,9 +239,14 @@ type Info struct {
 // Document is a preflight-validated, open PDF reader. Construct via Open.
 type Document struct {
 	reader  *pdf.Reader
+	data    []byte
 	limits  Limits
 	pages   int
 	version string
+	hasLZW  bool
+
+	mu        sync.Mutex
+	nativeDoc *ndoc.Document
 }
 
 // ValidateStreams runs the whole-document lexical, xref-boundary, and stream
@@ -257,6 +267,41 @@ func ValidateStreams(data []byte, limits Limits) error {
 	return checkPDFStreams(data, limits)
 }
 
+func nativeProfileForLimits(limits Limits) native.Profile {
+	prof := native.DefaultProfile()
+	prof.Budget = native.Budget{
+		MaxFileBytes:     limits.MaxFileBytes,
+		MaxPages:         limits.MaxPages,
+		MaxStreamBytes:   limits.MaxStreamBytes,
+		MaxInflatedBytes: limits.MaxInflatedBytes,
+		MaxImagePixels:   limits.MaxImagePixels,
+		Timeout:          limits.Timeout,
+	}.Effective()
+	if limits.MaxFileBytes < 0 {
+		prof.Budget.MaxFileBytes = -1
+	}
+	if limits.MaxPages < 0 {
+		prof.Budget.MaxPages = -1
+	}
+	if limits.MaxStreamBytes < 0 {
+		prof.Budget.MaxStreamBytes = -1
+	}
+	if limits.MaxInflatedBytes < 0 {
+		prof.Budget.MaxInflatedBytes = -1
+	}
+	if limits.MaxImagePixels < 0 {
+		prof.Budget.MaxImagePixels = -1
+	}
+	return prof
+}
+
+func openNativeDocument(data []byte, limits Limits) (*ndoc.Document, error) {
+	prof := nativeProfileForLimits(limits)
+	ctx, cancel := context.WithDeadline(context.Background(), limits.deadline())
+	defer cancel()
+	return ndoc.Open(ctx, data, prof)
+}
+
 // Open validates data against limits (input size, stream/filter/predictor
 // inflation budgets, and cross-reference boundary checks), opens the PDF
 // reader, and verifies the page count. The budget check is mandatory: there is
@@ -266,6 +311,7 @@ func Open(data []byte, limits Limits) (*Document, error) {
 	if err := ValidateStreams(data, limits); err != nil {
 		return nil, err
 	}
+	hasLZW := bytes.Contains(data, []byte("/LZW"))
 	type openResult struct {
 		reader *pdf.Reader
 		pages  int
@@ -278,7 +324,27 @@ func Open(data []byte, limits Limits) (*Document, error) {
 		return openResult{reader: r, pages: r.NumPage()}, nil
 	})
 	if err != nil {
-		return nil, err
+		// Fall back to the pure-Go native reader when the downstream reader
+		// cannot open a preflight-accepted document (e.g. LZW XRef/ObjStm).
+		nd, nerr := openNativeDocument(data, limits)
+		if nerr != nil {
+			return nil, err
+		}
+		pages := nd.Structure().PageCount
+		if pages < 1 {
+			return nil, errors.New("PDF reports zero pages")
+		}
+		if limits.MaxPages > 0 && pages > limits.MaxPages {
+			return nil, fmt.Errorf("PDF page count %d exceeds MaxPages=%d (must be 1..%d)", pages, limits.MaxPages, limits.MaxPages)
+		}
+		return &Document{
+			data:      data,
+			limits:    limits,
+			pages:     pages,
+			version:   HeaderVersion(data),
+			hasLZW:    hasLZW,
+			nativeDoc: nd,
+		}, nil
 	}
 	if res.pages < 1 {
 		return nil, errors.New("PDF reports zero pages")
@@ -288,10 +354,91 @@ func Open(data []byte, limits Limits) (*Document, error) {
 	}
 	return &Document{
 		reader:  res.reader,
+		data:    data,
 		limits:  limits,
 		pages:   res.pages,
 		version: HeaderVersion(data),
+		hasLZW:  hasLZW,
 	}, nil
+}
+
+func (d *Document) ensureNativeDoc() (*ndoc.Document, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.nativeDoc != nil {
+		return d.nativeDoc, nil
+	}
+	if len(d.data) == 0 {
+		return nil, errors.New("missing PDF source data")
+	}
+	nd, err := openNativeDocument(d.data, d.limits)
+	if err != nil {
+		return nil, err
+	}
+	d.nativeDoc = nd
+	return nd, nil
+}
+
+func (d *Document) nativePageMetadata(page int) ([]pdf.Text, int, error) {
+	nd, err := d.ensureNativeDoc()
+	if err != nil {
+		return nil, 0, err
+	}
+	prof := nativeProfileForLimits(d.limits)
+	ctx, cancel := context.WithDeadline(context.Background(), d.limits.deadline())
+	defer cancel()
+	maxDraws := d.limits.maxImageDraws()
+	var runs []pdf.Text
+	imgs, serr := content.StreamPageMetadata(ctx, nd, page, prof, maxDraws, func(fontName string, fontSize, x, y, w float64, u string) error {
+		runs = append(runs, pdf.Text{
+			Font:     fontName,
+			FontSize: fontSize,
+			X:        x,
+			Y:        y,
+			W:        w,
+			S:        u,
+		})
+		return nil
+	})
+	if serr != nil {
+		return nil, 0, serr
+	}
+	return runs, imgs, nil
+}
+
+func (d *Document) nativePageText(page int) (string, error) {
+	runs, _, err := d.nativePageMetadata(page)
+	if err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	prevY := math.NaN()
+	prevEndX := math.NaN()
+	prevWasSpace := true
+	for _, r := range runs {
+		if r.S == "" {
+			continue
+		}
+		if !math.IsNaN(prevY) {
+			if math.Abs(r.Y-prevY) > max(1.0, r.FontSize*0.5) {
+				if !prevWasSpace {
+					sb.WriteByte('\n')
+					prevWasSpace = true
+				}
+			} else if !prevWasSpace && !strings.HasPrefix(r.S, " ") && !math.IsNaN(prevEndX) && r.X-prevEndX > max(1.0, r.FontSize*0.25) {
+				sb.WriteByte(' ')
+			}
+		}
+		sb.WriteString(r.S)
+		lastRune := ' '
+		for _, ch := range r.S {
+			lastRune = ch
+		}
+		prevWasSpace = unicode.IsSpace(lastRune)
+		prevY = r.Y
+		prevEndX = r.X + r.W
+	}
+	return sb.String(), nil
 }
 
 // NumPages returns the number of pages in the document (1..MaxPages).
@@ -308,6 +455,23 @@ func (d *Document) Version() string {
 // Info reads the trailer Info dictionary strings. Malformed trailers or Info
 // dictionaries recover cleanly and return whatever fields were readable.
 func (d *Document) Info() Info {
+	if d.reader == nil {
+		nd, err := d.ensureNativeDoc()
+		if err != nil {
+			return Info{}
+		}
+		md := nd.Structure().Info
+		return Info{
+			Title:        md.Title,
+			Author:       md.Author,
+			Subject:      md.Subject,
+			Keywords:     md.Keywords,
+			Creator:      md.Creator,
+			Producer:     md.Producer,
+			CreationDate: FormatDate(md.CreationDate),
+			ModDate:      FormatDate(md.ModDate),
+		}
+	}
 	out, _ := recoverParse("reading PDF Info dictionary", func() (Info, error) {
 		info := d.reader.Trailer().Key("Info")
 		text := func(key string) string { return info.Key(key).Text() }
@@ -330,6 +494,20 @@ func (d *Document) Info() Info {
 // finite, positive-area MediaBox is found.
 func (d *Document) MediaBox(page int) (Box, bool, error) {
 	if page < 1 || page > d.pages {
+		return Box{}, false, nil
+	}
+	if d.reader == nil {
+		nd, err := d.ensureNativeDoc()
+		if err != nil {
+			return Box{}, false, err
+		}
+		st := nd.Structure()
+		if page <= len(st.Pages) {
+			mb := st.Pages[page-1].MediaBox
+			if !mb.Empty() {
+				return Box{X0: mb.X0, Y0: mb.Y0, X1: mb.X1, Y1: mb.Y1}, true, nil
+			}
+		}
 		return Box{}, false, nil
 	}
 	maxWalk := d.limits.maxTreeWalk()
@@ -375,9 +553,20 @@ func (d *Document) PageText(page int) (string, error) {
 	if page < 1 || page > d.pages {
 		return "", fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
 	}
-	return recoverParse("reading PDF page text", func() (string, error) {
+	if d.reader == nil || d.hasLZW {
+		return d.nativePageText(page)
+	}
+	txt, err := recoverParse("reading PDF page text", func() (string, error) {
 		return d.reader.Page(page).GetPlainText(nil)
 	})
+	if err != nil || txt == "" {
+		if ntxt, nerr := d.nativePageText(page); nerr == nil {
+			if ntxt != "" || err != nil {
+				return ntxt, nil
+			}
+		}
+	}
+	return txt, err
 }
 
 // PageTextRuns extracts the positioned text runs of the 1-indexed page for
@@ -386,13 +575,27 @@ func (d *Document) PageTextRuns(page int) ([]pdf.Text, error) {
 	if page < 1 || page > d.pages {
 		return nil, fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
 	}
-	return recoverParse("reading PDF page text runs", func() ([]pdf.Text, error) {
+	if d.reader == nil || d.hasLZW {
+		runs, _, err := d.nativePageMetadata(page)
+		return runs, err
+	}
+	runs, err := recoverParse("reading PDF page text runs", func() ([]pdf.Text, error) {
 		p := d.reader.Page(page)
 		if p.V.IsNull() {
 			return nil, nil
 		}
 		return p.Content().Text, nil
 	})
+	if err != nil || len(runs) == 0 {
+		if nruns, _, nerr := d.nativePageMetadata(page); nerr == nil {
+			if len(nruns) > 0 || err != nil {
+				return nruns, nil
+			}
+		} else if err == nil {
+			return nil, nerr
+		}
+	}
+	return runs, err
 }
 
 // PageImages counts the images a 1-indexed page draws: image XObjects painted
@@ -403,6 +606,13 @@ func (d *Document) PageTextRuns(page int) ([]pdf.Text, error) {
 func (d *Document) PageImages(page int) int {
 	if page < 1 || page > d.pages {
 		return 0
+	}
+	if d.reader == nil || d.hasLZW {
+		_, imgs, err := d.nativePageMetadata(page)
+		if err != nil {
+			return -1
+		}
+		return imgs
 	}
 	maxFormDepth := d.limits.maxFormDepth()
 	maxImageDraws := d.limits.maxImageDraws()

@@ -193,12 +193,19 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 		if int64(len(raw)) > maxStream {
 			return nil, fmt.Errorf("%w: raw stream %d bytes > MaxStreamBytes=%d", ErrBudgetExceeded, len(raw), maxStream)
 		}
+		if err := tracker.charge(int64(len(raw))); err != nil {
+			return nil, err
+		}
 		out := make([]byte, len(raw))
 		copy(out, raw)
 		return out, nil
 	}
+	if len(steps) > 8 {
+		return nil, errors.New("native/filter: too many stream filters")
+	}
 
-	// Pre-check all filter and predictor gates up front before allocating.
+	// Pre-check all filter/predictor capability gates and filter chain orderings
+	// up front before decoding any stage.
 	var declined []native.Feature
 	for _, st := range steps {
 		if feat, has := FeatureForFilter(st.Name, st.Params); has {
@@ -215,6 +222,40 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 	if len(declined) > 0 {
 		return nil, native.Decline("unsupported or disallowed stream filter", declined...)
 	}
+	for i, st := range steps {
+		parms := st.Params.Effective()
+		switch st.Name {
+		case "FlateDecode", "Fl":
+		case "LZWDecode", "LZW":
+			if parms.EarlyChange != 0 && parms.EarlyChange != 1 {
+				return nil, fmt.Errorf("native/filter LZWDecode: invalid EarlyChange=%d", parms.EarlyChange)
+			}
+		case "ASCII85Decode", "A85", "ASCIIHexDecode", "AHx", "RunLengthDecode", "RL":
+			if parms.Predictor > 1 {
+				return nil, fmt.Errorf("native/filter: predictor unsupported on %s", st.Name)
+			}
+		case "CCITTFaxDecode", "CCF":
+			if parms.Predictor > 1 {
+				return nil, errors.New("native/filter: predictor unsupported on CCITTFaxDecode")
+			}
+			if i != len(steps)-1 {
+				return nil, errors.New("native/filter: CCITTFaxDecode must be the final filter in chain")
+			}
+		case "Crypt":
+			if parms.CryptName != "Identity" {
+				return nil, native.Decline("non-Identity Crypt stream filter", native.FeatureEncrypted)
+			}
+			if parms.Predictor > 1 {
+				return nil, errors.New("native/filter: predictor unsupported on Crypt")
+			}
+			if i != 0 {
+				return nil, errors.New("native/filter: Crypt filter must be the first filter in chain")
+			}
+		default:
+			feat, _ := FeatureForFilter(st.Name, parms)
+			return nil, native.Decline(fmt.Sprintf("stream filter %q", st.Name), feat)
+		}
+	}
 
 	cur := raw
 	for i, st := range steps {
@@ -224,13 +265,18 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 			}
 		}
 		parms := st.Params.Effective()
-		stepTracker := tracker
+		// Bound each intermediate stage independently by maxStream so acceptance
+		// never depends on stream order; bound the final stage by remaining
+		// tracker budget as well, then charge the final output once at the end.
 		stepMax := maxStream
-		if i < len(steps)-1 && tracker != nil {
-			if rem := tracker.maxInflated - tracker.inflated.Load(); rem < stepMax {
-				stepMax = max(0, rem)
+		if i == len(steps)-1 && tracker != nil && parms.Predictor <= 1 {
+			rem := tracker.maxInflated - tracker.inflated.Load()
+			if rem < 0 {
+				return nil, fmt.Errorf("%w: cumulative %d bytes > MaxInflatedBytes=%d", ErrBudgetExceeded, tracker.inflated.Load(), tracker.maxInflated)
 			}
-			stepTracker = nil
+			if rem < stepMax {
+				stepMax = rem
+			}
 		}
 		var (
 			next []byte
@@ -238,37 +284,40 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 		)
 		switch st.Name {
 		case "FlateDecode", "Fl":
-			next, err = decodeFlate(ctx, cur, stepMax, stepTracker)
+			next, err = decodeFlate(ctx, cur, stepMax, nil)
 			if err == nil && parms.Predictor > 1 {
-				next, err = applyPredictor(next, parms, stepMax)
+				next, err = applyPredictor(next, parms, maxStream)
 			}
 		case "LZWDecode", "LZW":
-			next, err = decodeLZW(ctx, cur, parms.EarlyChange, stepMax, stepTracker)
+			next, err = decodeLZW(ctx, cur, parms.EarlyChange, stepMax, nil)
 			if err == nil && parms.Predictor > 1 {
-				next, err = applyPredictor(next, parms, stepMax)
+				next, err = applyPredictor(next, parms, maxStream)
 			}
 		case "ASCII85Decode", "A85":
-			next, err = decodeASCII85(ctx, cur, stepMax, stepTracker)
+			next, err = decodeASCII85(ctx, cur, stepMax, nil)
 		case "ASCIIHexDecode", "AHx":
-			next, err = decodeASCIIHex(ctx, cur, stepMax, stepTracker)
+			next, err = decodeASCIIHex(ctx, cur, stepMax, nil)
 		case "RunLengthDecode", "RL":
-			next, err = decodeRunLength(ctx, cur, stepMax, stepTracker)
+			next, err = decodeRunLength(ctx, cur, stepMax, nil)
 		case "CCITTFaxDecode", "CCF":
-			next, err = decodeCCITT(ctx, cur, st.Params, stepMax, stepTracker)
+			next, err = decodeCCITT(ctx, cur, st.Params, stepMax, nil)
 		case "Crypt":
-			if parms.CryptName != "Identity" {
-				return nil, native.Decline("non-Identity Crypt stream filter", native.FeatureEncrypted)
+			if int64(len(cur)) > stepMax {
+				return nil, fmt.Errorf("%w: Crypt stream %d bytes > budget %d", ErrBudgetExceeded, len(cur), stepMax)
 			}
 			next = make([]byte, len(cur))
 			copy(next, cur)
-		default:
-			feat, _ := FeatureForFilter(st.Name, parms)
-			return nil, native.Decline(fmt.Sprintf("stream filter %q", st.Name), feat)
 		}
 		if err != nil {
 			return nil, err
 		}
 		cur = next
+	}
+	if int64(len(cur)) > maxStream {
+		return nil, fmt.Errorf("%w: stream %d bytes > MaxStreamBytes=%d", ErrBudgetExceeded, len(cur), maxStream)
+	}
+	if err := tracker.charge(int64(len(cur))); err != nil {
+		return nil, err
 	}
 	return cur, nil
 }
