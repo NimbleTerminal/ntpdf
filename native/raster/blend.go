@@ -345,8 +345,12 @@ func (s *surfaceState) evalSoftMask(sm *displaylist.SoftMaskSpec) (*image.Alpha,
 }
 
 func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
+	return s.drawGroupWithShape(dst, grp, nil)
+}
+
+func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group, outShape []uint8) error {
 	aScale := clamp01(grp.Alpha)
-	if aScale <= 0 && !grp.Knockout {
+	if aScale <= 0 && !grp.Knockout && (outShape == nil || grp.AIS) {
 		return nil
 	}
 
@@ -411,33 +415,60 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 
 	clip := s.activeClip()
 
-	if grp.Isolated {
-		compositePremulLayerBlend(dst, grpBuf, aScale, grp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
-		return nil
+	if !grp.Isolated {
+		// Non-isolated group (ISO 32000-2 §11.4.4):
+		// Remove initial backdrop contribution (1 - α_g) * P_0 from grpBuf in-place
+		// to obtain the group's intrinsic premultiplied RGBA, then composite onto dst.
+		for i, ga8 := range localGroupAlpha {
+			po := i * 4
+			if ga8 == 0 {
+				grpBuf.Pix[po+0] = 0
+				grpBuf.Pix[po+1] = 0
+				grpBuf.Pix[po+2] = 0
+				grpBuf.Pix[po+3] = 0
+				continue
+			}
+			ag := float64(ga8) / 255.0
+			oneMinus := 1.0 - ag
+			for c := 0; c < 3; c++ {
+				pn := float64(grpBuf.Pix[po+c])
+				p0 := float64(initBackdrop.Pix[po+c])
+				pi := max(0.0, min(float64(ga8), pn-oneMinus*p0))
+				grpBuf.Pix[po+c] = uint8(pi + 0.5)
+			}
+			grpBuf.Pix[po+3] = ga8
+		}
 	}
 
-	// Non-isolated group (ISO 32000-2 §11.4.4):
-	// Remove initial backdrop contribution (1 - α_g) * P_0 from grpBuf in-place
-	// to obtain the group's intrinsic premultiplied RGBA, then composite onto dst.
-	for i, ga8 := range localGroupAlpha {
-		po := i * 4
-		if ga8 == 0 {
-			grpBuf.Pix[po+0] = 0
-			grpBuf.Pix[po+1] = 0
-			grpBuf.Pix[po+2] = 0
-			grpBuf.Pix[po+3] = 0
-			continue
+	if outShape != nil {
+		shapeScale := uint32(255)
+		if grp.AIS {
+			shapeScale = uint32(aScale*255 + 0.5)
 		}
-		ag := float64(ga8) / 255.0
-		oneMinus := 1.0 - ag
-		for c := 0; c < 3; c++ {
-			pn := float64(grpBuf.Pix[po+c])
-			p0 := float64(initBackdrop.Pix[po+c])
-			pi := max(0.0, min(float64(ga8), pn-oneMinus*p0))
-			grpBuf.Pix[po+c] = uint8(pi + 0.5)
+		for idx := 0; idx < len(outShape); idx++ {
+			pa := uint32(grpBuf.Pix[idx*4+3])
+			if pa == 0 {
+				continue
+			}
+			sc := shapeScale
+			if clip != nil {
+				ca := uint32(clip.Pix[idx])
+				if ca == 0 {
+					continue
+				}
+				sc = (sc*ca + 127) / 255
+			}
+			if grp.AIS && smAlpha != nil {
+				sma := uint32(smAlpha.Pix[idx])
+				if sma == 0 {
+					continue
+				}
+				sc = (sc*sma + 127) / 255
+			}
+			outShape[idx] = uint8((pa*sc + 127) / 255)
 		}
-		grpBuf.Pix[po+3] = ga8
 	}
+
 	compositePremulLayerBlend(dst, grpBuf, aScale, grp.Blend, clip, smAlpha, 0, 0, s.w, s.h, s.groupAlpha)
 	return nil
 }
@@ -445,23 +476,35 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 // drawKnockoutItems implements ISO 32000-2 §11.4.6 knockout compositing: each
 // direct child element composites against initBackdrop and replaces preceding
 // group siblings weighted by its geometric shape mask f_j (honoring AIS).
+// Child transparency groups compute shape and color together in a single pass
+// via drawGroupWithShape so nested knockout groups execute in O(depth) time.
 func (s *surfaceState) drawKnockoutItems(
 	grpBuf *image.RGBA,
 	initBackdrop *image.RGBA,
 	items []displaylist.Item,
 	grpAlpha []uint8,
 ) error {
-	shapeBuf, releaseShapeBuf, err := s.allocRGBABuf(s.w, s.h)
-	if err != nil {
-		return err
-	}
-	defer releaseShapeBuf()
-
 	elemBuf, releaseElemBuf, err := s.allocRGBABuf(s.w, s.h)
 	if err != nil {
 		return err
 	}
 	defer releaseElemBuf()
+
+	var shapeBuf *image.RGBA
+	var releaseShapeBuf func()
+	defer func() {
+		if releaseShapeBuf != nil {
+			releaseShapeBuf()
+		}
+	}()
+
+	var groupShape []uint8
+	var releaseGroupShape func()
+	defer func() {
+		if releaseGroupShape != nil {
+			releaseGroupShape()
+		}
+	}()
 
 	var elemAlpha []uint8
 	if grpAlpha != nil {
@@ -477,6 +520,14 @@ func (s *surfaceState) drawKnockoutItems(
 	defer s.popClipsTo(baseClipLen)
 
 	for _, it := range items {
+		if s.ctx != nil {
+			if err := s.ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if err := s.mem.chargeOp(); err != nil {
+			return err
+		}
 		switch it.Kind {
 		case displaylist.ItemPushClip:
 			if it.Clip != nil {
@@ -488,22 +539,6 @@ func (s *surfaceState) drawKnockoutItems(
 		case displaylist.ItemPopClip:
 			s.popOneClip(baseClipLen)
 			continue
-		}
-
-		clear(shapeBuf.Pix)
-		shapeItem := itemForKnockoutShape(it)
-		shapeState := &surfaceState{
-			ctx:       s.ctx,
-			w:         s.w,
-			h:         s.h,
-			devMat:    s.devMat,
-			clipStack: slices.Clone(s.clipStack),
-			mem:       s.mem,
-		}
-		shapeErr := shapeState.drawItems(shapeBuf, []displaylist.Item{shapeItem})
-		shapeState.releaseScratch()
-		if shapeErr != nil {
-			return shapeErr
 		}
 
 		copy(elemBuf.Pix, initBackdrop.Pix)
@@ -519,16 +554,62 @@ func (s *surfaceState) drawKnockoutItems(
 			groupAlpha: elemAlpha,
 			mem:        s.mem,
 		}
-		elemErr := elemState.drawItems(elemBuf, []displaylist.Item{it})
-		elemState.releaseScratch()
-		if elemErr != nil {
-			return elemErr
+
+		fromGroupShape := false
+		if it.Kind == displaylist.ItemGroup && it.Group != nil {
+			if groupShape == nil {
+				groupShape, releaseGroupShape, err = s.allocByteSlice(s.w * s.h)
+				if err != nil {
+					return err
+				}
+			} else {
+				clear(groupShape)
+			}
+			elemErr := elemState.drawGroupWithShape(elemBuf, *it.Group, groupShape)
+			elemState.releaseScratch()
+			if elemErr != nil {
+				return elemErr
+			}
+			fromGroupShape = true
+		} else {
+			if shapeBuf == nil {
+				shapeBuf, releaseShapeBuf, err = s.allocRGBABuf(s.w, s.h)
+				if err != nil {
+					return err
+				}
+			} else {
+				clear(shapeBuf.Pix)
+			}
+			shapeItem := itemForKnockoutShape(it)
+			shapeState := &surfaceState{
+				ctx:       s.ctx,
+				w:         s.w,
+				h:         s.h,
+				devMat:    s.devMat,
+				clipStack: slices.Clone(s.clipStack),
+				mem:       s.mem,
+			}
+			shapeErr := shapeState.drawItems(shapeBuf, []displaylist.Item{shapeItem})
+			shapeState.releaseScratch()
+			if shapeErr != nil {
+				return shapeErr
+			}
+			elemErr := elemState.drawItems(elemBuf, []displaylist.Item{it})
+			elemState.releaseScratch()
+			if elemErr != nil {
+				return elemErr
+			}
 		}
 
 		nPx := s.w * s.h
 		for idx := 0; idx < nPx; idx++ {
 			po := idx * 4
-			fj := uint32(shapeBuf.Pix[po+3])
+			var fj uint32
+			if fromGroupShape {
+				fj = uint32(groupShape[idx])
+			} else {
+				fj = uint32(shapeBuf.Pix[po+3])
+			}
 			if fj == 0 {
 				continue
 			}

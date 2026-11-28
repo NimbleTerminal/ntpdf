@@ -301,6 +301,87 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	if tv := mImgLim.TextView(80, 24); !strings.Contains(tv, "image 1") || strings.Contains(tv, "image 2") {
 		t.Fatalf("expected single image placeholder under MaxImagesPerPage=1, got:\n%s", tv)
 	}
+
+	//    (e) Predefined CJK CMap fixture (37-text-cjk-predefined-cmap.pdf) renders
+	//        "CJKＡＢ" in worker-backed widget TextMode via native CMap extraction.
+	cjkPDF, err := os.ReadFile(filepath.Join(microDir, "37-text-cjk-predefined-cmap.pdf"))
+	if err != nil {
+		t.Fatalf("read 37-text-cjk-predefined-cmap.pdf: %v", err)
+	}
+	mCJK := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: strictWorker,
+	})
+	defer mCJK.Close()
+	cjkMsg := mCJK.SetPDFData("37-text-cjk-predefined-cmap.pdf", cjkPDF)()
+	mCJK, _ = mCJK.Update(cjkMsg)
+	if mCJK.Err() != nil {
+		t.Fatalf("SetPDFData(37-text-cjk-predefined-cmap.pdf): %v", mCJK.Err())
+	}
+	if tv := mCJK.TextView(80, 24); !strings.Contains(tv, "CJKＡＢ") {
+		t.Fatalf("expected worker TextView to contain 'CJKＡＢ', got:\n%s", tv)
+	}
+
+	//    (f) Type 3 glyph whose CharProc paints 'X' for logical character 'A'
+	//        emits only 'A' in worker TextMode (matching native extraction).
+	t3PDF := buildType3PaintingXForAPDF()
+	mT3 := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: strictWorker,
+	})
+	defer mT3.Close()
+	t3Msg := mT3.SetPDFData("type3-glyph.pdf", t3PDF)()
+	mT3, _ = mT3.Update(t3Msg)
+	if mT3.Err() != nil {
+		t.Fatalf("SetPDFData(type3-glyph.pdf): %v", mT3.Err())
+	}
+	t3View := mT3.TextView(80, 24)
+	if !strings.Contains(t3View, "A") || strings.Contains(t3View, "X") {
+		t.Fatalf("expected Type 3 worker TextView to contain 'A' without inner CharProc 'X', got:\n%s", t3View)
+	}
+
+	//    (g) Document-wide worker text-run and byte budgets are enforced
+	//        incrementally as pages are collected and propagated immediately.
+	runBombPDF := buildSharedPageTextBombPDF(25, 5000) // 25 * 5,000 = 125,000 runs (> MaxRuns / MaxMetadataBytes)
+	if _, err := strictWorker("run-bomb.pdf", runBombPDF); err == nil ||
+		(!strings.Contains(err.Error(), "text run budget exceeded") && !strings.Contains(err.Error(), "metadata byte budget exceeded")) {
+		t.Fatalf("expected confined worker to fail on incremental document metadata budget, got %v", err)
+	}
+	// Short integer coordinates stay under 8 MiB so the 100,000-run cap triggers first.
+	enc, err := workerwire.NewEncoder(25, workerwire.Limits{MaxPages: 100})
+	if err != nil {
+		t.Fatalf("NewEncoder: %v", err)
+	}
+	hitRunCap := false
+	for p := 0; p < 25; p++ {
+		dl := displaylist.Page{
+			PageNum:  p + 1,
+			MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 100, Y1: 100},
+			Items: []displaylist.Item{{
+				Kind: displaylist.ItemGlyphRun,
+				Glyphs: &displaylist.GlyphRun{
+					FontSize: 8,
+					Glyphs:   makeTestGlyphs(5000),
+				},
+			}},
+		}
+		runs, imgs, rerr := workerwire.ExtractDisplayListMeta(dl, enc.RemainingRuns())
+		if rerr != nil {
+			if !strings.Contains(rerr.Error(), "text run budget exceeded") {
+				t.Fatalf("unexpected ExtractDisplayListMeta error: %v", rerr)
+			}
+			hitRunCap = true
+			break
+		}
+		if err := enc.AddPage(workerwire.PageMeta{Box: [4]float64{0, 0, 100, 100}, Runs: runs, Images: imgs}); err != nil {
+			t.Fatalf("AddPage(%d): %v", p+1, err)
+		}
+	}
+	if !hitRunCap {
+		t.Fatal("expected incremental RemainingRuns allowance to reject page 21 before page 25")
+	}
 }
 
 func buildSinglePageStreamPDF(mediaBox, cropBox, extraStreamDict string, streamRaw []byte) []byte {
@@ -324,6 +405,97 @@ func buildSinglePageStreamPDF(mediaBox, cropBox, extraStreamDict string, streamR
 	}
 	fmt.Fprintf(&buf, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOff)
 	return buf.Bytes()
+}
+
+func buildType3PaintingXForAPDF() []byte {
+	charProc := []byte("500 0 d0 BT /InnerF 800 Tf 0 0 Td (X) Tj ET")
+	pageStream := []byte("BT /T3 24 Tf 30 100 Td (A) Tj ET")
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	var offs [7]int
+	offs[1] = buf.Len()
+	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	offs[2] = buf.Len()
+	buf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+	offs[3] = buf.Len()
+	buf.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /T3 4 0 R >> >> /Contents 6 0 R >>\nendobj\n")
+	offs[4] = buf.Len()
+	buf.WriteString("4 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 5 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [500] /Resources << /Font << /InnerF << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>\nendobj\n")
+	offs[5] = buf.Len()
+	fmt.Fprintf(&buf, "5 0 obj\n<< /Length %d >>\nstream\n", len(charProc))
+	buf.Write(charProc)
+	buf.WriteString("\nendstream\nendobj\n")
+	offs[6] = buf.Len()
+	fmt.Fprintf(&buf, "6 0 obj\n<< /Length %d >>\nstream\n", len(pageStream))
+	buf.Write(pageStream)
+	buf.WriteString("\nendstream\nendobj\n")
+
+	xrefOff := buf.Len()
+	buf.WriteString("xref\n0 7\n0000000000 65535 f \n")
+	for i := 1; i <= 6; i++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offs[i])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOff)
+	return buf.Bytes()
+}
+
+func buildSharedPageTextBombPDF(pages, glyphsPerPage int) []byte {
+	var cs bytes.Buffer
+	cs.WriteString("BT /F1 8 Tf 10 700 Td (")
+	for i := 0; i < glyphsPerPage; i++ {
+		cs.WriteByte('A')
+	}
+	cs.WriteString(") Tj ET")
+	streamRaw := cs.Bytes()
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	totalObjs := 3 + pages
+	offs := make([]int, totalObjs+1)
+	offs[1] = buf.Len()
+	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+	var kids strings.Builder
+	for i := 0; i < pages; i++ {
+		if i > 0 {
+			kids.WriteByte(' ')
+		}
+		fmt.Fprintf(&kids, "%d 0 R", 4+i)
+	}
+	offs[2] = buf.Len()
+	fmt.Fprintf(&buf, "2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n", kids.String(), pages)
+
+	offs[3] = buf.Len()
+	fmt.Fprintf(&buf, "3 0 obj\n<< /Length %d >>\nstream\n", len(streamRaw))
+	buf.Write(streamRaw)
+	buf.WriteString("\nendstream\nendobj\n")
+
+	for i := 0; i < pages; i++ {
+		objID := 4 + i
+		offs[objID] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 3 0 R >>\nendobj\n", objID)
+	}
+
+	xrefOff := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", totalObjs+1)
+	for i := 1; i <= totalObjs; i++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offs[i])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", totalObjs+1, xrefOff)
+	return buf.Bytes()
+}
+
+func makeTestGlyphs(n int) []displaylist.PlacedGlyph {
+	out := make([]displaylist.PlacedGlyph, n)
+	for i := range out {
+		out[i] = displaylist.PlacedGlyph{
+			Unicode: "A",
+			Origin:  displaylist.Point{X: 1, Y: 1},
+			Advance: displaylist.Point{X: 1, Y: 0},
+		}
+	}
+	return out
 }
 
 func FuzzConfinedWorkerOpenMeta(f *testing.F) {

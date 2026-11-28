@@ -191,15 +191,16 @@ func cmdRun(args []string) error {
 	if len(regressions) > 0 && !*allowRegression {
 		return fmt.Errorf("baseline regression on %d page(s): %v", len(regressions), regressions)
 	}
+	if rep.Diff > 0 || rep.Error > 0 || rep.Panic > 0 || rep.Timeout > 0 {
+		return fmt.Errorf("conformance check failed: DIFF=%d ERROR=%d PANIC=%d TIMEOUT=%d",
+			rep.Diff, rep.Error, rep.Panic, rep.Timeout)
+	}
 	if *updateBaseline {
 		merged := rep.MergedBaselineKeys(baseline)
 		if err := conformance.SaveBaseline(baselinePath, merged); err != nil {
 			return err
 		}
 		fmt.Printf("Updated baseline (%d passing pages) in %s\n", len(merged), baselinePath)
-	}
-	if rep.Panic > 0 || rep.Timeout > 0 || rep.Diff > 0 {
-		return fmt.Errorf("conformance check failed: DIFF=%d PANIC=%d TIMEOUT=%d", rep.Diff, rep.Panic, rep.Timeout)
 	}
 	return nil
 }

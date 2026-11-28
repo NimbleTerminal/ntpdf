@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
+	"nimbleterminal.dev/ntpdf/native/displaylist"
 )
 
 const (
@@ -122,31 +123,140 @@ func validatePage(p PageMeta, limits Limits, totalRuns *int) error {
 	return nil
 }
 
+// Encoder incrementally validates, marshals, and budgets per-page metadata as
+// each page is collected so a confined worker never retains unbounded text runs
+// or serialized metadata across pages before failing a document-wide budget.
+type Encoder struct {
+	limits    Limits
+	maxPages  int
+	totalRuns int
+	totalSize int
+	pages     []json.RawMessage
+}
+
+// NewEncoder constructs a streaming page-metadata encoder bounded by pageCount and limits.
+func NewEncoder(pageCount int, limits Limits) (*Encoder, error) {
+	maxPages := MaxPages
+	if limits.MaxPages > 0 {
+		maxPages = min(maxPages, limits.MaxPages)
+	}
+	if pageCount < 1 || pageCount > maxPages {
+		return nil, errors.New("PDF page metadata budget exceeded")
+	}
+	return &Encoder{
+		limits:   limits,
+		maxPages: maxPages,
+		pages:    make([]json.RawMessage, 0, min(pageCount, 256)),
+	}, nil
+}
+
+// RemainingRuns returns how many text runs remain in the document-wide MaxRuns budget.
+func (e *Encoder) RemainingRuns() int {
+	return max(0, MaxRuns-e.totalRuns)
+}
+
+// AddPage validates page against remaining run and byte budgets and appends its
+// serialized JSON immediately so caller-side run slices need not be retained.
+func (e *Encoder) AddPage(page PageMeta) error {
+	if len(e.pages) >= e.maxPages {
+		return errors.New("PDF page metadata budget exceeded")
+	}
+	if err := validatePage(page, e.limits, &e.totalRuns); err != nil {
+		return err
+	}
+	data, err := json.Marshal(page)
+	if err != nil {
+		return err
+	}
+	e.totalSize += len(data) + 1
+	if e.totalSize > MaxMetadataBytes-64 {
+		return errors.New("PDF metadata byte budget exceeded")
+	}
+	e.pages = append(e.pages, data)
+	return nil
+}
+
+// Bytes finalizes the encoded metadata envelope.
+func (e *Encoder) Bytes() ([]byte, error) {
+	if len(e.pages) < 1 || len(e.pages) > e.maxPages {
+		return nil, errors.New("PDF page metadata budget exceeded")
+	}
+	return json.Marshal(metadataEnvelope{
+		Version: MetadataVersion,
+		Pages:   e.pages,
+	})
+}
+
 // EncodePages validates and serializes per-page metadata inside a confined worker.
 func EncodePages(pages []PageMeta, limits Limits) ([]byte, error) {
-	if len(pages) < 1 || len(pages) > MaxPages {
-		return nil, errors.New("PDF page metadata budget exceeded")
+	enc, err := NewEncoder(len(pages), limits)
+	if err != nil {
+		return nil, err
 	}
-	if limits.MaxPages > 0 && len(pages) > limits.MaxPages {
-		return nil, errors.New("PDF page metadata budget exceeded")
-	}
-	envelope := metadataEnvelope{Version: MetadataVersion}
-	total, size := 0, 0
 	for _, page := range pages {
-		if err := validatePage(page, limits, &total); err != nil {
+		if err := enc.AddPage(page); err != nil {
 			return nil, err
 		}
-		data, err := json.Marshal(page)
-		if err != nil {
-			return nil, err
-		}
-		size += len(data) + 1
-		if size > MaxMetadataBytes-64 {
-			return nil, errors.New("PDF metadata byte budget exceeded")
-		}
-		envelope.Pages = append(envelope.Pages, data)
 	}
-	return json.Marshal(envelope)
+	return enc.Bytes()
+}
+
+// ExtractDisplayListMeta extracts positioned Unicode text runs and drawn image
+// counts from a native displaylist.Page while enforcing maxRuns incrementally.
+// Type 3 glyph subprograms (g.Type3Ops) are intentionally not traversed because
+// they paint glyph appearance rather than logical document characters or images.
+func ExtractDisplayListMeta(dl displaylist.Page, maxRuns int) ([]pdf.Text, int, error) {
+	var runs []pdf.Text
+	imgs := 0
+	var walk func(items []displaylist.Item) error
+	walk = func(items []displaylist.Item) error {
+		for _, it := range items {
+			isAnnot := len(it.Source.XObjectStack) > 0 && strings.HasPrefix(it.Source.XObjectStack[0], "Annot:")
+			switch it.Kind {
+			case displaylist.ItemImage:
+				if !isAnnot && imgs < MaxImagesPerPage {
+					imgs++
+				}
+			case displaylist.ItemGlyphRun:
+				if isAnnot || it.Glyphs == nil {
+					continue
+				}
+				em := max(1.0, it.Glyphs.FontSize)
+				fontName := it.Glyphs.Font.BaseFont
+				for _, g := range it.Glyphs.Glyphs {
+					if g.Unicode == "" {
+						continue
+					}
+					if len(runs) >= maxRuns {
+						return errors.New("PDF text run budget exceeded")
+					}
+					w := g.Advance.X
+					if w < 0 {
+						w = math.Hypot(g.Advance.X, g.Advance.Y)
+					}
+					runs = append(runs, pdf.Text{
+						Font:     fontName,
+						FontSize: em,
+						X:        g.Origin.X,
+						Y:        g.Origin.Y,
+						W:        w,
+						S:        g.Unicode,
+					})
+				}
+			case displaylist.ItemGroup:
+				if it.Group != nil {
+					if err := walk(it.Group.Items); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(dl.Items); err != nil {
+		return nil, 0, err
+	}
+	return runs, imgs, nil
 }
 
 // DecodePages bounds and validates raw untrusted worker metadata before allocating

@@ -224,3 +224,80 @@ func TestNestedTransparencyGroupsMemoryCapAndTranslucentBackground(t *testing.T)
 		t.Fatalf("50%% red over 50%% blue = %v, want RGBA{128, 0, 64, 192}", got)
 	}
 }
+
+func TestDeepNestedKnockoutGroupsLinearTimeAndWorkBudget(t *testing.T) {
+	ctx := context.Background()
+	var rect displaylist.Path
+	rect.AddRect(0, 0, 8, 8)
+
+	// 1. 48 nested knockout groups on a small 8x8 page would require 2^48 passes
+	//    if shape and color were evaluated separately; single-pass drawGroupWithShape
+	//    evaluates in 48 steps.
+	cur := []displaylist.Item{{
+		Kind: displaylist.ItemFillPath,
+		Fill: &displaylist.FillPath{
+			Path:  rect,
+			Rule:  displaylist.FillNonZero,
+			CTM:   displaylist.Identity(),
+			Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 0, G: 0.5, B: 1}, Alpha: 0.5},
+		},
+	}}
+	for depth := 0; depth < 48; depth++ {
+		cur = []displaylist.Item{{
+			Kind: displaylist.ItemGroup,
+			Group: &displaylist.Group{
+				Isolated: true,
+				Knockout: true,
+				Alpha:    1.0,
+				Blend:    displaylist.BlendNormal,
+				Items:    cur,
+			},
+		}}
+	}
+	dl := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 8, Y1: 8},
+		Items:    cur,
+	}
+	img, err := RenderPage(ctx, dl, 72, color.RGBA{255, 255, 255, 255}, native.StrictProfile().Budget)
+	if err != nil {
+		t.Fatalf("RenderPage(48 nested knockout groups): %v", err)
+	}
+	if got := img.RGBAAt(4, 4); got.B < 200 || got.A != 255 {
+		t.Fatalf("unexpected pixel from 48 nested knockout groups: %v", got)
+	}
+
+	// 2. A shared-pointer DAG of groups exceeding MaxOperators fails closed on the
+	//    shared recursive raster operation budget.
+	dagCur := []displaylist.Item{{
+		Kind: displaylist.ItemFillPath,
+		Fill: &displaylist.FillPath{
+			Path:  rect,
+			Rule:  displaylist.FillNonZero,
+			CTM:   displaylist.Identity(),
+			Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 1, G: 0, B: 0}, Alpha: 1},
+		},
+	}}
+	for depth := 0; depth < 16; depth++ {
+		grp := &displaylist.Group{
+			Isolated: true,
+			Alpha:    1.0,
+			Blend:    displaylist.BlendNormal,
+			Items:    dagCur,
+		}
+		dagCur = []displaylist.Item{
+			{Kind: displaylist.ItemGroup, Group: grp},
+			{Kind: displaylist.ItemGroup, Group: grp},
+		}
+	}
+	dlDAG := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 8, Y1: 8},
+		Items:    dagCur,
+	}
+	tightOpsBudget := native.StrictProfile().Budget
+	tightOpsBudget.MaxOperators = 200
+	if _, err := RenderPage(ctx, dlDAG, 72, color.RGBA{255, 255, 255, 255}, tightOpsBudget); err == nil || !strings.Contains(err.Error(), "operation count exceeds budget") {
+		t.Fatalf("expected raster operation count budget error on group DAG, got %v", err)
+	}
+}

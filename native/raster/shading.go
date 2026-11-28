@@ -245,6 +245,9 @@ func (s *surfaceState) paintTilingPatternInto(
 
 	for iy := iy0; iy <= iy1; iy++ {
 		for ix := ix0; ix <= ix1; ix++ {
+			if err := s.mem.chargeOp(); err != nil {
+				return err
+			}
 			tx := float64(ix) * pat.XStep
 			ty := float64(iy) * pat.YStep
 			tileDevMat := patToDev.Mul(displaylist.Matrix{1, 0, 0, 1, tx, ty})

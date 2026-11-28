@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,5 +135,43 @@ func TestWorkerRendererSandboxedSubprocess(t *testing.T) {
 	}
 	if img.Bounds() != image.Rect(0, 0, 8, 6) {
 		t.Fatalf("unexpected bounds: %v", img.Bounds())
+	}
+}
+
+func TestWorkerTextModeCJKPredefinedCMap(t *testing.T) {
+	cjkPath := filepath.Join("conformance", "testdata", "micro", "37-text-cjk-predefined-cmap.pdf")
+	cjkPDF, err := os.ReadFile(cjkPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", cjkPath, err)
+	}
+	factory := WorkerRendererFactory(WorkerConfig{
+		Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+			a, b := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer b.Close()
+				_ = ServeWorker(b, cfg.Limits)
+			}()
+			return a, func() error {
+				_ = a.Close()
+				<-done
+				return nil
+			}, nil
+		},
+	})
+	m := NewWithConfig(Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: factory,
+	})
+	defer m.Close()
+	msg := m.SetPDFData("37-text-cjk-predefined-cmap.pdf", cjkPDF)()
+	m, _ = m.Update(msg)
+	if m.Err() != nil {
+		t.Fatalf("SetPDFData(37-text-cjk-predefined-cmap.pdf): %v", m.Err())
+	}
+	if tv := m.TextView(80, 24); !strings.Contains(tv, "CJKＡＢ") {
+		t.Fatalf("expected WorkerRendererFactory TextView to contain 'CJKＡＢ', got:\n%s", tv)
 	}
 }

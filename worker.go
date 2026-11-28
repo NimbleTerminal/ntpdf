@@ -13,7 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ledongthuc/pdf"
 	"nimbleterminal.dev/ntmediabox"
+	"nimbleterminal.dev/ntpdf/internal/workerwire"
+	"nimbleterminal.dev/ntpdf/native/content"
+	"nimbleterminal.dev/ntpdf/pdfdoc"
 )
 
 // DefaultWorkerTimeout bounds each worker open (including text extraction) or render.
@@ -331,17 +335,11 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 		if lim.MaxFileBytes > 0 && int64(len(req.Data)) > lim.MaxFileBytes {
 			return ntmediabox.RenderResponse{Ended: true}, fmt.Errorf("pdf exceeds %d bytes", lim.MaxFileBytes)
 		}
-		pages, err := extractDocumentPages(req.Data, lim)
-		if err != nil {
-			return ntmediabox.RenderResponse{Ended: true}, err
-		}
-		meta, err := encodeWorkerPages(pages, lim)
-		if err != nil {
-			return ntmediabox.RenderResponse{Ended: true}, err
-		}
-		pageCount := len(pages)
-		pages = nil
+		openCtx, openCancel := context.WithTimeout(context.Background(), max(h.timeout, DefaultWorkerTimeout))
+		defer openCancel()
+
 		var r Renderer
+		var err error
 		if h.factory != nil {
 			r, err = h.factory(req.Name, req.Data)
 		} else {
@@ -355,6 +353,12 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 		}
 		if r == nil {
 			return ntmediabox.RenderResponse{Ended: true}, errors.New("pdf renderer factory returned nil")
+		}
+
+		meta, pageCount, err := buildStreamingWorkerMeta(openCtx, req.Data, r, lim)
+		if err != nil {
+			_ = r.Close()
+			return ntmediabox.RenderResponse{Ended: true}, err
 		}
 		h.r = r
 		h.renderLimits, h.pages = lim, pageCount
@@ -405,4 +409,98 @@ func (h *pdfWorkerHandler) Close() error {
 		return err
 	}
 	return nil
+}
+
+func buildStreamingWorkerMeta(ctx context.Context, data []byte, r Renderer, lim Limits) ([]byte, int, error) {
+	wireLimits := workerwire.Limits{
+		MaxPages:         lim.MaxPages,
+		MaxImagesPerPage: lim.MaxImagesPerPage,
+	}
+	if nr, ok := r.(*nativeDocRenderer); ok && nr.doc != nil {
+		st := nr.doc.Structure()
+		pageCount := st.PageCount
+		enc, err := workerwire.NewEncoder(pageCount, wireLimits)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := 0; i < pageCount; i++ {
+			if ctx != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return nil, 0, cerr
+				}
+			}
+			box := [4]float64{0, 0, 612, 792}
+			if i < len(st.Pages) {
+				mb := st.Pages[i].MediaBox
+				if mb.Empty() {
+					mb = st.Pages[i].CropBox
+				}
+				if !mb.Empty() {
+					mb = mb.Normalize()
+					box = [4]float64{mb.X0, mb.Y0, mb.X1, mb.Y1}
+				}
+			}
+			var runs []pdf.Text
+			imgs := 0
+			dl, derr := content.InterpretPage(ctx, nr.doc, i+1, nr.profile)
+			if derr == nil {
+				var rerr error
+				runs, imgs, rerr = workerwire.ExtractDisplayListMeta(dl, enc.RemainingRuns())
+				if rerr != nil {
+					return nil, 0, rerr
+				}
+			} else if ctx != nil && ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			if lim.MaxImagesPerPage > 0 && imgs > lim.MaxImagesPerPage {
+				imgs = lim.MaxImagesPerPage
+			}
+			if err := enc.AddPage(workerwire.PageMeta{Box: box, Runs: runs, Images: imgs}); err != nil {
+				return nil, 0, err
+			}
+		}
+		raw, err := enc.Bytes()
+		return raw, pageCount, err
+	}
+
+	doc, err := pdfdoc.Open(data, pdfdoc.Limits{
+		MaxFileBytes:     lim.MaxFileBytes,
+		MaxPages:         lim.MaxPages,
+		MaxStreamBytes:   lim.MaxStreamBytes,
+		MaxInflatedBytes: lim.MaxInflatedBytes,
+		MaxImagePixels:   int64(lim.MaxRenderPixels),
+		MaxImageDraws:    lim.MaxImagesPerPage,
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	pageCount := doc.NumPages()
+	enc, err := workerwire.NewEncoder(pageCount, wireLimits)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := 0; i < pageCount; i++ {
+		if ctx != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, 0, cerr
+			}
+		}
+		pg := extractPage(doc, i+1)
+		if len(pg.runs) > enc.RemainingRuns() {
+			return nil, 0, errors.New("PDF text run budget exceeded")
+		}
+		imgs := pg.imageCount
+		if lim.MaxImagesPerPage > 0 && imgs > lim.MaxImagesPerPage {
+			imgs = lim.MaxImagesPerPage
+		}
+		if err := enc.AddPage(workerwire.PageMeta{
+			Box:    [4]float64{pg.media.x0, pg.media.y0, pg.media.x1, pg.media.y1},
+			Runs:   pg.runs,
+			Images: imgs,
+		}); err != nil {
+			return nil, 0, err
+		}
+	}
+	raw, err := enc.Bytes()
+	return raw, pageCount, err
 }

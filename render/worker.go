@@ -11,11 +11,9 @@ import (
 	"fmt"
 	"image"
 	"io"
-	"math"
 	"os"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -24,8 +22,6 @@ import (
 	"nimbleterminal.dev/ntpdf"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native"
-	"nimbleterminal.dev/ntpdf/native/displaylist"
-	"nimbleterminal.dev/ntpdf/pdfdoc"
 )
 
 const maxWorkerOpenMetaBytes = 8 << 10
@@ -515,11 +511,16 @@ func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile
 	return 1, nil
 }
 
-func buildConfinedWorkerMeta(ctx context.Context, data []byte, r Renderer, pageCount int, budget native.Budget) ([]byte, error) {
+func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCount int, budget native.Budget) ([]byte, error) {
 	wireLimits := workerwire.Limits{
 		MaxPages:         budget.MaxPages,
 		MaxImagesPerPage: workerwire.MaxImagesPerPage,
 	}
+	enc, err := workerwire.NewEncoder(pageCount, wireLimits)
+	if err != nil {
+		return nil, err
+	}
+
 	var stPages int
 	var insp Inspector
 	if v, ok := r.(Inspector); ok {
@@ -527,57 +528,12 @@ func buildConfinedWorkerMeta(ctx context.Context, data []byte, r Renderer, pageC
 		stPages = len(insp.Structure().Pages)
 	}
 
-	if pd, err := pdfdoc.Open(data, pdfdoc.Limits{
-		MaxFileBytes:     budget.MaxFileBytes,
-		MaxPages:         budget.MaxPages,
-		MaxStreamBytes:   budget.MaxStreamBytes,
-		MaxInflatedBytes: budget.MaxInflatedBytes,
-		MaxImagePixels:   budget.MaxImagePixels,
-		Timeout:          budget.Timeout,
-		MaxImageDraws:    workerwire.MaxImagesPerPage,
-	}); err == nil && pd.NumPages() == pageCount {
-		pages := make([]workerwire.PageMeta, pageCount)
-		for i := 0; i < pageCount; i++ {
-			box := [4]float64{0, 0, 612, 792}
-			if mb, ok, merr := pd.MediaBox(i + 1); merr == nil && ok {
-				x0, x1 := min(mb.X0, mb.X1), max(mb.X0, mb.X1)
-				y0, y1 := min(mb.Y0, mb.Y1), max(mb.Y0, mb.Y1)
-				box = [4]float64{x0, y0, x1, y1}
-			}
-			runs, rerr := pd.PageTextRuns(i + 1)
-			imgs := pd.PageImages(i + 1)
-			if (rerr != nil || imgs < 0) && insp != nil {
-				if dl, derr := insp.DisplayList(ctx, i+1); derr == nil {
-					dlRuns, dlImgs := extractDisplayListWorkerMeta(dl)
-					if rerr != nil {
-						runs, rerr = dlRuns, nil
-					}
-					if imgs < 0 {
-						imgs = dlImgs
-					}
-				}
-			}
-			if rerr != nil {
-				runs = nil
-			} else if len(runs) > workerwire.MaxRuns {
-				runs = runs[:workerwire.MaxRuns]
-			}
-			if imgs < 0 {
-				imgs = 0
-			} else if imgs > workerwire.MaxImagesPerPage {
-				imgs = workerwire.MaxImagesPerPage
-			}
-			pages[i] = workerwire.PageMeta{Box: box, Runs: runs, Images: imgs}
-		}
-		if meta, eerr := workerwire.EncodePages(pages, wireLimits); eerr == nil {
-			return meta, nil
-		}
-	}
-
-	// Fallback for LZW, encrypted, or GateRepair-recovered documents accepted by
-	// native/doc where pdfdoc's strict preflight declines.
-	pages := make([]workerwire.PageMeta, pageCount)
 	for i := 0; i < pageCount; i++ {
+		if ctx != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, cerr
+			}
+		}
 		box := [4]float64{0, 0, 612, 792}
 		var runs []pdf.Text
 		imgs := 0
@@ -591,60 +547,20 @@ func buildConfinedWorkerMeta(ctx context.Context, data []byte, r Renderer, pageC
 				mb = mb.Normalize()
 				box = [4]float64{mb.X0, mb.Y0, mb.X1, mb.Y1}
 			}
-			if dl, derr := insp.DisplayList(ctx, i+1); derr == nil {
-				runs, imgs = extractDisplayListWorkerMeta(dl)
+			dl, derr := insp.DisplayList(ctx, i+1)
+			if derr == nil {
+				var rerr error
+				runs, imgs, rerr = workerwire.ExtractDisplayListMeta(dl, enc.RemainingRuns())
+				if rerr != nil {
+					return nil, rerr
+				}
+			} else if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
 		}
-		pages[i] = workerwire.PageMeta{Box: box, Runs: runs, Images: imgs}
-	}
-	return workerwire.EncodePages(pages, wireLimits)
-}
-
-func extractDisplayListWorkerMeta(dl displaylist.Page) ([]pdf.Text, int) {
-	var runs []pdf.Text
-	imgs := 0
-	var walk func(items []displaylist.Item)
-	walk = func(items []displaylist.Item) {
-		for _, it := range items {
-			isAnnot := len(it.Source.XObjectStack) > 0 && strings.HasPrefix(it.Source.XObjectStack[0], "Annot:")
-			switch it.Kind {
-			case displaylist.ItemImage:
-				if !isAnnot && imgs < workerwire.MaxImagesPerPage {
-					imgs++
-				}
-			case displaylist.ItemGlyphRun:
-				if isAnnot || it.Glyphs == nil {
-					continue
-				}
-				em := max(1.0, it.Glyphs.FontSize)
-				fontName := it.Glyphs.Font.BaseFont
-				for _, g := range it.Glyphs.Glyphs {
-					if len(g.Type3Ops) > 0 {
-						walk(g.Type3Ops)
-					}
-					if g.Unicode == "" || len(runs) >= workerwire.MaxRuns {
-						continue
-					}
-					w := g.Advance.X
-					if w < 0 {
-						w = math.Hypot(g.Advance.X, g.Advance.Y)
-					}
-					runs = append(runs, pdf.Text{
-						Font:     fontName,
-						FontSize: em,
-						X:        g.Origin.X,
-						Y:        g.Origin.Y,
-						W:        w,
-						S:        g.Unicode,
-					})
-				}
-			case displaylist.ItemGroup:
-				if it.Group != nil {
-					walk(it.Group.Items)
-				}
-			}
+		if err := enc.AddPage(workerwire.PageMeta{Box: box, Runs: runs, Images: imgs}); err != nil {
+			return nil, err
 		}
 	}
-	walk(dl.Items)
-	return runs, imgs
+	return enc.Bytes()
 }

@@ -67,7 +67,11 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 	}
 
 	devMat := dl.DeviceMatrix(wPx, hPx)
-	mem := newRasterMemTracker(maxPixels, budget.MaxImagePixels)
+	maxOps := effBudget.MaxOperators
+	if budget.MaxOperators != 0 {
+		maxOps = budget.MaxOperators
+	}
+	mem := newRasterMemTracker(maxPixels, budget.MaxImagePixels, maxOps)
 	st := &surfaceState{
 		ctx:    ctx,
 		w:      wPx,
@@ -108,15 +112,18 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 }
 
 // rasterMemTracker bounds total simultaneously live raster surface, soft-mask,
-// scratch, and clip-mask memory across the root surface and all nested groups.
+// scratch, and clip-mask memory as well as cumulative draw operations across
+// the root surface and all nested groups.
 type rasterMemTracker struct {
 	liveMaskPixels int64
 	maxMaskPixels  int64
 	liveBytes      int64
 	maxBytes       int64
+	ops            int64
+	maxOps         int64
 }
 
-func newRasterMemTracker(maxPixels, explicitMaxPixels int64) *rasterMemTracker {
+func newRasterMemTracker(maxPixels, explicitMaxPixels int64, maxOperators int) *rasterMemTracker {
 	maxBytes := satMulMaskPixels(maxPixels, 32)
 	const defaultLiveByteCap = 512 << 20 // 512 MiB cap for default/smaller pixel budgets
 	if explicitMaxPixels <= 64_000_000 && maxBytes > defaultLiveByteCap {
@@ -127,10 +134,26 @@ func newRasterMemTracker(maxPixels, explicitMaxPixels int64) *rasterMemTracker {
 			maxBytes = raisedCap
 		}
 	}
+	var maxOps int64
+	if maxOperators > 0 {
+		maxOps = min(8_000_000, satMulMaskPixels(int64(maxOperators), 4))
+	}
 	return &rasterMemTracker{
 		maxMaskPixels: satMulMaskPixels(maxPixels, 8),
 		maxBytes:      maxBytes,
+		maxOps:        maxOps,
 	}
+}
+
+func (m *rasterMemTracker) chargeOp() error {
+	if m == nil || m.maxOps <= 0 {
+		return nil
+	}
+	if m.ops >= m.maxOps {
+		return errors.New("native/raster: raster operation count exceeds budget")
+	}
+	m.ops++
+	return nil
 }
 
 func satMulMaskPixels(a, b int64) int64 {
@@ -292,6 +315,9 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 			if err := s.ctx.Err(); err != nil {
 				return err
 			}
+		}
+		if err := s.mem.chargeOp(); err != nil {
+			return err
 		}
 		switch it.Kind {
 		case displaylist.ItemPushClip:

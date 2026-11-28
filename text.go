@@ -322,23 +322,6 @@ func openLazyDocumentPages(data []byte, limits Limits) ([]pdfPage, *lazyDocPages
 	return pages, lp, nil
 }
 
-// extractDocumentPages runs eager all-pages extraction inside a confined PDF worker.
-func extractDocumentPages(data []byte, limits Limits) ([]pdfPage, error) {
-	doc, err := pdfdoc.Open(data, pdfdoc.Limits{
-		MaxFileBytes: limits.MaxFileBytes, MaxPages: limits.MaxPages,
-		MaxStreamBytes: limits.MaxStreamBytes, MaxInflatedBytes: limits.MaxInflatedBytes,
-		MaxImagePixels: int64(limits.MaxRenderPixels), MaxImageDraws: limits.MaxImagesPerPage,
-	})
-	if err != nil {
-		return nil, err
-	}
-	pages := make([]pdfPage, doc.NumPages())
-	for i := range pages {
-		pages[i] = extractPage(doc, i+1)
-	}
-	return pages, nil
-}
-
 // extractPage pulls MediaBox, positioned text runs, and image count from a
 // single 1-indexed page via pdfdoc.Document. On per-page extraction failure it
 // returns a zero-valued pdfPage with the default US Letter MediaBox so a
