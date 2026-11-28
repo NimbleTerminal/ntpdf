@@ -107,14 +107,14 @@ const (
 	FeatureAcroForm        Feature = "acroform"
 	FeatureJBIG2           Feature = "jbig2"
 	FeatureJPX             Feature = "jpx"
+	FeatureOptionalContent Feature = "optional-content"
 
 	// Permanently out-of-scope / declined by design (Stage 0).
-	FeatureJavaScript      Feature = "javascript"
-	FeatureXFA             Feature = "xfa"
-	FeatureMultimedia      Feature = "multimedia"
-	FeatureAnnot3D         Feature = "annot-3d"
-	FeatureLaunchAction    Feature = "launch-action"
-	FeatureOptionalContent Feature = "optional-content"
+	FeatureJavaScript   Feature = "javascript"
+	FeatureXFA          Feature = "xfa"
+	FeatureMultimedia   Feature = "multimedia"
+	FeatureAnnot3D      Feature = "annot-3d"
+	FeatureLaunchAction Feature = "launch-action"
 
 	// Fallback sentinel when an unrecognised filter, operator, or stub is met.
 	FeatureUnknownOperator Feature = "unknown-operator"
@@ -272,7 +272,7 @@ var (
 		{FeatureMultimedia, 0, "ISO 32000-2 §13", GateForbidden, StatusPermanentlyDeclined, true, "Embedded Sound, Movie, or RichMedia annotations"},
 		{FeatureAnnot3D, 0, "ISO 32000-2 §13.6", GateForbidden, StatusPermanentlyDeclined, true, "3D annotations (U3D / PRC)"},
 		{FeatureLaunchAction, 0, "ISO 32000-2 §12.6.4.5", GateForbidden, StatusPermanentlyDeclined, false, "External application Launch actions"},
-		{FeatureOptionalContent, 0, "ISO 32000-2 §8.11", GateForbidden, StatusDeclined, true, "Optional content groups (OCG / layers)"},
+		{FeatureOptionalContent, 2, "ISO 32000-2 §8.11", GateVector, StatusSupported, true, "Optional content groups (OCG / layers)"},
 
 		// Unrecognised constructs
 		{FeatureUnknownOperator, 0, "ISO 32000-2 §8.2", GateForbidden, StatusDeclined, true, "Unrecognised content-stream operator"},

@@ -1,0 +1,895 @@
+{
+  "pdfium_version": "pdfium-8111-v4",
+  "structure": {
+    "version": "",
+    "page_count": 4,
+    "info": {},
+    "pages": [
+      {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      {
+        "page_num": 2,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      {
+        "page_num": 3,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      {
+        "page_num": 4,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      }
+    ]
+  },
+  "pages": [
+    {
+      "page_num": 1,
+      "page_info": {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      "text": ""
+    },
+    {
+      "page_num": 2,
+      "page_info": {
+        "page_num": 2,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      "text": "Federal Communications Commission DA 05-1311 \n2 \n4. Accordingly, we seek comment on the proposed amendment of the FM Table of \nAllotments, Section 73.202(b),3\n as follows: \n Community Present Proposed\n \n Tenino, Washington --- 229C3 \n \n 5. The Commission’s authority to institute rule making proceedings, showings required, cut-off \nprocedures, and filing requirements are contained in the attached Appendix and are incorporated by reference \nherein. In particular, we note that a showing of continuing interest is required in paragraph 2 of the Appendix \nbefore a channel will be allotted. \n6. Pursuant to Sections 1.415 and 1.419,4\n interested parties may file comments on or before \nJune 27, 2005, and reply comments on or before July 12, 2005, and are advised to read the Appendix for \nthe proper procedures. Comments should be filed with the Federal Communications Commission, Office \nof the Secretary, 445 Twelfth Street, SW, TW-A325, Washington, D.C. 20554. Additionally, a copy of \nsuch comments should be served on Petitioner, as follows: \n Dr. Sandra L. Woodruff \n 2708 Hampton Ct. SE \n Olympia, WA 98501 \n \n 7. Parties must file an original and four copies of each filing. Filings can be sent by hand or \nmessenger delivery, by commercial overnight courier, or by first-class or overnight U.S. Postal Service \nmail (although we continue to experience delays in receiving U.S. Postal Service mail). The \nCommission’s contractor, Natek, Inc., will receive hand-delivered or messenger-delivered paper filings \nfor the Commission’s Secretary at 236 Massachusetts Avenue, N.E., Suite 110, Washington, D.C. 20002. \nThe filing hours at this location are 8:00 a.m. to 7:00 p.m. All hand deliveries must be held together with \nrubber bands or fasteners. Any envelopes must be disposed of before entering the building. Commercial \novernight mail (other than U.S. Postal Service Express Mail or Priority Mail) must be sent to 9300 East \nHampton Drive, Capitol Heights, MD 20743. U.S. Postal Service first-class mail, Express Mail, and \nPriority Mail should be addressed to 445 12th Street, SW, Washington, D.C. 20554. All filings must be \naddressed to Marlene H. Dortch, Secretary, Federal Communications Commission, Office of the \nSecretary. Any filing that is not addressed to the Office of the Secretary will be treated as filed on \nthe day it is received in the Office of the Secretary. See 47 C.F.R. Section 1.7. Accordingly, failure \nto follow the specified requirements may result in the treatment of a filing as untimely. \n 8. The Commission has determined that the relevant provisions of the Regulatory Flexibility \nAct of 1980 do not apply to a rule making proceeding to amend the FM Table of Allotments, Section \n73.202(b).5\n This document does not contain proposed information collection requirements subject to the \nPaperwork Reduction Act of 1995, Public Law 104-13. In addition, therefore, it does not contain any \nproposed information collection burden “for small business concerns with fewer than 25 employees,” \n \n3\n 47 C.F.R. § 73.202(b). \n4\n 47 C.F.R. §§ 1.415 and 1.419. \n5 See Certification that Section 603 and 604 of the Regulatory Flexibility Act Do Not Apply to Rule Making to \nAmend Sections §§ 73.202(b), 73.504 and 73.606(b) of the Commission’s Rules, 46 FR 11549 (Feb. 9, 1981).",
+      "text_boxes": [
+        {
+          "text": "Federal Communications Commission DA 05-1311",
+          "rect": {
+            "x0": 72,
+            "y0": 745.6023559570312,
+            "x1": 542.7279052734375,
+            "y1": 753.3871459960938
+          }
+        },
+        {
+          "text": "2",
+          "rect": {
+            "x0": 303.5693054199219,
+            "y0": 38.52001953125,
+            "x1": 311.5045471191406,
+            "y1": 45.942501068115234
+          }
+        },
+        {
+          "text": "4.",
+          "rect": {
+            "x0": 108.13175964355469,
+            "y0": 707.8302001953125,
+            "x1": 115.38734436035156,
+            "y1": 715.3624877929688
+          }
+        },
+        {
+          "text": "Accordingly, we seek comment on the pr",
+          "rect": {
+            "x0": 144.16372680664062,
+            "y0": 705.557373046875,
+            "x1": 346.6361083984375,
+            "y1": 715.4393310546875
+          }
+        },
+        {
+          "text": "oposed amendment of the FM Table of",
+          "rect": {
+            "x0": 346.81719970703125,
+            "y0": 705.5682983398438,
+            "x1": 542.7354736328125,
+            "y1": 715.4393310546875
+          }
+        },
+        {
+          "text": "Allotments, Section 73.202(b),",
+          "rect": {
+            "x0": 72.16349029541016,
+            "y0": 693.3475952148438,
+            "x1": 204.4110107421875,
+            "y1": 702.7794189453125
+          }
+        },
+        {
+          "text": "3",
+          "rect": {
+            "x0": 205.26187133789062,
+            "y0": 700.1687622070312,
+            "x1": 207.98562622070312,
+            "y1": 705.0055541992188
+          }
+        },
+        {
+          "text": "as follows:",
+          "rect": {
+            "x0": 208.5,
+            "y0": 695.1372680664062,
+            "x1": 260.69451904296875,
+            "y1": 702.7793579101562
+          }
+        },
+        {
+          "text": "Community",
+          "rect": {
+            "x0": 71.99993896484375,
+            "y0": 667.5775146484375,
+            "x1": 157.85147094726562,
+            "y1": 677.45947265625
+          }
+        },
+        {
+          "text": "Present",
+          "rect": {
+            "x0": 158.10000610351562,
+            "y0": 669.8612060546875,
+            "x1": 415.5404052734375,
+            "y1": 677.228759765625
+          }
+        },
+        {
+          "text": "t Proposed",
+          "rect": {
+            "x0": 415.5,
+            "y0": 667.5883178710938,
+            "x1": 508.038330078125,
+            "y1": 677.4593505859375
+          }
+        },
+        {
+          "text": "Tenino, Washington --- 229C3",
+          "rect": {
+            "x0": 108.18730163574219,
+            "y0": 642.2574462890625,
+            "x1": 499.5232849121094,
+            "y1": 652.1394653320312
+          }
+        },
+        {
+          "text": "5. The Commission’s authority to institute rule",
+          "rect": {
+            "x0": 72.00051879882812,
+            "y0": 616.998046875,
+            "x1": 332.4582214355469,
+            "y1": 626.8800048828125
+          }
+        },
+        {
+          "text": "making proceedings, showings required, cut-off",
+          "rect": {
+            "x0": 332.64044189453125,
+            "y0": 616.998046875,
+            "x1": 541.9476928710938,
+            "y1": 626.8800048828125
+          }
+        },
+        {
+          "text": "procedures, and filing requirements are",
+          "rect": {
+            "x0": 72.055419921875,
+            "y0": 604.3380126953125,
+            "x1": 241.3978271484375,
+            "y1": 614.2200317382812
+          }
+        },
+        {
+          "text": "contained in the attached Appendix and are incorporated by reference",
+          "rect": {
+            "x0": 241.59536743164062,
+            "y0": 604.3380126953125,
+            "x1": 540.12744140625,
+            "y1": 614.2200317382812
+          }
+        },
+        {
+          "text": "herein. In particular, we note that a showing of continui",
+          "rect": {
+            "x0": 72.0993423461914,
+            "y0": 591.6781005859375,
+            "x1": 310.6651611328125,
+            "y1": 601.5601196289062
+          }
+        },
+        {
+          "text": "ng interest is required in paragraph 2 of the Appendix",
+          "rect": {
+            "x0": 310.9165344238281,
+            "y0": 591.6781005859375,
+            "x1": 541.4866943359375,
+            "y1": 601.5601196289062
+          }
+        },
+        {
+          "text": "before a channel will be allotted.",
+          "rect": {
+            "x0": 72.03346252441406,
+            "y0": 581.258056640625,
+            "x1": 213.72811889648438,
+            "y1": 588.900146484375
+          }
+        },
+        {
+          "text": "6. Pursuant to Sections 1.415 and 1.419,",
+          "rect": {
+            "x0": 108.4837646484375,
+            "y0": 554.6041870117188,
+            "x1": 311.65765380859375,
+            "y1": 563.6406860351562
+          }
+        },
+        {
+          "text": "4",
+          "rect": {
+            "x0": 312.26422119140625,
+            "y0": 561.1199951171875,
+            "x1": 315.4934387207031,
+            "y1": 565.8655395507812
+          }
+        },
+        {
+          "text": "interested parties may file comments on or before",
+          "rect": {
+            "x0": 315.7200012207031,
+            "y0": 553.75732421875,
+            "x1": 542.798583984375,
+            "y1": 563.6393432617188
+          }
+        },
+        {
+          "text": "June 27, 2005, and reply comments on or before July",
+          "rect": {
+            "x0": 72.11006164550781,
+            "y0": 541.097412109375,
+            "x1": 312.4403076171875,
+            "y1": 550.9794311523438
+          }
+        },
+        {
+          "text": "12, 2005, and are advised to read the Appendix for",
+          "rect": {
+            "x0": 313.99945068359375,
+            "y0": 541.1083984375,
+            "x1": 542.7711181640625,
+            "y1": 550.9794311523438
+          }
+        },
+        {
+          "text": "the proper procedures. Comments should be filed w",
+          "rect": {
+            "x0": 72.14299774169922,
+            "y0": 528.4484252929688,
+            "x1": 304.7927551269531,
+            "y1": 538.3194580078125
+          }
+        },
+        {
+          "text": "ith the Federal Communications Commission, Office",
+          "rect": {
+            "x0": 305.2758483886719,
+            "y0": 529.282958984375,
+            "x1": 542.728271484375,
+            "y1": 538.3194580078125
+          }
+        },
+        {
+          "text": "of the Secretary, 445 Twelfth Street, SW, TW-A325, Washington, D.C. 20554. Additionally, a copy of",
+          "rect": {
+            "x0": 72.31867980957031,
+            "y0": 515.777587890625,
+            "x1": 542.8673095703125,
+            "y1": 525.6595458984375
+          }
+        },
+        {
+          "text": "such comments should be served",
+          "rect": {
+            "x0": 72.56024169921875,
+            "y0": 505.41790771484375,
+            "x1": 212.36752319335938,
+            "y1": 513.0599975585938
+          }
+        },
+        {
+          "text": "d on Petitioner, as follows:",
+          "rect": {
+            "x0": 212.28073120117188,
+            "y0": 504.0234375,
+            "x1": 323.646484375,
+            "y1": 513.0599975585938
+          }
+        },
+        {
+          "text": "Dr. Sandra L. Woodruff",
+          "rect": {
+            "x0": 72.00022888183594,
+            "y0": 480.0980529785156,
+            "x1": 249.43479919433594,
+            "y1": 487.7401123046875
+          }
+        },
+        {
+          "text": "2708 Hampton Ct. SE",
+          "rect": {
+            "x0": 72.00022888183594,
+            "y0": 465.2091369628906,
+            "x1": 241.02090454101562,
+            "y1": 475.0032958984375
+          }
+        },
+        {
+          "text": "Olympia, WA 98501",
+          "rect": {
+            "x0": 72.00022888183594,
+            "y0": 452.5382385253906,
+            "x1": 236.63551330566406,
+            "y1": 462.42022705078125
+          }
+        },
+        {
+          "text": "7. Parties must file an original and four copi",
+          "rect": {
+            "x0": 72.00022888183594,
+            "y0": 427.27874755859375,
+            "x1": 327.55975341796875,
+            "y1": 437.1607360839844
+          }
+        },
+        {
+          "text": "es of each filing. Filings can be sent by hand or",
+          "rect": {
+            "x0": 328.1142272949219,
+            "y0": 427.27874755859375,
+            "x1": 542.7578125,
+            "y1": 437.1607360839844
+          }
+        },
+        {
+          "text": "messenger delivery, by commercial overnight courier, or by first-class or overnight U.S. Postal Service",
+          "rect": {
+            "x0": 72.17591094970703,
+            "y0": 414.6188049316406,
+            "x1": 542.7285766601562,
+            "y1": 424.50079345703125
+          }
+        },
+        {
+          "text": "mail (although we continue to experience delays in",
+          "rect": {
+            "x0": 72.17591094970703,
+            "y0": 401.9588623046875,
+            "x1": 326.74267578125,
+            "y1": 411.8408508300781
+          }
+        },
+        {
+          "text": "receiving U.S. Postal Service mail). The",
+          "rect": {
+            "x0": 326.88006591796875,
+            "y0": 401.9588623046875,
+            "x1": 542.830322265625,
+            "y1": 411.8408508300781
+          }
+        },
+        {
+          "text": "Commission’s contractor, Natek, Inc., will receive ha",
+          "rect": {
+            "x0": 72.30767059326172,
+            "y0": 390.1443786621094,
+            "x1": 315.275390625,
+            "y1": 399.180908203125
+          }
+        },
+        {
+          "text": "nd-delivered or messenger-delivered paper filings",
+          "rect": {
+            "x0": 315.47625732421875,
+            "y0": 389.2989196777344,
+            "x1": 542.767822265625,
+            "y1": 399.180908203125
+          }
+        },
+        {
+          "text": "for the Commission’s Secretary at 236 Massachusetts",
+          "rect": {
+            "x0": 72.2198257446289,
+            "y0": 376.63897705078125,
+            "x1": 312.58843994140625,
+            "y1": 386.5209655761719
+          }
+        },
+        {
+          "text": "Avenue, N.E., Suite 110, Washington, D.C. 20002.",
+          "rect": {
+            "x0": 313.0650329589844,
+            "y0": 376.63897705078125,
+            "x1": 542.6974487304688,
+            "y1": 386.5209655761719
+          }
+        },
+        {
+          "text": "The filing hours at this location are 8:00 a.m. to 7:00 p.",
+          "rect": {
+            "x0": 72.1868896484375,
+            "y0": 364.0394592285156,
+            "x1": 316.7861328125,
+            "y1": 373.92144775390625
+          }
+        },
+        {
+          "text": "m. All hand deliveries must be held together with",
+          "rect": {
+            "x0": 317.6964111328125,
+            "y0": 364.0394592285156,
+            "x1": 542.7744140625,
+            "y1": 373.92144775390625
+          }
+        },
+        {
+          "text": "rubber bands or fasteners. Any envelopes must be di",
+          "rect": {
+            "x0": 72.05513000488281,
+            "y0": 351.3794860839844,
+            "x1": 307.8199462890625,
+            "y1": 361.261474609375
+          }
+        },
+        {
+          "text": "sposed of before entering the building. Commercial",
+          "rect": {
+            "x0": 308.72021484375,
+            "y0": 351.3794860839844,
+            "x1": 542.7874145507812,
+            "y1": 361.261474609375
+          }
+        },
+        {
+          "text": "overnight mail (other than U.S. Postal Service Expr",
+          "rect": {
+            "x0": 72.31864929199219,
+            "y0": 338.7195739746094,
+            "x1": 304.44677734375,
+            "y1": 348.6015625
+          }
+        },
+        {
+          "text": "ess Mail or Priority Mail) must be sent to 9300 East",
+          "rect": {
+            "x0": 304.65435791015625,
+            "y0": 338.7195739746094,
+            "x1": 542.7271728515625,
+            "y1": 348.6015625
+          }
+        },
+        {
+          "text": "Hampton Drive, Capitol Heights, MD 20743. U.S. Po",
+          "rect": {
+            "x0": 72.20884704589844,
+            "y0": 326.0596008300781,
+            "x1": 325.02655029296875,
+            "y1": 335.94158935546875
+          }
+        },
+        {
+          "text": "stal Service first-class mail, Express Mail, and",
+          "rect": {
+            "x0": 325.9401550292969,
+            "y0": 326.0705871582031,
+            "x1": 542.786376953125,
+            "y1": 335.94158935546875
+          }
+        },
+        {
+          "text": "Priority Mail should be addressed to 445 12",
+          "rect": {
+            "x0": 72.17591094970703,
+            "y0": 313.3996887207031,
+            "x1": 268.9869384765625,
+            "y1": 323.28167724609375
+          }
+        },
+        {
+          "text": "th",
+          "rect": {
+            "x0": 269.3112487792969,
+            "y0": 320.69683837890625,
+            "x1": 274.56011962890625,
+            "y1": 325.5546569824219
+          }
+        },
+        {
+          "text": "Street, SW, Washington, D.C. 20554.",
+          "rect": {
+            "x0": 274.67999267578125,
+            "y0": 313.3973388671875,
+            "x1": 448.94683837890625,
+            "y1": 323.2793273925781
+          }
+        },
+        {
+          "text": "All filings must be",
+          "rect": {
+            "x0": 452.97869873046875,
+            "y0": 313.52911376953125,
+            "x1": 542.7511596679688,
+            "y1": 323.3671875
+          }
+        },
+        {
+          "text": "addressed to Marlene H. Dortch, Secretary, Fe",
+          "rect": {
+            "x0": 72.2746810913086,
+            "y0": 300.8197326660156,
+            "x1": 300.2250061035156,
+            "y1": 310.6578369140625
+          }
+        },
+        {
+          "text": "deral Communications Commission, Office of the",
+          "rect": {
+            "x0": 300.6949157714844,
+            "y0": 301.09423828125,
+            "x1": 542.7247924804688,
+            "y1": 310.6468505859375
+          }
+        },
+        {
+          "text": "Secretary. Any filing that is not addressed to the O",
+          "rect": {
+            "x0": 72.38448333740234,
+            "y0": 288.209228515625,
+            "x1": 317.18585205078125,
+            "y1": 298.05828857421875
+          }
+        },
+        {
+          "text": "ffice of the Secretary will be treated as filed on",
+          "rect": {
+            "x0": 317.67437744140625,
+            "y0": 288.2201843261719,
+            "x1": 542.8006591796875,
+            "y1": 298.05828857421875
+          }
+        },
+        {
+          "text": "the day it is received in the Office of the Secretary.",
+          "rect": {
+            "x0": 72.21977996826172,
+            "y0": 275.56024169921875,
+            "x1": 315.1226501464844,
+            "y1": 285.3983459472656
+          }
+        },
+        {
+          "text": "See",
+          "rect": {
+            "x0": 318.6219482421875,
+            "y0": 277.613525390625,
+            "x1": 333.95001220703125,
+            "y1": 285.32147216796875
+          }
+        },
+        {
+          "text": "47 C.F.R. Section 1.7. Accordingly, failure",
+          "rect": {
+            "x0": 334.4397277832031,
+            "y0": 275.5492858886719,
+            "x1": 542.77099609375,
+            "y1": 285.3983459472656
+          }
+        },
+        {
+          "text": "to follow the specified requirements may result",
+          "rect": {
+            "x0": 72.21977996826172,
+            "y0": 262.83990478515625,
+            "x1": 291.9845275878906,
+            "y1": 272.6670227050781
+          }
+        },
+        {
+          "text": "t in the treatment of a filing as untimely.",
+          "rect": {
+            "x0": 291.9603271484375,
+            "y0": 262.8289489746094,
+            "x1": 480.2234191894531,
+            "y1": 272.6670227050781
+          }
+        },
+        {
+          "text": "8. The Commission has determined that the re",
+          "rect": {
+            "x0": 72.00018310546875,
+            "y0": 241.41683959960938,
+            "x1": 335.7989807128906,
+            "y1": 249.05892944335938
+          }
+        },
+        {
+          "text": "levant provisions of the Regulatory Flexibility",
+          "rect": {
+            "x0": 336.2086181640625,
+            "y0": 239.1769256591797,
+            "x1": 542.7742309570312,
+            "y1": 249.05892944335938
+          }
+        },
+        {
+          "text": "Act of 1980 do not apply to a rule making proceedi",
+          "rect": {
+            "x0": 72.16488647460938,
+            "y0": 226.51699829101562,
+            "x1": 310.3045654296875,
+            "y1": 236.3990020751953
+          }
+        },
+        {
+          "text": "ng to amend the FM Table of Allotments, Section",
+          "rect": {
+            "x0": 310.6757507324219,
+            "y0": 226.51699829101562,
+            "x1": 542.7215576171875,
+            "y1": 236.3990020751953
+          }
+        },
+        {
+          "text": "73.202(b).",
+          "rect": {
+            "x0": 72.21977996826172,
+            "y0": 214.30723571777344,
+            "x1": 117.12248229980469,
+            "y1": 223.7390594482422
+          }
+        },
+        {
+          "text": "5",
+          "rect": {
+            "x0": 118.06463623046875,
+            "y0": 221.1287384033203,
+            "x1": 120.91475677490234,
+            "y1": 225.9795684814453
+          }
+        },
+        {
+          "text": "This document does not contain proposed information collection requirements subject to the",
+          "rect": {
+            "x0": 121.37999725341797,
+            "y0": 213.85743713378906,
+            "x1": 542.8244018554688,
+            "y1": 223.73944091796875
+          }
+        },
+        {
+          "text": "Paperwork Reduction Act of 1995, Pub",
+          "rect": {
+            "x0": 72.17533111572266,
+            "y0": 201.20848083496094,
+            "x1": 250.46739196777344,
+            "y1": 211.07949829101562
+          }
+        },
+        {
+          "text": "lic Law 104-13. In addition, therefore, it does not contain any",
+          "rect": {
+            "x0": 251.0087890625,
+            "y0": 201.19749450683594,
+            "x1": 542.7867431640625,
+            "y1": 211.07949829101562
+          }
+        },
+        {
+          "text": "proposed information collection burde",
+          "rect": {
+            "x0": 72.05455017089844,
+            "y0": 188.5485382080078,
+            "x1": 240.7919464111328,
+            "y1": 198.4195556640625
+          }
+        },
+        {
+          "text": "n “for small business concerns with fewer than 25 employees,”",
+          "rect": {
+            "x0": 241.0751495361328,
+            "y0": 188.5375518798828,
+            "x1": 520.9267578125,
+            "y1": 198.4195556640625
+          }
+        },
+        {
+          "text": "3",
+          "rect": {
+            "x0": 72.27864074707031,
+            "y0": 124.89575958251953,
+            "x1": 74.79287719726562,
+            "y1": 129.36048889160156
+          }
+        },
+        {
+          "text": "47 C.F.R. § 73.202(b).",
+          "rect": {
+            "x0": 75.23999786376953,
+            "y0": 118.71648406982422,
+            "x1": 170.87789916992188,
+            "y1": 127.32366180419922
+          }
+        },
+        {
+          "text": "4",
+          "rect": {
+            "x0": 72.0777587890625,
+            "y0": 107.46009826660156,
+            "x1": 75.05856323242188,
+            "y1": 111.840576171875
+          }
+        },
+        {
+          "text": "47 C.F.R. §§ 1.415 and 1.419.",
+          "rect": {
+            "x0": 75.23999786376953,
+            "y0": 101.4871597290039,
+            "x1": 201.05313110351562,
+            "y1": 109.80375671386719
+          }
+        },
+        {
+          "text": "5",
+          "rect": {
+            "x0": 72.20735931396484,
+            "y0": 89.85575866699219,
+            "x1": 74.83824157714844,
+            "y1": 94.33344268798828
+          }
+        },
+        {
+          "text": "See Certification that Section 603 and 604 of the Regulatory Flexibility Act Do Not Apply to Rule Making to",
+          "rect": {
+            "x0": 79.43036651611328,
+            "y0": 83.37588500976562,
+            "x1": 542.59765625,
+            "y1": 92.313720703125
+          }
+        },
+        {
+          "text": "Amend Sections §§ 73.202(b), 73.504 and 73.606(b) of the Commission’s Rules",
+          "rect": {
+            "x0": 71.49852752685547,
+            "y0": 71.91600799560547,
+            "x1": 390.05462646484375,
+            "y1": 80.85384368896484
+          }
+        },
+        {
+          "text": ", 46 FR 11549 (Feb. 9, 1981).",
+          "rect": {
+            "x0": 390.8609924316406,
+            "y0": 72.21660614013672,
+            "x1": 508.55291748046875,
+            "y1": 80.82378387451172
+          }
+        }
+      ]
+    },
+    {
+      "page_num": 3,
+      "page_info": {
+        "page_num": 3,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      "text": ""
+    },
+    {
+      "page_num": 4,
+      "page_info": {
+        "page_num": 4,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      "text": ""
+    }
+  ]
+}

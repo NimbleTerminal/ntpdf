@@ -37,7 +37,7 @@ func withLimits(inner RendererFactory, limits Limits) RendererFactory {
 
 // limitedRenderer enforces per-call DPI clamping. MaxRenderPixels is
 // best handled inside the concrete renderer (it needs page dimensions),
-// so this wrapper only clamps DPI; the pdfium renderer additionally
+// so this wrapper only clamps DPI; the default native renderer additionally
 // applies the pixel-budget check internally.
 type limitedRenderer struct {
 	inner  Renderer

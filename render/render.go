@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Neomantra Corp
 // SPDX-License-Identifier: MIT
 
-// Package render provides unified PDF page rendering across three selectable
-// engines:
+// Package render provides profile-gated, pure-Go PDF page rendering and
+// OS-confined worker execution:
 //
-//   - EnginePDFium ("pdfium"): existing PDFium renderer (still the default).
 //   - EngineNative ("native"): pure-Go display-list renderer that declines
 //     unsupported or profile-disallowed features cleanly instead of misrendering.
-//   - EngineAuto ("auto"): tries EngineNative first and falls back to
-//     EnginePDFium on DeclinedError when Profile.AllowPDFiumFallback is true.
+//   - EngineAuto ("auto"): alias selecting EngineNative by default.
 //
-// Every Result explicitly records which Engine drew the page.
+// Every Result explicitly records Engine provenance, any DeclinedError, and any
+// GateRepair audit entries performed.
 package render
 
 import (
@@ -34,7 +33,6 @@ import (
 type Engine string
 
 const (
-	EnginePDFium Engine = "pdfium"
 	EngineNative Engine = "native"
 	EngineAuto   Engine = "auto"
 )
@@ -60,8 +58,7 @@ func (o Options) effectiveBackground() color.RGBA {
 }
 
 // Result holds the rendered bitmap alongside provenance metadata stating which
-// Engine produced it, whether native declined prior to fallback, and any
-// Stage-7 repairs performed.
+// Engine produced it, whether native declined, and any GateRepair audit entries.
 type Result struct {
 	Image    *image.RGBA           `json:"-"`
 	Engine   Engine                `json:"engine"`
@@ -84,13 +81,11 @@ type NativeInspector interface {
 	DisplayList(ctx context.Context, pageNum int) (displaylist.Page, error)
 }
 
-// Open opens data using the requested Engine ("pdfium", "native", or "auto")
-// under profile. An empty engine defaults to EnginePDFium.
+// Open opens data using the requested Engine ("native" or "auto") under profile.
+// An empty engine defaults to EngineNative.
 func Open(engine Engine, name string, data []byte, profile native.Profile) (Renderer, error) {
 	switch engine {
-	case "", EnginePDFium:
-		return OpenPDFium(name, data, profile)
-	case EngineNative:
+	case "", EngineNative:
 		return OpenNative(name, data, profile)
 	case EngineAuto:
 		return OpenAuto(name, data, profile)
@@ -99,8 +94,14 @@ func Open(engine Engine, name string, data []byte, profile native.Profile) (Rend
 	}
 }
 
+// OpenAuto opens the pure-Go native renderer under profile,additionally
+// enforcing RefuseActiveContent upfront when enabled on profile.
+func OpenAuto(name string, data []byte, profile native.Profile) (Renderer, error) {
+	return OpenNative(name, data, profile)
+}
+
 // Factory adapts Open into an ntpdf.RendererFactory so existing ntpdf.Model
-// callers can opt into EngineNative or EngineAuto without API changes.
+// callers can supply custom native.Profile policies without API changes.
 func Factory(engine Engine, profile native.Profile) ntpdf.RendererFactory {
 	return func(name string, data []byte) (ntpdf.Renderer, error) {
 		r, err := Open(engine, name, data, profile)
@@ -141,9 +142,8 @@ type nativeRenderer struct {
 
 // OpenNative opens a pure-Go native renderer. If the document requires an
 // unsupported or profile-disallowed feature at open time, OpenNative records
-// the DeclinedError so RenderPage surfaces it per page (and OpenAuto can
-// decide whether fallback is permitted). Hard syntax errors in strict mode
-// return an error immediately.
+// the DeclinedError so RenderPage surfaces it per page. Hard syntax errors in
+// strict mode return an error immediately.
 func OpenNative(name string, data []byte, profile native.Profile) (renderer Renderer, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -172,6 +172,14 @@ func OpenNative(name string, data []byte, profile native.Profile) (renderer Rend
 			return &nativeRenderer{name: name, data: data, profile: profile, inv: inv, openDec: dec}, nil
 		}
 		return nil, invErr
+	}
+	if profile.RefuseActiveContent && inv != nil {
+		for _, u := range inv.Document {
+			if info, ok := native.Lookup(u.Feature); ok && info.Gate == native.GateForbidden {
+				dec := native.Decline("active content refused by profile", u.Feature)
+				return &nativeRenderer{name: name, data: data, profile: profile, inv: inv, openDec: dec}, nil
+			}
+		}
 	}
 
 	d, docErr := doc.Open(ctx, data, profile)
@@ -271,85 +279,8 @@ func rasterizeDisplayList(ctx context.Context, dl displaylist.Page, opts Options
 	return raster.RenderPage(ctx, dl, opts.effectiveDPI(), opts.effectiveBackground(), budget)
 }
 
-// autoRenderer tries native first and falls back to pdfium on DeclinedError
-// when permitted by profile.AllowPDFiumFallback (and not blocked by RefuseActiveContent).
-type autoRenderer struct {
-	name     string
-	data     []byte
-	profile  native.Profile
-	nativeR  Renderer
-	nativeEr error
-	pdfiumR  Renderer
-}
-
-// OpenAuto opens an auto-selecting renderer (native first, pdfium on allowed decline).
-func OpenAuto(name string, data []byte, profile native.Profile) (Renderer, error) {
-	nr, nerr := OpenNative(name, data, profile)
-	if nerr != nil && !profile.AllowPDFiumFallback {
-		return nil, nerr
-	}
-	return &autoRenderer{
-		name:     name,
-		data:     data,
-		profile:  profile,
-		nativeR:  nr,
-		nativeEr: nerr,
-	}, nil
-}
-
-func (a *autoRenderer) RenderPage(ctx context.Context, pageNum int, opts Options) (Result, error) {
-	var declined *native.DeclinedError
-	if a.nativeR != nil {
-		res, err := a.nativeR.RenderPage(ctx, pageNum, opts)
-		if err == nil {
-			return res, nil
-		}
-		if !errors.As(err, &declined) {
-			return res, err
-		}
-	} else if a.nativeEr != nil {
-		if !errors.As(a.nativeEr, &declined) {
-			return Result{Engine: EngineNative}, a.nativeEr
-		}
-	}
-
-	if !a.profile.AllowPDFiumFallback {
-		return Result{Engine: EngineNative, Declined: declined}, declined
-	}
-	if a.profile.RefuseActiveContent && declined != nil {
-		for _, f := range declined.Features {
-			if info, ok := native.Lookup(f); ok && info.Gate == native.GateForbidden {
-				return Result{Engine: EngineNative, Declined: declined}, declined
-			}
-		}
-	}
-
-	if a.pdfiumR == nil {
-		pr, err := OpenPDFium(a.name, a.data, a.profile)
-		if err != nil {
-			return Result{Engine: EnginePDFium, Declined: declined}, err
-		}
-		a.pdfiumR = pr
-	}
-	res, err := a.pdfiumR.RenderPage(ctx, pageNum, opts)
-	res.Declined = declined
-	return res, err
-}
-
-func (a *autoRenderer) Close() error {
-	var err1, err2 error
-	if a.nativeR != nil {
-		err1 = a.nativeR.Close()
-	}
-	if a.pdfiumR != nil {
-		err2 = a.pdfiumR.Close()
-	}
-	return errors.Join(err1, err2)
-}
-
 // CompositeOverBackground composites src onto a solid bg *image.RGBA buffer so
-// transparent pixels (such as PDFium's FPDFPage_HasTransparency 0x00000000
-// straight-alpha FPDFBitmap_BGRA output) resolve deterministically against bg.
+// any transparent backdrop pixels resolve deterministically against bg.
 func CompositeOverBackground(src image.Image, bg color.RGBA) *image.RGBA {
 	if src == nil {
 		return nil
@@ -369,9 +300,6 @@ func CompositeOverBackground(src image.Image, bg color.RGBA) *image.RGBA {
 			copy(dst.Pix, rgba.Pix)
 			return dst
 		}
-		// go-pdfium copies PDFium's straight (unpremultiplied) FPDFBitmap_BGRA
-		// bytes into *image.RGBA; composite using straight source alpha so R>A
-		// pixels never overflow uint16 in image/draw.
 		bgR, bgG, bgB := uint32(bg.R), uint32(bg.G), uint32(bg.B)
 		for y := 0; y < h; y++ {
 			sRow := (y + b.Min.Y - rgba.Rect.Min.Y) * rgba.Stride

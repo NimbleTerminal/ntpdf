@@ -122,12 +122,11 @@ func (b Budget) LimitInflatedBytes() int64 {
 	return b.MaxInflatedBytes
 }
 
-// Profile expresses capability gates, fallback rules, and resource budgets
+// Profile expresses capability gates, active-content refusal, and resource budgets
 // following the same closed-by-default value semantics as ntbrowser/profile and
 // ntmediabox/ntconfine policies:
 //
-//   - The zero Profile has every gate closed (AllowPDFiumFallback = false,
-//     Repair = false, Gates = empty, RefusedOnPresence = empty).
+//   - The zero Profile has every gate closed (Repair = false, Gates = empty).
 //   - Built-in presets ("locked", "safe", "strict", "default") open explicit
 //     sets of Gate capabilities.
 //   - Individual features can be explicitly denied via DenyFeatures or allowed
@@ -135,26 +134,24 @@ func (b Budget) LimitInflatedBytes() int64 {
 //   - Permanently declined features (GateForbidden: JavaScript, XFA, Launch,
 //     3D, Multimedia, PubKey crypt) are ALWAYS refused regardless of Profile.
 type Profile struct {
-	Name                string          `json:"name,omitempty"`
-	AllowPDFiumFallback bool            `json:"allow-pdfium-fallback,omitempty"`
-	RefuseActiveContent bool            `json:"refuse-active-content,omitempty"` // Decline entire document if JavaScript/Launch/XFA is present even as an unused catalog action
-	Gates               map[Gate]bool   `json:"gates,omitempty"`
-	AllowFeatures       []Feature       `json:"allow-features,omitempty"`
-	DenyFeatures        []Feature       `json:"deny-features,omitempty"`
-	Budget              Budget          `json:"budget,omitempty"`
+	Name                string        `json:"name,omitempty"`
+	RefuseActiveContent bool          `json:"refuse-active-content,omitempty"` // Decline entire document if JavaScript/Launch/XFA is present even as an unused catalog action
+	Gates               map[Gate]bool `json:"gates,omitempty"`
+	AllowFeatures       []Feature     `json:"allow-features,omitempty"`
+	DenyFeatures        []Feature     `json:"deny-features,omitempty"`
+	Budget              Budget        `json:"budget,omitempty"`
 }
 
 // BuiltinProfile returns a named preset Profile:
-//   - "locked": core + vector + text + images (excluding heavy codecs/repair/PDFium fallback), refuses documents carrying active content (JS/Launch).
-//   - "strict": all standard rendering gates open (except repair and PDFium fallback); strict syntax only; native-only.
-//   - "safe":   same as strict, plus PDFium fallback allowed in confined workers when native declines non-forbidden features.
-//   - "default": standard rendering + repair (when Stage 7 enables it) + PDFium fallback allowed.
+//   - "locked": core + navigation + vector + text + images + color (excluding heavy codecs/repair), refuses documents carrying active content (JS/Launch/XFA).
+//   - "strict": all standard rendering gates open (except repair); strict syntax only.
+//   - "safe":   all standard rendering gates open (except repair), plus RefuseActiveContent enabled upfront.
+//   - "default": all standard rendering gates + GateRepair open for practical damaged-xref recovery.
 func BuiltinProfile(name string) (Profile, bool) {
 	switch name {
 	case "locked":
 		return Profile{
 			Name:                "locked",
-			AllowPDFiumFallback: false,
 			RefuseActiveContent: true,
 			Gates: map[Gate]bool{
 				GateCore:       true,
@@ -180,7 +177,6 @@ func BuiltinProfile(name string) (Profile, bool) {
 	case "strict":
 		return Profile{
 			Name:                "strict",
-			AllowPDFiumFallback: false,
 			RefuseActiveContent: false,
 			Gates: map[Gate]bool{
 				GateCore:         true,
@@ -202,14 +198,12 @@ func BuiltinProfile(name string) (Profile, bool) {
 	case "safe":
 		p, _ := BuiltinProfile("strict")
 		p.Name = "safe"
-		p.AllowPDFiumFallback = true
 		p.RefuseActiveContent = true
 		return p, true
 
 	case "default":
 		p, _ := BuiltinProfile("strict")
 		p.Name = "default"
-		p.AllowPDFiumFallback = true
 		p.Gates[GateRepair] = true
 		return p, true
 	}
@@ -317,12 +311,10 @@ func (p Profile) SupportsAndAllows(f Feature) bool {
 // IntersectProfiles returns the monotonic intersection of a serving/worker
 // profile and a caller-requested profile: a feature or gate is enabled only if
 // enabled in both, budgets use TighterBudget (never allowing negative values in
-// requested to disable serving caps), RefuseActiveContent is monotonic OR, and
-// AllowPDFiumFallback requires both to permit it.
+// requested to disable serving caps), and RefuseActiveContent is monotonic OR.
 func IntersectProfiles(serving, requested Profile) Profile {
 	out := Profile{
 		Name:                serving.Name,
-		AllowPDFiumFallback: serving.AllowPDFiumFallback && requested.AllowPDFiumFallback,
 		RefuseActiveContent: serving.RefuseActiveContent || requested.RefuseActiveContent,
 		Gates:               make(map[Gate]bool),
 		Budget:              TighterBudget(serving.Budget, requested.Budget),

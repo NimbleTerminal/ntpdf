@@ -13,9 +13,6 @@ import (
 
 func TestZeroProfileClosedByDefault(t *testing.T) {
 	var zero native.Profile
-	if zero.AllowPDFiumFallback {
-		t.Fatal("zero Profile must not allow PDFium fallback")
-	}
 	for _, info := range native.Registry() {
 		if zero.AllowsFeature(info.Feature) {
 			t.Fatalf("zero Profile unexpectedly allowed feature %q", info.Feature)

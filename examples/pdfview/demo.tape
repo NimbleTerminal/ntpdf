@@ -2,7 +2,7 @@
 #
 # Run via `task vhs` from the repo root. VHS renders into a non-Kitty
 # terminal emulator, so this tape captures the Glyph rendering path only —
-# the same pdfium-rasterized images you'd see in a Kitty terminal, just
+# the same pure-Go rasterized images you'd see in a Kitty terminal, just
 # displayed via half-block ANSI blocks. The 'g' toggle is included for
 # completeness but the visual change is minimal under Glyph.
 
@@ -29,7 +29,7 @@ Sleep 800ms
 Type "p"
 Sleep 800ms
 
-# Toggle to ImageMode — pdfium rasterizes the page on demand.
+# Toggle to ImageMode — ntpdf/native rasterizes the page on demand.
 Type "m"
 Sleep 2500ms
 

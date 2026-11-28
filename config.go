@@ -231,10 +231,9 @@ type Config struct {
 
 	// RendererFactory opens a PDF from bytes and returns a Renderer
 	// bound to that document. When nil the constructor uses
-	// DefaultRendererFactory, which resolves per build target:
-	// go-pdfium (wazero) on native, the @embedpdf/pdfium JS bridge on
-	// GOOS=js GOARCH=wasm, nil on GOOS=wasip1 GOARCH=wasm. When the
-	// factory returns nil ImageMode falls back to TextMode at View()
+	// DefaultRendererFactory, which runs ntpdf/native's pure-Go renderer
+	// across native OS targets, GOOS=js GOARCH=wasm, and GOOS=wasip1 GOARCH=wasm.
+	// When the factory returns nil ImageMode falls back to TextMode at View()
 	// time. Use WorkerRendererFactory for OS-confined parsing and rendering;
 	// its failures fail the load without local text parsing fallback.
 	RendererFactory RendererFactory

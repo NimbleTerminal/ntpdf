@@ -110,7 +110,7 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	rootFlag := fs.String("root", "", "repository root")
 	profileName := fs.String("profile", "strict", "profile preset (strict, safe, locked, default)")
-	cacheOnly := fs.Bool("cache-only", false, "require oracle cache hits without invoking PDFium")
+	cacheOnly := fs.Bool("cache-only", false, "require golden/cache hits (pure-Go default)")
 	updateBaseline := fs.Bool("update-baseline", false, "write passing pages to conformance/baseline.json")
 	allowRegression := fs.Bool("allow-regression", false, "permit downward baseline update (requires DECISIONS.md note)")
 	reportJSON := fs.String("json", "", "output JSON path (default conformance/report.json)")
@@ -223,7 +223,9 @@ func cmdShow(args []string) error {
 	if *noTTY {
 		out = nil
 	}
+	root, _ := findRepoRoot()
 	res, err := conformance.ShowPage(context.Background(), conformance.ShowOptions{
+		RepoRoot: root,
 		FilePath: rest[0],
 		PageNum:  pageNum,
 		DPI:      *dpi,
@@ -295,7 +297,7 @@ func cmdCalibrate(_ []string) error {
 	}
 	th := conformance.DefaultThresholds()
 	ctx := context.Background()
-	fmt.Printf("PDFium self-perturbation calibration (threshold ΔE_ok=%.3f):\n", th.PixelDeltaOKLab)
+	fmt.Printf("Native self-perturbation calibration (threshold ΔE_ok=%.3f):\n", th.PixelDeltaOKLab)
 	for _, path := range samples {
 		data, rerr := os.ReadFile(path)
 		if rerr != nil {

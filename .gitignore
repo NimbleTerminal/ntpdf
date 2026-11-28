@@ -9,7 +9,6 @@ web/wasm_exec.js
 web/booba/
 web/ghostty-web/
 web/ntwebterm/
-web/ntshim/
 web/LICENSE
 conformance/.cache/
 conformance/.corpora/

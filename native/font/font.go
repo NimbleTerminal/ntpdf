@@ -60,6 +60,7 @@ type Font struct {
 
 	// Composite (Type 0 / CIDFont) CMap, widths, and CIDToGIDMap
 	CMap            *text.CMap
+	CIDOrdering     string
 	DefaultCIDWidth float64
 	CIDWidths       map[uint32]float64
 	CIDToGID        []uint16 // Non-nil when /CIDToGIDMap is a stream
@@ -345,6 +346,22 @@ func loadType0(ctx context.Context, f *cos.File, fd cos.Dict, out *Font, profile
 	cidBase := stripSubsetTag(cidDict.NameValue("BaseFont"))
 	if cidBase == "" {
 		cidBase = stripSubsetTag(out.Ref.BaseFont)
+	}
+	if csiVal, ok := cidDict.Get("CIDSystemInfo"); ok {
+		if csir, err := f.Resolve(ctx, csiVal); err == nil {
+			if csid, ok := csir.(cos.Dict); ok {
+				if ordVal, ok := csid.Get("Ordering"); ok {
+					if ov, err := f.Resolve(ctx, ordVal); err == nil {
+						switch s := ov.(type) {
+						case cos.String:
+							out.CIDOrdering = string(s.Raw)
+						case cos.Name:
+							out.CIDOrdering = string(s)
+						}
+					}
+				}
+			}
+		}
 	}
 
 	if dwVal, ok := cidDict.Get("DW"); ok {
@@ -787,6 +804,11 @@ func (fn *Font) decodeCompositeUnit(cu text.CodeUnit) DecodedGlyph {
 		dg.Outline = extractRawCFFOutline(fn.rawCFF, gid)
 	}
 
+	if dg.Unicode == "" && fn.CIDOrdering != "" {
+		if u, ok := text.LookupAdobeCIDUnicode(fn.CIDOrdering, cid); ok {
+			dg.Unicode = u
+		}
+	}
 	if dg.Unicode == "" && cid >= 0x20 && cid <= 0x7E {
 		dg.Unicode = string(rune(cid))
 	}

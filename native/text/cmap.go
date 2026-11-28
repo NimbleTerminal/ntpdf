@@ -39,8 +39,10 @@ type CMap struct {
 	IsIdentity bool
 	CodeSpaces []CodeSpaceRange
 
-	cidChars  map[uint64]uint32 // key = (uint64(byteLen)<<32) | uint64(code)
-	cidRanges []cidRange
+	base         *CMap
+	sortedRanges bool
+	cidChars     map[uint64]uint32 // key = (uint64(byteLen)<<32) | uint64(code)
+	cidRanges    []cidRange
 
 	bfChars  map[uint64]string
 	bfRanges []bfRange
@@ -69,7 +71,7 @@ func PredefinedCMap(name string) (*CMap, bool) {
 			CodeSpaces: []CodeSpaceRange{{ByteLen: 2, Low: 0x0000, High: 0xFFFF}},
 		}, true
 	}
-	return nil, false
+	return lookupPredefinedCJKCMap(name)
 }
 
 // ParseCMap parses an embedded PostScript CMap or /ToUnicode stream.
@@ -116,9 +118,12 @@ func ParseCMap(src []byte) (*CMap, error) {
 		case "usecmap":
 			if len(prev) >= 1 && prev[len(prev)-1].Kind == cos.TokName {
 				if base, ok := PredefinedCMap(prev[len(prev)-1].Str); ok {
+					cm.base = base
 					cm.WMode = base.WMode
 					cm.IsIdentity = base.IsIdentity
-					cm.CodeSpaces = append(cm.CodeSpaces, base.CodeSpaces...)
+					if len(cm.CodeSpaces) == 0 {
+						cm.CodeSpaces = append(cm.CodeSpaces, base.CodeSpaces...)
+					}
 				}
 			}
 
@@ -331,13 +336,33 @@ func (cm *CMap) LookupCID(cu CodeUnit) (uint32, bool) {
 	if cm.IsIdentity {
 		return cu.Code, true
 	}
-	if cid, ok := cm.cidChars[cmapKey(cu.ByteLen, cu.Code)]; ok {
-		return cid, true
-	}
-	for _, r := range cm.cidRanges {
-		if r.byteLen == cu.ByteLen && cu.Code >= r.lo && cu.Code <= r.hi {
-			return r.baseCID + (cu.Code - r.lo), true
+	if cm.cidChars != nil {
+		if cid, ok := cm.cidChars[cmapKey(cu.ByteLen, cu.Code)]; ok {
+			return cid, true
 		}
+	}
+	if cm.sortedRanges {
+		lo, hi := 0, len(cm.cidRanges)-1
+		for lo <= hi {
+			mid := int(uint(lo+hi) >> 1)
+			r := cm.cidRanges[mid]
+			if cu.ByteLen < r.byteLen || (cu.ByteLen == r.byteLen && cu.Code < r.lo) {
+				hi = mid - 1
+			} else if cu.ByteLen > r.byteLen || cu.Code > r.hi {
+				lo = mid + 1
+			} else {
+				return r.baseCID + (cu.Code - r.lo), true
+			}
+		}
+	} else {
+		for _, r := range cm.cidRanges {
+			if r.byteLen == cu.ByteLen && cu.Code >= r.lo && cu.Code <= r.hi {
+				return r.baseCID + (cu.Code - r.lo), true
+			}
+		}
+	}
+	if cm.base != nil {
+		return cm.base.LookupCID(cu)
 	}
 	return 0, false
 }

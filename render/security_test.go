@@ -36,8 +36,8 @@ func TestSecurityPerimeterControls(t *testing.T) {
 
 	// 2. Closed-by-default zero Profile and DisallowUnknownFields on ParseProfile
 	var zeroProf native.Profile
-	if zeroProf.AllowsFeature(native.FeaturePathFill) || zeroProf.AllowPDFiumFallback {
-		t.Fatal("expected zero native.Profile to have all gates and fallback closed")
+	if zeroProf.AllowsFeature(native.FeaturePathFill) {
+		t.Fatal("expected zero native.Profile to have all gates closed")
 	}
 	if _, err := native.ParseProfile([]byte(`{"base":"locked","unknown-field":true}`)); err == nil {
 		t.Fatal("expected ParseProfile to reject unknown JSON fields (fail-closed)")
@@ -46,19 +46,15 @@ func TestSecurityPerimeterControls(t *testing.T) {
 		t.Fatal("expected ParseProfile to reject permanently forbidden active content")
 	}
 
-	// 3. Monotonic IntersectProfiles: untrusted request cannot widen gates, AllowFeatures, fallback, or budgets
+	// 3. Monotonic IntersectProfiles: untrusted request cannot widen gates, AllowFeatures, or budgets
 	locked, _ := native.BuiltinProfile("locked")
 	hostileReq := native.DefaultProfile()
-	hostileReq.AllowPDFiumFallback = true
 	hostileReq.RefuseActiveContent = false
 	hostileReq.AllowFeatures = []native.Feature{native.FeatureJBIG2, native.FeatureBrokenXRef}
 	hostileReq.Budget.MaxFileBytes = -1 // Attempt to disable cap
 	hostileReq.Budget.MaxPages = 999_999
 
 	inter := native.IntersectProfiles(locked, hostileReq)
-	if inter.AllowPDFiumFallback {
-		t.Fatal("IntersectProfiles allowed hostile request to enable AllowPDFiumFallback")
-	}
 	if !inter.RefuseActiveContent {
 		t.Fatal("IntersectProfiles allowed hostile request to clear RefuseActiveContent")
 	}
@@ -132,17 +128,17 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	}
 	_ = wr.Close()
 
-	// Requesting EnginePDFium against a native-only worker policy fails closed
-	pdfiumAttempt := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
-		Engine:  render.EnginePDFium,
+	// Requesting a non-permitted engine against a native-only worker policy fails closed
+	disallowedAttempt := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
+		Engine:  render.Engine("external"),
 		Profile: hostileReq,
 		Start:   pipeStart([]render.Engine{render.EngineNative}, locked),
 	})
-	if _, err := pdfiumAttempt("11-vector-fills.pdf", vecPDF); err == nil {
-		t.Fatal("expected worker policy to reject disallowed EnginePDFium request")
+	if _, err := disallowedAttempt("11-vector-fills.pdf", vecPDF); err == nil {
+		t.Fatal("expected worker policy to reject non-permitted engine request")
 	}
 
-	// Active-content PDF (JS/XFA) is blocked upfront even on an EngineAuto + safe worker
+	// Active-content PDF (JS/XFA) is blocked upfront on an EngineAuto + safe worker
 	safeProf, _ := native.BuiltinProfile("safe")
 	safeWorker := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
 		Engine:  render.EngineAuto,
@@ -150,7 +146,7 @@ func TestSecurityPerimeterControls(t *testing.T) {
 		Start:   pipeStart([]render.Engine{render.EngineAuto, render.EngineNative}, safeProf),
 	})
 	if _, err := safeWorker("24-declined-js-xfa.pdf", jsXFA); err == nil {
-		t.Fatal("expected confined safe worker to block JS/XFA active content before PDFium")
+		t.Fatal("expected confined safe worker to block JS/XFA active content upfront")
 	}
 }
 

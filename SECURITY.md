@@ -14,10 +14,10 @@ The security boundary depends on the renderer factory selected by the host:
 
 | Path | Where PDF parsing and rendering happen | Boundary |
 | --- | --- | --- |
-| Default native widget | Text extraction and PDF preflight in the host; PDFium runs through wazero in the host process | Resource checks and WASM isolation, without an OS-confined child process |
-| `WorkerRendererFactory` | PDF preflight, text extraction, page metadata, and rasterization inside an ntmediabox worker | OS process confinement plus hostile-peer protocol and metadata validation |
-| Browser WASM | Text extraction in the browser's Go WASM runtime; PDFium through `ntshim/pdfium` | Browser/WASM boundaries; no ntmediabox OS subprocess |
-| Direct `pdfdoc.Open` | In the calling process | Resource checks and panic recovery; no process confinement |
+| Default native widget | Pure-Go text extraction, preflight, and `ntpdf/native` rasterization in the host process | Memory-safe Go resource budgets, capability gates, and panic recovery, without an OS-confined child process |
+| `WorkerRendererFactory` (`ntpdf` or `ntpdf/render`) | Pure-Go PDF preflight, text extraction, page metadata, and `ntpdf/native` rasterization inside an `ntmediabox` + `ntconfine` worker | OS process confinement (`Landlock`+`seccomp` / `sandbox-exec`) plus hostile-peer protocol, monotonic profile intersection, and metadata validation |
+| Browser WASM / WASI | Pure-Go text extraction and `ntpdf/native` rasterization inside the Go WASM runtime | Browser or WASI linear-memory sandbox; no `ntmediabox` OS subprocess |
+| Direct `pdfdoc.Open` / `render.OpenNative` | In the calling process | Resource budgets, capability gates, and panic recovery; no process confinement |
 | Custom factory or `WorkerConfig.Start` | Chosen by the application | Application responsibility |
 
 The normal demos use the default rendering path. Selecting ImageMode alone does
@@ -223,8 +223,9 @@ go test ./pdfdoc -run='^$' -fuzz='^FuzzPDFStructuredPreflight$' -fuzztime=5m -pa
 ```
 
 The preflight targets cap input, decoded bytes, image pixels, and cooperative
-work time. They do not invoke the downstream PDF reader or PDFium. Fuzzing full
-PDF parsing requires separate killable subprocess supervision; a cooperative
-preflight deadline cannot contain every downstream parser hang or allocation.
-Keep regression inputs from real failures; Go writes minimized failing inputs
-under the affected package's `testdata/fuzz/<target>/` directory.
+work time. Separate native fuzz targets (`FuzzCOSOpen`, `FuzzDecodePipeline`,
+`FuzzInspect`, `FuzzInterpretPage`, `FuzzConfinedWorkerOpenMeta`) directly fuzz
+the pure-Go `ntpdf/native` and `ntpdf/render` parser, filter pipeline, feature
+inventory, content interpreter, and confined worker wire metadata under tight
+budgets. Keep regression inputs from real failures; Go writes minimized failing
+inputs under the affected package's `testdata/fuzz/<target>/` directory.

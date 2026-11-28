@@ -2,9 +2,8 @@
 //
 // The widget owns a per-document Renderer whose lifetime is tied to the
 // loaded PDF — SetPDF closes the previous one and opens a new one via the
-// configured RendererFactory. Concrete factories (pdfium WASM today,
-// future swap-ins) live in build-tagged sibling files so the browser-WASM
-// build stays free of host-dependent code.
+// configured RendererFactory. The built-in DefaultRendererFactory runs
+// ntpdf/native in 100% pure Go across native, browser-WASM, and WASI targets.
 
 package ntpdf
 
@@ -15,10 +14,9 @@ import (
 )
 
 // ErrRendererStopped is returned when RenderPage or RenderPageContext is
-// called on a Renderer whose previous render was cancelled via its context.
-// Stopping an in-flight native PDFium render terminates the underlying WASM
-// worker instance, leaving the renderer unusable; callers should close the
-// stopped renderer and open a new one via the RendererFactory.
+// called on a Renderer whose previous render was cancelled via its context;
+// callers should close the stopped renderer and open a new one via the
+// RendererFactory.
 var ErrRendererStopped = errors.New("renderer stopped")
 
 // Renderer rasterizes pages of a single loaded PDF document. Implementations
@@ -69,8 +67,8 @@ func RenderPageContext(ctx context.Context, r Renderer, pageNum, dpi int) (image
 //
 // The widget invokes the factory on every SetPDF / SetPDFData call, before
 // host text extraction. Custom factories must treat data as untrusted and
-// perform their own preflight or isolation; the built-in local factories
-// preflight before PDFium, and WorkerRendererFactory parses only in its worker.
+// perform their own preflight or isolation; DefaultRendererFactory enforces
+// resource budgets in pure Go, and WorkerRendererFactory parses only in its worker.
 // For path-based loads the widget reads the file once and passes the
 // bytes here, so factories never have to do their own I/O. A nil
 // return value is valid when the platform has no renderer available

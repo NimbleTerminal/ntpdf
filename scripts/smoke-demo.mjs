@@ -9,20 +9,6 @@ const demo = process.argv[2];
 assert.ok(['gallery', 'report', 'inspector', 'pagedims', 'pdfview'].includes(demo));
 
 vm.runInThisContext(await readFile('web/wasm_exec.js', 'utf8'));
-globalThis.ntshim = {
-  pdfium: {
-    ready: Promise.resolve(),
-    loadDocument: async () => 1,
-    closeDocument: () => {},
-    numPages: () => 3,
-    pageSize: () => ({ widthPt: 720, heightPt: 405 }),
-    renderPage: async () => ({
-      data: new Uint8ClampedArray(16 * 16 * 4).fill(200),
-      width: 16,
-      height: 16,
-    }),
-  },
-};
 const go = new Go();
 let exitCode;
 go.exit = code => { exitCode = code; };

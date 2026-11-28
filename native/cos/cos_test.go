@@ -87,7 +87,6 @@ func TestIndirectStreamLengthAndBrokenXRef(t *testing.T) {
 	}
 
 	repairProf := native.DefaultProfile()
-	repairProf.AllowPDFiumFallback = false
 	rf, rerr := cos.Open(ctx, broken, repairProf)
 	if rerr != nil {
 		t.Fatalf("expected DefaultProfile to repair 23-broken-xref.pdf, got %v", rerr)
@@ -139,7 +138,6 @@ func FuzzCOSOpen(f *testing.F) {
 		prof := native.StrictProfile()
 		if len(data)%2 == 1 {
 			prof = native.DefaultProfile()
-			prof.AllowPDFiumFallback = false
 		}
 		prof.Budget.MaxFileBytes = 1 << 20
 		prof.Budget.MaxObjects = 2000

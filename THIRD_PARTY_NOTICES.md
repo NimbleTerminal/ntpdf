@@ -26,12 +26,51 @@ read nor copied.)*
 
 ---
 
-## Embedded Test Assets
+## Embedded Data & Test Assets
 
-- `examples/pdfview/testdata/Example.pdf` — Obtained from Wikimedia Commons
-  (`https://commons.wikimedia.org/wiki/File:Example.pdf#Licensing`), licensed
-  under **AGPL-3.0** as a standalone test document (not linked into library
-  binaries).
+### Adobe Predefined CJK CMap Resources (`native/text/cjk_cmaps.bin.gz`)
+
+https://github.com/adobe-type-tools/cmap-resources — **BSD-3-Clause License**
+(compiled by `scripts/gen_cjk_cmaps.go` into `native/text/cjk_cmaps.bin.gz` for
+ISO 32000-2 §9.7.5.2 predefined `Adobe-Japan1`, `Adobe-GB1`, `Adobe-CNS1`, and
+`Adobe-Korea1` CMap tables):
+
+```text
+Copyright 1990-2023 Adobe. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+   * Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+   * Neither the name of Adobe nor the names of its contributors may be
+used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Committed PDF Test Fixtures & Golden Expectations
+
+- `examples/pdfview/testdata/Example.pdf` & `conformance/testdata/micro/*.pdf` —
+  Deterministic PDF fixtures generated in-tree by `conformance/gen`, licensed
+  under the repository's **MIT License**.
 - `conformance/regress/*.pdf` — Minimized single/few-page regression reproducers
   produced by `ntpdf-conform reduce` exclusively from permissively licensed
   inputs:
@@ -40,6 +79,8 @@ read nor copied.)*
     `mozilla/pdf.js` (`test/pdfs/`), **Apache License 2.0**.
   - `regress-000010-p2-42d6abcc063f.pdf` — Minimized from Digital Corpora
     `GovDocs1` (`000.zip`), **US Government Public Domain**.
+- `conformance/expected/` — Golden structural metadata and 72/150 DPI reference
+  rasters corresponding to the committed `micro` and `regress` fixtures above.
 
 ## Out-of-Tree Public Conformance Corpora (`conformance/.corpora/`)
 
@@ -69,7 +110,7 @@ committed to this repository):
 ### The Go runtime and standard library (`golang.org/x/*`)
 
 https://go.dev — **BSD-3-Clause** (`golang.org/x/image`, `golang.org/x/net`,
-`golang.org/x/sync`, `golang.org/x/sys`, `golang.org/x/text`, `golang.org/x/tools`)
+`golang.org/x/sync`, `golang.org/x/sys`, `golang.org/x/text`)
 
 ```text
 Copyright 2009 The Go Authors.
@@ -101,18 +142,6 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### `github.com/klippa-app/go-pdfium` v1.21.4 (and bundled PDFium WASM build 8111)
-
-https://github.com/klippa-app/go-pdfium — **MIT License** (Go binding) /
-https://pdfium.googlesource.com/pdfium/ — **Apache License 2.0** (bundled PDFium
-WebAssembly module and Foxit/Google components, including FreeType [FTL/BSD],
-libjpeg-turbo [IJG/BSD-3-Clause/zlib], OpenJPEG [BSD-2-Clause], zlib [zlib],
-lcms2 [MIT], agg23 [BSD-style]).
-
-### `github.com/tetratelabs/wazero` v1.12.0
-
-https://github.com/tetratelabs/wazero — **Apache License 2.0**.
-
 ### `github.com/ledongthuc/pdf` v0.0.0-20261020125853-5e46805f718e
 
 https://github.com/ledongthuc/pdf — **BSD-3-Clause** (derived from `rsc.io/pdf`,
@@ -122,20 +151,19 @@ Copyright Russ Cox & Le Dong Thuc).
 
 https://charm.land — **MIT License** (Copyright Charmbracelet, Inc.).
 
-### `nimbleterminal.dev/ntpicture` v0.1.5, `nimbleterminal.dev/ntfonts` v0.3.1 & `nimbleterminal.dev/ntshim` v0.6.1
+### `nimbleterminal.dev/ntpicture` v0.1.5 & `nimbleterminal.dev/ntfonts` v0.3.1
 
 https://github.com/NimbleTerminal — **MIT License** (Copyright 2026 Neomantra
 Corp; `ntfonts` embeds subsets of Literata, Newsreader, IBM Plex Sans/Mono,
 Source Serif 4, Iosevka, JetBrains Mono, and Noto Sans Symbols 2 / Math under
-**SIL Open Font License 1.1**; browser demos load `@embedpdf/pdfium@2.15.1`
-[MIT / Apache-2.0]).
+**SIL Open Font License 1.1**).
 
 ### `github.com/srwiley/rasterx` (`github.com/neomantra/rasterx` v0.1.1)
 
 https://github.com/srwiley/rasterx & https://github.com/neomantra/rasterx —
 **BSD-3-Clause** (Copyright 2018 by the rasterx Authors / S.R.Wiley).
 
-### `github.com/go-text/typesetting` v0.3.5 (`github.com/go-text/typesetting-utils`)
+### `github.com/go-text/typesetting` v0.3.5
 
 https://github.com/go-text/typesetting — Dual-licensed (**Unlicense OR
 BSD-3-Clause**, Copyright The go-text Authors).
@@ -152,12 +180,7 @@ Neomantra Corp).
 
 ### Additional Indirect Go Dependencies
 
-- `github.com/Masterminds/semver/v3` v3.5.0 — **MIT License**
 - `github.com/clipperhouse/displaywidth` v0.11.0 & `github.com/clipperhouse/uax29/v2` v2.7.0 — **MIT License**
-- `github.com/go-logr/logr` v1.4.4 — **Apache License 2.0**
-- `github.com/google/pprof` — **Apache License 2.0**
-- `github.com/google/uuid` v1.6.0 — **BSD-3-Clause**
-- `github.com/jolestar/go-commons-pool/v2` v2.1.2 — **Apache License 2.0**
 - `github.com/lucasb-eyer/go-colorful` v1.4.1 — **MIT License**
 - `github.com/mattn/go-runewidth` v0.0.31 — **MIT License**
 - `github.com/muesli/cancelreader` v0.2.2 — **MIT License**

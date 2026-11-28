@@ -1,0 +1,11 @@
+{
+  "pdfium_version": "pdfium-8111-v4",
+  "open_error": "4: invalid password",
+  "password_required": true,
+  "structure": {
+    "version": "",
+    "page_count": 0,
+    "info": {},
+    "pages": null
+  }
+}

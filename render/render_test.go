@@ -46,8 +46,8 @@ func TestRendererSelectionAndProvenance(t *testing.T) {
 		t.Fatalf("Engine = %q, want native", res.Engine)
 	}
 
-	// 2. Policy-denied feature declines in EngineNative, and falls back to
-	// EnginePDFium in EngineAuto when AllowPDFiumFallback=true while recording Declined provenance.
+	// 2. Policy-denied feature declines cleanly in both EngineNative and EngineAuto
+	// with structured Declined provenance and zero external fallback.
 	denyVec := native.StrictProfile()
 	denyVec.DenyFeatures = []native.Feature{native.FeaturePathFill}
 	natVec, err := render.Open(render.EngineNative, "11-vector-fills.pdf", vecFills, denyVec)
@@ -67,23 +67,19 @@ func TestRendererSelectionAndProvenance(t *testing.T) {
 		t.Fatalf("Open(auto, vec): %v", err)
 	}
 	defer autoVec.Close()
-	fbRes, err := autoVec.RenderPage(ctx, 1, render.Options{DPI: 72})
-	if err != nil {
-		t.Fatalf("RenderPage(auto fallback): %v", err)
-	}
-	if fbRes.Engine != render.EnginePDFium || fbRes.Declined == nil {
-		t.Fatalf("expected EnginePDFium with recorded Declined reason, got Engine=%q Declined=%v", fbRes.Engine, fbRes.Declined)
+	decRes, err := autoVec.RenderPage(ctx, 1, render.Options{DPI: 72})
+	if !errors.As(err, &dec) || decRes.Declined == nil {
+		t.Fatalf("expected DeclinedError with recorded Declined provenance, got res=%+v err=%v", decRes, err)
 	}
 
-	// 3. Active content (JS/XFA) under safe profile (RefuseActiveContent=true)
-	// MUST NOT fall back to PDFium even though AllowPDFiumFallback=true!
+	// 3. Active content (JS/XFA) under safe profile (RefuseActiveContent=true) is refused.
 	autoJS, err := render.Open(render.EngineAuto, "24-declined-js-xfa.pdf", jsXFA, safeProf)
 	if err != nil {
 		t.Fatalf("Open(auto, jsXFA): %v", err)
 	}
 	defer autoJS.Close()
 	if _, err := autoJS.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
-		t.Fatalf("expected RefuseActiveContent to block PDFium fallback on JS/XFA doc, got %v", err)
+		t.Fatalf("expected RefuseActiveContent to decline JS/XFA doc, got %v", err)
 	}
 
 	// 4. Broken xref declines cleanly under strict profile and renders natively
@@ -100,9 +96,8 @@ func TestRendererSelectionAndProvenance(t *testing.T) {
 	if _, err := strictBroken.RenderPage(ctx, 1, render.Options{DPI: 72}); !errors.As(err, &dec) {
 		t.Fatalf("expected StrictProfile RenderPage to decline 23-broken-xref.pdf, got %v", err)
 	}
-	defNoFB := native.DefaultProfile()
-	defNoFB.AllowPDFiumFallback = false
-	repairedDoc, err := render.Open(render.EngineAuto, "23-broken-xref.pdf", brokenXRef, defNoFB)
+
+	repairedDoc, err := render.Open(render.EngineAuto, "23-broken-xref.pdf", brokenXRef, native.DefaultProfile())
 	if err != nil {
 		t.Fatalf("Open(auto, 23-broken-xref, default): %v", err)
 	}

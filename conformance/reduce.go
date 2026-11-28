@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/render"
 )
 
 var (
@@ -131,48 +133,50 @@ func ReduceFailingPDF(ctx context.Context, pdfPath string, pageNum int, outDir s
 	}, nil
 }
 
-func failureSignature(ctx context.Context, data []byte, pageNum int, oracle *Oracle, profile native.Profile) string {
-	sum := sha256.Sum256(data)
-	entry := CorpusEntry{
-		ID:      "reduce-probe",
-		Tier:    TierRegress,
-		SHA256:  hex.EncodeToString(sum[:]),
-		License: "MIT",
+func failureSignature(ctx context.Context, data []byte, pageNum int, _ *Oracle, profile native.Profile) string {
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var (
+		nr       render.Renderer
+		openErr  error
+		panicked any
+	)
+	func() {
+		defer func() { panicked = recover() }()
+		nr, openErr = render.OpenNative("reduce-probe", data, profile)
+	}()
+	var perr *native.PanicError
+	if panicked != nil || errors.As(openErr, &perr) {
+		return "PANIC"
 	}
-	probeOracle := &Oracle{}
-	if oracle != nil {
-		probeOracle.ExpectedDir = oracle.ExpectedDir
+	if nr != nil {
+		defer nr.Close()
 	}
-	fres := evaluateFile(ctx, entry, data, RunConfig{
-		Profile:     profile,
-		Thresholds:  DefaultThresholds(),
-		Oracle:      probeOracle,
-		PageTimeout: 15 * time.Second,
-	})
-	if pageNum < 1 || pageNum > len(fres.Pages) {
-		if len(fres.Pages) > 0 {
-			return fres.Pages[0].Label
-		}
-		return ""
+	if openErr != nil {
+		return classifyReduceError(openErr)
 	}
-	pr := fres.Pages[pageNum-1]
-	if !fres.StructurePass && fres.StructureDecline == "" {
-		return "STRUCT_ERR"
+	_, rerr := nr.RenderPage(pctx, pageNum, render.Options{DPI: 72})
+	if rerr != nil {
+		return classifyReduceError(rerr)
 	}
-	if pr.Outcome == OutcomeError {
-		head := pr.Detail
-		if len(head) > 32 {
-			head = head[:32]
-		}
-		return "ERROR:" + head
+	return "PASS"
+}
+
+func classifyReduceError(err error) string {
+	var perr *native.PanicError
+	if errors.As(err, &perr) {
+		return "PANIC"
 	}
-	if pr.Outcome == OutcomeDiff {
-		if len(pr.TextDiffs) > 0 {
-			return "DIFF:text"
-		}
-		return "DIFF:pixel"
+	var dec *native.DeclinedError
+	if errors.As(err, &dec) {
+		return dec.Label()
 	}
-	return pr.Label
+	head := err.Error()
+	if len(head) > 32 {
+		head = head[:32]
+	}
+	return "ERROR:" + head
 }
 
 func parseRawObjects(data []byte) ([]rawPDFObj, int, bool) {

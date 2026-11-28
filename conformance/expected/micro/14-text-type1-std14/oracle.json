@@ -1,0 +1,70 @@
+{
+  "pdfium_version": "pdfium-8111-v4",
+  "structure": {
+    "version": "",
+    "page_count": 1,
+    "info": {},
+    "pages": [
+      {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 240,
+          "y1": 200
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 240,
+          "y1": 200
+        },
+        "rotation": 0
+      }
+    ]
+  },
+  "pages": [
+    {
+      "page_num": 1,
+      "page_info": {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 240,
+          "y1": 200
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 240,
+          "y1": 200
+        },
+        "rotation": 0
+      },
+      "text": "Hello ntpdf!\nAVatar Test",
+      "text_boxes": [
+        {
+          "text": "Hello ntpdf!",
+          "rect": {
+            "x0": 21.38599967956543,
+            "y0": 146.29200744628906,
+            "x1": 109.406005859375,
+            "y1": 163.10400390625
+          }
+        },
+        {
+          "text": "AVatar Test",
+          "rect": {
+            "x0": 20.035999298095703,
+            "y0": 109.83200073242188,
+            "x1": 97.7719955444336,
+            "y1": 116.74400329589844
+          }
+        }
+      ]
+    }
+  ]
+}

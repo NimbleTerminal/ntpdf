@@ -20,13 +20,12 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 	"nimbleterminal.dev/ntpdf"
 	"nimbleterminal.dev/ntpdf/native"
-	"nimbleterminal.dev/ntpdf/pdfdoc"
 )
 
 const maxWorkerOpenMetaBytes = 8 << 10
 
 // ConfinedWorkerConfig configures an OS-confined ntmediabox + ntconfine worker
-// process running EngineNative, EngineAuto, or EnginePDFium under a closed-by-default
+// process running EngineNative or EngineAuto under a closed-by-default
 // native.Profile.
 type ConfinedWorkerConfig struct {
 	// WorkerPath is the worker executable path. When empty, os.Executable() is used.
@@ -41,7 +40,7 @@ type ConfinedWorkerConfig struct {
 	// confinement when Landlock/seccomp or sandbox-exec is unavailable. Closed (false)
 	// by default so missing kernel confinement fails closed.
 	AllowUnsandboxed bool
-	// Engine selects "native", "auto", or "pdfium" (defaults to EngineAuto).
+	// Engine selects "native" or "auto" (defaults to EngineAuto).
 	Engine Engine
 	// Profile configures requested capability gates and budgets.
 	Profile native.Profile
@@ -296,11 +295,10 @@ func (r *confinedClientRenderer) Close() error {
 // Security perimeter guarantees:
 //   - Wire Meta payloads are capped to 8 KiB and parsed with json.Decoder.DisallowUnknownFields()
 //     so unknown or malformed fields fail closed.
-//   - Requested engines must be in allowedEngines (defaults to [EngineNative] when empty;
-//     EnginePDFium is additionally rejected unless the intersected profile has AllowPDFiumFallback).
+//   - Requested engines must be in allowedEngines (defaults to [EngineNative] when empty).
 //   - Requested profiles are intersected monotonically via native.IntersectProfiles(serving, req),
 //     so an untrusted peer can tighten gates/budgets but can NEVER open gates, disable
-//     RefuseActiveContent, enable AllowPDFiumFallback, or raise any resource cap.
+//     RefuseActiveContent, or raise any resource cap.
 //   - Rendered images are validated against ntmediabox.MaxRenderSide and MaxImagePixels before
 //     wire serialization.
 func ServeWorker(conn io.ReadWriter, allowedEngines []Engine, servingProfile native.Profile) error {
@@ -390,9 +388,6 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 		if !slices.Contains(h.allowedEngines, eng) {
 			return ntmediabox.RenderResponse{Ended: true}, fmt.Errorf("engine %q not permitted by worker policy", eng)
 		}
-		if eng == EnginePDFium && !effProf.AllowPDFiumFallback {
-			return ntmediabox.RenderResponse{Ended: true}, errors.New("pdfium engine disallowed by profile")
-		}
 		if req.MaxPixels > 0 && int64(req.MaxPixels) < effProf.Budget.MaxImagePixels {
 			effProf.Budget.MaxImagePixels = int64(req.MaxPixels)
 		}
@@ -401,7 +396,7 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 		}
 
 		// Inspect upfront in pure Go so RefuseActiveContent and MaxPages are enforced
-		// before PDFium ever touches the bytes.
+		// before opening the document session.
 		ctx, cancel := context.WithTimeout(context.Background(), effProf.Budget.Timeout)
 		defer cancel()
 
@@ -473,11 +468,11 @@ func (h *confinedWorkerHandler) Close() error {
 }
 
 // ValidateAndCountPages performs pure-Go upfront security preflight before a
-// confined worker opens an engine:
+// confined worker opens a document:
 //   - If RefuseActiveContent is set on prof, active content (JavaScript, XFA,
-//     Launch, 3D, Multimedia) is refused before PDFium ever sees data.
+//     Launch, 3D, Multimedia) is refused immediately.
 //   - Page count is bounded against prof.Budget.MaxPages.
-func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile, eng Engine) (int, error) {
+func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile, _ Engine) (int, error) {
 	nr, err := OpenNative("worker-preflight", data, prof)
 	if err != nil {
 		return 0, err
@@ -504,30 +499,10 @@ func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile
 		}
 		return st.PageCount, nil
 	}
-	// If native deferred a document-level decline (e.g. broken-xref under safe profile)
-	// and fallback to PDFium is unavailable, surface that decline immediately.
-	if eng == EngineNative || !prof.AllowPDFiumFallback {
-		_, rerr := nr.RenderPage(ctx, 1, Options{DPI: 72})
-		if rerr != nil {
-			return 0, rerr
-		}
+	// Surface deferred document-level decline (e.g. broken-xref under strict/safe profile).
+	_, rerr := nr.RenderPage(ctx, 1, Options{DPI: 72})
+	if rerr != nil {
+		return 0, rerr
 	}
-	// Fallback count via ntpdf/pdfdoc preflight when PDFium fallback is permitted
-	lim := pdfdoc.Limits{
-		MaxFileBytes:     prof.Budget.MaxFileBytes,
-		MaxPages:         prof.Budget.MaxPages,
-		MaxStreamBytes:   prof.Budget.MaxStreamBytes,
-		MaxInflatedBytes: prof.Budget.MaxInflatedBytes,
-		MaxImagePixels:   prof.Budget.MaxImagePixels,
-		Timeout:          prof.Budget.Timeout,
-	}
-	hd, derr := pdfdoc.Open(data, lim)
-	if derr != nil {
-		return 1, nil
-	}
-	n := hd.NumPages()
-	if n > prof.Budget.MaxPages {
-		return 0, fmt.Errorf("page count %d exceeds MaxPages=%d", n, prof.Budget.MaxPages)
-	}
-	return max(1, n), nil
+	return 1, nil
 }

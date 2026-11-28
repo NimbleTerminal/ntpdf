@@ -131,7 +131,7 @@ func BuildArchitectureDeck() []byte {
 		line3    string
 		accent   RGB
 	}{
-		{32, "STAGE 01", "Document Loader", "ledongthuc/pdf text runs", "PDFium WASM / JS bridge", "Resource & DoS guardrails", th.C1},
+		{32, "STAGE 01", "Document Loader", "ledongthuc/pdf text runs", "Pure-Go ntpdf/native", "Resource & DoS guardrails", th.C1},
 		{268, "STAGE 02", "Viewport & Cache", "LRU page bitmap cache", "Dynamic DPI auto-scaling", "Normalized zoom & pan", th.C2},
 		{504, "STAGE 03", "ntpicture.Picture", "Kitty APC & POSIX SHM", "Browser shared-memory RGBA", "Half-block glyph fallback", th.C3},
 	}
@@ -152,7 +152,7 @@ func BuildArchitectureDeck() []byte {
 
 	p1.RectFillStroke(32, 32, 656, 88, 1.2, th.CardBg, th.Border)
 	p1.Text(48, 92, FontSansBold, 11, th.Title, "KEY RUNTIME CAPABILITIES")
-	p1.Text(48, 68, FontMono, 9.5, th.Text, "* Zero-CGO native PDFium via wazero    * Browser WASM shared-memory transport")
+	p1.Text(48, 68, FontMono, 9.5, th.Text, "* 100% pure-Go native PDF engine      * Browser WASM shared-memory transport")
 	p1.Text(48, 48, FontMono, 9.5, th.Text, "* Instant TextMode extraction (m)      * FitContain / FitFill / FitCover (f)")
 
 	// Slide 2: Dual Rendering Modes
@@ -165,7 +165,7 @@ func BuildArchitectureDeck() []byte {
 
 	// Left card: ImageMode
 	p2.RectFillStroke(32, 40, 316, 274, 1.5, th.CardBg, th.C1)
-	p2.Text(50, 286, FontSansBold, 14, th.C1, "ImageMode  (PDFium + ntpicture)")
+	p2.Text(50, 286, FontSansBold, 14, th.C1, "ImageMode  (ntpdf/native + ntpicture)")
 	p2.Line(50, 274, 330, 274, 1.0, th.Border)
 	p2.Text(50, 248, FontSans, 10.5, th.Text, "1. Rasterizes page at RenderDPI / DynamicDPI")
 	p2.Text(50, 224, FontSans, 10.5, th.Text, "2. Caches uncropped RGBA bitmap in LRU cache")

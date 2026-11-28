@@ -345,14 +345,34 @@ tags = ["device-rgb", "jpx", "path-fill", "xref-table"]
 notes = "Stage 7 micro-fixture: JPXDecode JP2 sRGB 5/3 reversible DWT + RCT + EBCOT MQ-coded image and J2K codestream"
 
 [[file]]
-id = "micro/25-example-wikimedia"
+id = "micro/36-optional-content-ocg"
+path = "conformance/testdata/micro/36-optional-content-ocg.pdf"
+tier = "micro"
+sha256 = "157265592b2e9e701927f8b345bfaee1cf2a2ded8072d297ea78af514ad440f8"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["device-rgb", "form-xobject", "optional-content", "path-fill", "standard14", "text", "xref-table"]
+notes = "Optional Content Groups (/OCProperties): visible /ON and hidden /OFF BDC layers, /OCMD /AllOn & /AllOff policies, and Form XObject /OC"
+
+[[file]]
+id = "micro/37-text-cjk-predefined-cmap"
+path = "conformance/testdata/micro/37-text-cjk-predefined-cmap.pdf"
+tier = "micro"
+sha256 = "b2decaa4fb8abccfa252b41c9ee0ba424f69d92a2e5779de0837861832e597e3"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["cid", "cmap", "flate", "text", "truetype", "xref-table"]
+notes = "Predefined Adobe-Japan1 CMaps (/90ms-RKSJ-H and /UniJIS-UTF16-H) with embedded CIDFontType2 and CID->Unicode extraction without /ToUnicode"
+
+[[file]]
+id = "micro/25-example-report"
 path = "examples/pdfview/testdata/Example.pdf"
 tier = "micro"
-sha256 = "efb246547345f06e85137b966088ea237005d0adb87a0cbddb10f3d3d1a25d19"
-source_url = "https://commons.wikimedia.org/wiki/File:Example.pdf"
-license = "AGPL-3.0 (standalone test document)"
-tags = ["dct", "flate", "objstm", "text", "truetype", "xref-stream"]
-notes = "Existing 3-page ntpdf fixture with colorimetric table text and embedded JPEG images"
+sha256 = "9e05eef5618604909d5874cca74c3807f09cab3b1b62e3d939041663ef66d4b9"
+source_url = "generated://ntpdf/conformance/gen"
+license = "MIT"
+tags = ["dct", "device-rgb", "flate", "path-fill", "path-stroke", "standard14", "text", "type1", "xref-table"]
+notes = "Deterministic MIT 3-page ntpdf fixture: colorimetric reference table + embedded JPEG on page 1, image-only JPEG plates on pages 2-3"
 
 [[file]]
 id = "regress/regress-000010-p2-42d6abcc063f"

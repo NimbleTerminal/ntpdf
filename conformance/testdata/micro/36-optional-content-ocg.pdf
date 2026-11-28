@@ -1,0 +1,79 @@
+%PDF-1.5
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /BaseState /ON /ON [4 0 R] /OFF [5 0 R] /Order [4 0 R 5 0 R] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 180] /Resources << /Font << /F1 8 0 R >> /Properties << /MCVis 4 0 R /MCHid 5 0 R /MCMDOk 6 0 R /MCMDNo 7 0 R >> /XObject << /FmVis 9 0 R /FmHid 10 0 R >> >> /Contents 11 0 R >>
+endobj
+4 0 obj
+<< /Type /OCG /Name (Visible Layer) >>
+endobj
+5 0 obj
+<< /Type /OCG /Name (Hidden Layer) >>
+endobj
+6 0 obj
+<< /Type /OCMD /OCGs [5 0 R] /P /AllOff >>
+endobj
+7 0 obj
+<< /Type /OCMD /OCGs [4 0 R 5 0 R] /P /AllOn >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+9 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 88 32] /OC 4 0 R /Length 33 >>
+stream
+0.92 0.72 0.18 rg 0 0 88 32 re f
+
+endstream
+endobj
+10 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 88 32] /OC 5 0 R /Length 33 >>
+stream
+0.85 0.10 0.80 rg 0 0 88 32 re f
+
+endstream
+endobj
+11 0 obj
+<< /Length 353 >>
+stream
+0.95 0.96 0.98 rg 12 12 216 156 re f
+/OC /MCVis BDC
+0.16 0.52 0.84 rg 24 116 192 34 re f
+BT /F1 14 Tf 1 1 1 rg 34 128 Td (Visible Layer) Tj ET
+EMC
+/OC /MCHid BDC
+0.88 0.12 0.18 rg 24 68 192 34 re f
+EMC
+/OC /MCMDOk BDC
+0.18 0.66 0.42 rg 24 24 88 32 re f
+EMC
+/OC /MCMDNo BDC
+0.92 0.45 0.10 rg 24 24 88 32 re f
+EMC
+q 1 0 0 1 128 24 cm /FmVis Do /FmHid Do Q
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000174 00000 n 
+0000000231 00000 n 
+0000000472 00000 n 
+0000000526 00000 n 
+0000000579 00000 n 
+0000000637 00000 n 
+0000000700 00000 n 
+0000000802 00000 n 
+0000000943 00000 n 
+0000001085 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+1490
+%%EOF

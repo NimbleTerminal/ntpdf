@@ -290,11 +290,9 @@ func main() {
 // Example.pdf bytes are passed in directly via Config.InitialData —
 // no temp file, no os.ReadFile, no filesystem entanglement.
 //
-// The browser build (GOOS=js GOARCH=wasm) ships with a fixed wasm heap
-// inside @embedpdf/pdfium; 300 DPI on a Letter page wants ~34 MB just
-// for the BGRA bitmap, which can push pdfium's auto-grown heap past
-// where it copes well. browserDefaultRenderDPI() returns a tighter
-// default for that path; native builds keep the package default (300).
+// browserDefaultRenderDPI() returns 120 DPI on GOOS=js GOARCH=wasm for
+// snappy single-threaded browser frame rates; native builds keep the
+// package default (300).
 func initialConfig() (ntpdf.Config, error) {
 	dpi := browserDefaultRenderDPI()
 	if len(os.Args) > 1 {

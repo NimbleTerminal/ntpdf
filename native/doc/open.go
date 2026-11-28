@@ -28,6 +28,7 @@ type Document struct {
 	pages       []resolvedPage
 	pageByObjID map[int]int // indirect object ID -> 1-indexed page number
 	namedDests  map[string]cos.Value
+	oc          ocState
 	structure   Structure
 }
 
@@ -93,6 +94,7 @@ func OpenFromCOS(ctx context.Context, f *cos.File, profile native.Profile) (*Doc
 	if err := d.loadNamedDestinations(ctx); err != nil {
 		return nil, err
 	}
+	d.loadOCProperties(ctx)
 
 	// Resolve per-page Link annotations now that pageByObjID and namedDests are populated.
 	structPages := make([]PageInfo, len(d.pages))

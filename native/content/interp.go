@@ -101,6 +101,7 @@ type interpreter struct {
 	budget            native.Budget
 	opCount           int
 	curDepth          int
+	ocHiddenDepth     int
 	inType3Uncoloured bool
 	activeForms       map[int]bool
 	xobjectStack      []string
@@ -274,6 +275,14 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 	pendingClip := false
 	pendingClipRule := displaylist.FillNonZero
 	compatDepth := 0
+	var mcOCStack []bool
+	defer func() {
+		for _, hidden := range mcOCStack {
+			if hidden {
+				it.ocHiddenDepth--
+			}
+		}
+	}()
 
 	var ops []operand
 	localOpIdx := 0
@@ -321,7 +330,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return err
 			}
 		}
-		if len(curPath.Verbs) == 0 {
+		if len(curPath.Verbs) == 0 || it.ocHiddenDepth > 0 {
 			return nil
 		}
 		items = append(items, displaylist.Item{
@@ -344,7 +353,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 		if err := it.requireFeature(native.FeaturePathStroke); err != nil {
 			return err
 		}
-		if len(curPath.Verbs) == 0 {
+		if len(curPath.Verbs) == 0 || it.ocHiddenDepth > 0 {
 			return nil
 		}
 		items = append(items, displaylist.Item{
@@ -384,7 +393,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 		if err := it.requireFeature(native.FeaturePathStroke); err != nil {
 			return err
 		}
-		if len(curPath.Verbs) == 0 {
+		if len(curPath.Verbs) == 0 || it.ocHiddenDepth > 0 {
 			return nil
 		}
 		sub := []displaylist.Item{
@@ -467,6 +476,11 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 
 		op := tok.Str
 		it.opCount++
+		if it.opCount&63 == 0 && it.ctx != nil {
+			if err := it.ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if it.budget.MaxOperators > 0 && it.opCount > it.budget.MaxOperators {
 			return nil, fmt.Errorf("native/content: exceeded MaxOperators=%d", it.budget.MaxOperators)
 		}
@@ -486,7 +500,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 			if ierr != nil {
 				return nil, ierr
 			}
-			if imgItem != nil {
+			if imgItem != nil && it.ocHiddenDepth == 0 {
 				items = append(items, *imgItem)
 			}
 			continue
@@ -589,17 +603,42 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				}
 				return nil
 
-			case "ri", "i", "MP", "DP", "EMC", "d0":
+			case "ri", "i", "MP", "DP", "d0":
+				return nil
+
+			case "EMC":
+				if len(mcOCStack) > 0 {
+					hidden := mcOCStack[len(mcOCStack)-1]
+					mcOCStack = mcOCStack[:len(mcOCStack)-1]
+					if hidden {
+						it.ocHiddenDepth--
+					}
+				}
 				return nil
 
 			case "d1":
 				it.inType3Uncoloured = true
 				return nil
 
-			case "BMC", "BDC":
+			case "BMC":
+				mcOCStack = append(mcOCStack, false)
+				return nil
+
+			case "BDC":
+				hidden := false
 				if len(ops) > 0 && ops[0].tok.Kind == cos.TokName && ops[0].tok.Str == "OC" {
-					return it.requireFeature(native.FeatureOptionalContent)
+					if err := it.requireFeature(native.FeatureOptionalContent); err != nil {
+						return err
+					}
+					if len(ops) >= 2 && ops[1].tok.Kind == cos.TokName {
+						propVal := it.lookupPropertyResource(ops[1].tok.Str, resources)
+						if propVal != nil && !it.doc.OCVisible(it.ctx, propVal) {
+							hidden = true
+							it.ocHiddenDepth++
+						}
+					}
 				}
+				mcOCStack = append(mcOCStack, hidden)
 				return nil
 
 			case "gs":
@@ -985,7 +1024,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 
 			// XObject invocation
 			case "Do":
-				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName {
+				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName || it.ocHiddenDepth > 0 {
 					return nil
 				}
 				name := ops[len(ops)-1].tok.Str
@@ -1007,7 +1046,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 
 			// Shading operator -> Stage 5
 			case "sh":
-				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName {
+				if len(ops) < 1 || ops[len(ops)-1].tok.Kind != cos.TokName || it.ocHiddenDepth > 0 {
 					return nil
 				}
 				shItem, serr := it.invokeShadingOp(ops[len(ops)-1].tok.Str, resources, gs, span)
@@ -1187,6 +1226,15 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 		return nil, errors.New("native/content: XObject is not a stream")
 	}
 
+	if ocVal, hasOC := st.Dict.Get("OC"); hasOC {
+		if err := it.requireFeature(native.FeatureOptionalContent); err != nil {
+			return nil, err
+		}
+		if !it.doc.OCVisible(it.ctx, ocVal) {
+			return nil, nil
+		}
+	}
+
 	subtype := st.Dict.NameValue("Subtype")
 	switch subtype {
 	case "Form":
@@ -1281,6 +1329,26 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 	default:
 		return nil, native.Decline(fmt.Sprintf("XObject subtype %q", subtype), native.FeatureUnknownOperator)
 	}
+}
+
+func (it *interpreter) lookupPropertyResource(name string, resources cos.Dict) cos.Value {
+	pVal, ok := resources.Get("Properties")
+	if !ok {
+		return nil
+	}
+	rv, err := it.file.Resolve(it.ctx, pVal)
+	if err != nil {
+		return nil
+	}
+	pd, ok := rv.(cos.Dict)
+	if !ok {
+		return nil
+	}
+	entry, ok := pd.Get(name)
+	if !ok {
+		return nil
+	}
+	return entry
 }
 
 func (it *interpreter) resolveFloat(v cos.Value) (float64, bool) {

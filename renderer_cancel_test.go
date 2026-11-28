@@ -14,8 +14,8 @@ import (
 )
 
 // buildSlowRenderPDF constructs a 1-page PDF whose content stream draws thousands
-// of overlapping full-page bezier paths so that rasterizing at 600 DPI in WASM
-// takes multiple seconds unless interrupted by context cancellation.
+// of overlapping full-page bezier paths so that rasterizing at 600 DPI takes
+// noticeable CPU work unless interrupted promptly by context cancellation.
 func buildSlowRenderPDF() []byte {
 	var stream bytes.Buffer
 	stream.WriteString("0.5 w 0.2 0.4 0.8 RG 0.8 0.3 0.2 rg\n")
@@ -57,25 +57,6 @@ func TestRenderPageContextCancelBeforeAndDuringRender(t *testing.T) {
 	// Disable MaxRenderPixels so the 600-DPI slow render isn't down-clamped.
 	factory := DefaultRendererFactoryWithLimits(Limits{MaxRenderPixels: -1})
 
-	// Hold 3 of the 4 pool instances open so that every subsequent open/cancel
-	// must reuse the 4th pool slot. If any cancelled render fails to free its
-	// pool instance, the next factory call will exhaust the pool.
-	held := make([]Renderer, 3)
-	for i := range held {
-		r, err := factory(fmt.Sprintf("held-%d.pdf", i), exampleData)
-		if err != nil {
-			t.Fatalf("open held[%d]: %v", i, err)
-		}
-		held[i] = r
-	}
-	defer func() {
-		for _, r := range held {
-			if r != nil {
-				_ = r.Close()
-			}
-		}
-	}()
-
 	// 1. Cancel BEFORE render starts.
 	rBefore, err := factory("before.pdf", exampleData)
 	if err != nil {
@@ -93,22 +74,20 @@ func TestRenderPageContextCancelBeforeAndDuringRender(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
 		t.Errorf("pre-cancelled RenderPageContext took %v, want prompt return", elapsed)
 	}
-	// Subsequent call on stopped renderer must fail plainly with ErrRendererStopped.
 	if _, err := rBefore.RenderPage(1, 72); !errors.Is(err, ErrRendererStopped) {
 		t.Fatalf("subsequent RenderPage after pre-cancel = %v, want ErrRendererStopped", err)
 	}
 
-	// 2. Cancel DURING render via beforeRender hook (without having called rBefore.Close()
-	// yet — proving rBefore already freed the 4th pool slot).
+	// 2. Cancel DURING render via beforeRender hook.
 	rHook, err := factory("hook.pdf", exampleData)
 	if err != nil {
-		t.Fatalf("open rHook (pool slot not freed after pre-cancel?): %v", err)
+		t.Fatalf("open rHook: %v", err)
 	}
 	defer rHook.Close()
 
-	prHook := rHook.(*pdfiumRenderer)
+	nrHook := rHook.(*nativeDocRenderer)
 	entered := make(chan struct{})
-	prHook.beforeRender = func(ctx context.Context) {
+	nrHook.beforeRender = func(ctx context.Context) {
 		close(entered)
 		<-ctx.Done()
 	}
@@ -121,61 +100,62 @@ func TestRenderPageContextCancelBeforeAndDuringRender(t *testing.T) {
 	}()
 
 	start = time.Now()
-	if _, err := prHook.RenderPageContext(hookCtx, 1, 72); !errors.Is(err, context.Canceled) {
+	if _, err := nrHook.RenderPageContext(hookCtx, 1, 72); !errors.Is(err, context.Canceled) {
 		t.Fatalf("hook-cancelled RenderPageContext err = %v, want context.Canceled", err)
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Errorf("hook-cancelled RenderPageContext took %v, want prompt return", elapsed)
 	}
-	if _, err := prHook.RenderPage(1, 72); !errors.Is(err, ErrRendererStopped) {
+	if _, err := nrHook.RenderPage(1, 72); !errors.Is(err, ErrRendererStopped) {
 		t.Fatalf("subsequent RenderPage after hook cancel = %v, want ErrRendererStopped", err)
 	}
 
-	// 3. Cancel DURING an expensive in-flight WASM FPDF_RenderPageBitmap draw.
+	// 3. Cancel DURING an expensive in-flight native path rasterization.
 	rSlow, err := factory("slow.pdf", slowData)
 	if err != nil {
-		t.Fatalf("open rSlow (pool slot not freed after hook cancel?): %v", err)
+		t.Fatalf("open rSlow: %v", err)
 	}
 	defer rSlow.Close()
 
-	prSlow := rSlow.(*pdfiumRenderer)
-	wasmStarted := make(chan struct{})
-	prSlow.beforeRender = func(context.Context) {
-		close(wasmStarted)
+	nrSlow := rSlow.(*nativeDocRenderer)
+	drawStarted := make(chan struct{})
+	nrSlow.beforeRender = func(context.Context) {
+		close(drawStarted)
 	}
 
 	slowCtx, slowCancel := context.WithCancel(context.Background())
 	go func() {
-		<-wasmStarted
-		// Give PDFium 40ms to enter the heavy FPDF_RenderPageBitmap loop inside WASM.
-		time.Sleep(40 * time.Millisecond)
+		<-drawStarted
+		time.Sleep(25 * time.Millisecond)
 		slowCancel()
 	}()
 
 	start = time.Now()
 	if _, err := RenderPageContext(slowCtx, rSlow, 1, 600); !errors.Is(err, context.Canceled) {
-		t.Fatalf("in-flight WASM cancelled RenderPageContext err = %v, want context.Canceled", err)
+		t.Fatalf("in-flight cancelled RenderPageContext err = %v, want context.Canceled", err)
 	}
 	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
-		t.Errorf("in-flight WASM cancelled RenderPageContext took %v, want prompt interruption", elapsed)
+		t.Errorf("in-flight cancelled RenderPageContext took %v, want prompt interruption", elapsed)
 	}
 	if _, err := rSlow.RenderPage(1, 72); !errors.Is(err, ErrRendererStopped) {
-		t.Fatalf("subsequent RenderPage after WASM cancel = %v, want ErrRendererStopped", err)
+		t.Fatalf("subsequent RenderPage after in-flight cancel = %v, want ErrRendererStopped", err)
 	}
 
-	// 4. Verify a new renderer opens from the pool and renders cleanly afterwards
-	// (even before rSlow.Close() is called).
-	rAfter, err := factory("after.pdf", exampleData)
+	// 4. Verify a fresh renderer opens and renders cleanly afterwards, and
+	// MaxRenderPixels gracefully down-clamps DPI to fit within budget.
+	cappedFactory := DefaultRendererFactoryWithLimits(Limits{MaxRenderPixels: 50_000})
+	rAfter, err := cappedFactory("after.pdf", exampleData)
 	if err != nil {
-		t.Fatalf("open rAfter (pool slot not freed after WASM Kill?): %v", err)
+		t.Fatalf("open rAfter: %v", err)
 	}
 	defer rAfter.Close()
 
-	img, err := RenderPageContext(context.Background(), rAfter, 1, 72)
+	img, err := RenderPageContext(context.Background(), rAfter, 1, 300)
 	if err != nil {
 		t.Fatalf("rAfter.RenderPageContext failed: %v", err)
 	}
-	if img == nil || img.Bounds().Empty() {
-		t.Fatalf("rAfter.RenderPageContext returned empty image: %v", img)
+	b := img.Bounds()
+	if b.Empty() || b.Dx()*b.Dy() > 50_000 {
+		t.Fatalf("MaxRenderPixels clamp violated: bounds=%v (%d px > 50000)", b, b.Dx()*b.Dy())
 	}
 }

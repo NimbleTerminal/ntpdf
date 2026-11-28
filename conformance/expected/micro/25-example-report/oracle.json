@@ -1,0 +1,173 @@
+{
+  "pdfium_version": "pdfium-8111-v4",
+  "structure": {
+    "version": "",
+    "page_count": 3,
+    "info": {},
+    "pages": [
+      {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      {
+        "page_num": 2,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      {
+        "page_num": 3,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      }
+    ]
+  },
+  "pages": [
+    {
+      "page_num": 1,
+      "page_info": {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      "text": "ntpdf Colorimetric Reference Sheet\nBlack RGB Gray RGB Neutral CIELAB\nShadow Black RGB 12 12 12 L* 4.2\nNeutral Gray RGB 128 128 128 L* 53.6\nCobalt Reference RGB 46 117 209 L* 49.8",
+      "text_boxes": [
+        {
+          "text": "ntpdf Colorimetric Reference Sheet",
+          "rect": {
+            "x0": 65.04000091552734,
+            "y0": 719.7039794921875,
+            "x1": 332.1119689941406,
+            "y1": 734.7919921875
+          }
+        },
+        {
+          "text": "Black RGB Gray RGB Neutral CIELAB",
+          "rect": {
+            "x0": 56.83599853515625,
+            "y0": 665.656982421875,
+            "x1": 252.84498596191406,
+            "y1": 676.1069946289062
+          }
+        },
+        {
+          "text": "Shadow Black RGB 12 12 12 L* 4.2",
+          "rect": {
+            "x0": 96.53900146484375,
+            "y0": 622.802001953125,
+            "x1": 281.9549560546875,
+            "y1": 631.1069946289062
+          }
+        },
+        {
+          "text": "Neutral Gray RGB 128 128 128 L* 53.6",
+          "rect": {
+            "x0": 96.83599853515625,
+            "y0": 590.656982421875,
+            "x1": 299.19195556640625,
+            "y1": 601.1069946289062
+          }
+        },
+        {
+          "text": "Cobalt Reference RGB 46 117 209 L* 49.8",
+          "rect": {
+            "x0": 96.48400115966797,
+            "y0": 562.802001953125,
+            "x1": 316.3079528808594,
+            "y1": 571.1069946289062
+          }
+        }
+      ]
+    },
+    {
+      "page_num": 2,
+      "page_info": {
+        "page_num": 2,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      "text": ""
+    },
+    {
+      "page_num": 3,
+      "page_info": {
+        "page_num": 3,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 612,
+          "y1": 792
+        },
+        "rotation": 0
+      },
+      "text": ""
+    }
+  ]
+}

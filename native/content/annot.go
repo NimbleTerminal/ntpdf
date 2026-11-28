@@ -47,6 +47,14 @@ func (it *interpreter) interpretPageAnnotations(pageDict, pageResources cos.Dict
 		if flags&(2|32) != 0 {
 			continue
 		}
+		if ocVal, hasOC := ad.Get("OC"); hasOC {
+			if err := it.requireFeature(native.FeatureOptionalContent); err != nil {
+				return nil, err
+			}
+			if !it.doc.OCVisible(it.ctx, ocVal) {
+				continue
+			}
+		}
 
 		subtype := ad.NameValue("Subtype")
 		if subtype == "Popup" {

@@ -1,5 +1,4 @@
 import { BoobaTerminal, installActionBar, installRendererHud, parseRendererFromURL } from './booba/booba.js';
-import './ntshim/pdfium/pdfium-shim.js';
 
 const demos = {
   gallery: 'Document gallery',
@@ -33,12 +32,6 @@ function failed(error) {
   console.error(error);
 }
 async function main() {
-  status.textContent = 'Initializing PDFium renderer…';
-  try {
-    await window.ntshim?.pdfium?.ready;
-  } catch (err) {
-    console.warn('PDFium init failed (ImageMode will fall back to TextMode):', err);
-  }
   status.textContent = 'Starting terminal…';
   const go = new Go();
   const response = await fetch(`demos/${demo}.wasm`);

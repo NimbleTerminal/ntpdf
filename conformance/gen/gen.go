@@ -34,6 +34,7 @@ import (
 	"nimbleterminal.dev/ntpdf/conformance"
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/filter"
+	"nimbleterminal.dev/ntpdf/native/text"
 )
 
 // FixtureSpec defines one deterministic micro-fixture to generate.
@@ -78,28 +79,37 @@ func GenerateAll(repoRoot string) (*conformance.Manifest, error) {
 		})
 	}
 
-	// Include existing repo fixture Example.pdf (3-page table + embedded DCT images).
+	// Deterministic MIT 3-page Example.pdf fixture (colorimetric table + embedded DCT images).
 	exampleRel := "examples/pdfview/testdata/Example.pdf"
-	if exBytes, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(exampleRel))); err == nil {
-		sum := sha256.Sum256(exBytes)
-		entries = append(entries, conformance.CorpusEntry{
-			ID:        "micro/25-example-wikimedia",
-			Path:      exampleRel,
-			Tier:      conformance.TierMicro,
-			SHA256:    hex.EncodeToString(sum[:]),
-			SourceURL: "https://commons.wikimedia.org/wiki/File:Example.pdf",
-			License:   "AGPL-3.0 (standalone test document)",
-			Tags: native.NormalizeFeatures([]native.Feature{
-				native.FeatureXRefStream,
-				native.FeatureObjStm,
-				native.FeatureFlate,
-				native.FeatureText,
-				native.FeatureTrueType,
-				native.FeatureDCT,
-			}),
-			Notes: "Existing 3-page ntpdf fixture with colorimetric table text and embedded JPEG images",
-		})
+	exBytes := buildExampleReportPDF()
+	exampleFull := filepath.Join(repoRoot, filepath.FromSlash(exampleRel))
+	if err := os.MkdirAll(filepath.Dir(exampleFull), 0o755); err != nil {
+		return nil, err
 	}
+	if err := os.WriteFile(exampleFull, exBytes, 0o644); err != nil {
+		return nil, err
+	}
+	exSum := sha256.Sum256(exBytes)
+	entries = append(entries, conformance.CorpusEntry{
+		ID:        "micro/25-example-report",
+		Path:      exampleRel,
+		Tier:      conformance.TierMicro,
+		SHA256:    hex.EncodeToString(exSum[:]),
+		SourceURL: "generated://ntpdf/conformance/gen",
+		License:   "MIT",
+		Tags: native.NormalizeFeatures([]native.Feature{
+			native.FeatureXRefTable,
+			native.FeatureFlate,
+			native.FeatureText,
+			native.FeatureType1,
+			native.FeatureStandard14,
+			native.FeaturePathFill,
+			native.FeaturePathStroke,
+			native.FeatureDeviceRGB,
+			native.FeatureDCT,
+		}),
+		Notes: "Deterministic MIT 3-page ntpdf fixture: colorimetric reference table + embedded JPEG on page 1, image-only JPEG plates on pages 2-3",
+	})
 
 	manifestPath := filepath.Join(repoRoot, "conformance", "corpus.toml")
 	if existing, err := conformance.LoadManifest(manifestPath); err == nil {
@@ -448,6 +458,35 @@ func allSpecs() []FixtureSpec {
 			},
 			Notes: "Stage 7 micro-fixture: JPXDecode JP2 sRGB 5/3 reversible DWT + RCT + EBCOT MQ-coded image and J2K codestream",
 			Build: build35ImageJPX,
+		},
+		{
+			ID:   "micro/36-optional-content-ocg",
+			File: "36-optional-content-ocg.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureOptionalContent,
+				native.FeatureFormXObject,
+				native.FeatureText,
+				native.FeatureStandard14,
+				native.FeaturePathFill,
+				native.FeatureDeviceRGB,
+			},
+			Notes: "Optional Content Groups (/OCProperties): visible /ON and hidden /OFF BDC layers, /OCMD /AllOn & /AllOff policies, and Form XObject /OC",
+			Build: build36OptionalContentOCG,
+		},
+		{
+			ID:   "micro/37-text-cjk-predefined-cmap",
+			File: "37-text-cjk-predefined-cmap.pdf",
+			Tags: []native.Feature{
+				native.FeatureXRefTable,
+				native.FeatureText,
+				native.FeatureCID,
+				native.FeatureCMap,
+				native.FeatureTrueType,
+				native.FeatureFlate,
+			},
+			Notes: "Predefined Adobe-Japan1 CMaps (/90ms-RKSJ-H and /UniJIS-UTF16-H) with embedded CIDFontType2 and CID->Unicode extraction without /ToUnicode",
+			Build: build37TextCJKPredefinedCMap,
 		},
 	}
 }
@@ -2328,6 +2367,223 @@ func build35ImageJPX() []byte {
 	d.addStream("/Type /XObject /Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode", jp2)
 	d.addStream("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode", j2k)
 	d.addStream("", []byte(content))
+	return d.bytes(1)
+}
+
+func buildExampleReportPDF() []byte {
+	// Page 1 JPEG swatch banner (64x32)
+	img1 := image.NewRGBA(image.Rect(0, 0, 64, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 64; x++ {
+			img1.SetRGBA(x, y, color.RGBA{
+				R: uint8(30 + x*3),
+				G: uint8(70 + y*4),
+				B: uint8(190 - x*2),
+				A: 255,
+			})
+		}
+	}
+	var jpg1 bytes.Buffer
+	_ = jpeg.Encode(&jpg1, img1, &jpeg.Options{Quality: 92})
+
+	// Page 2 JPEG color-ramp plate (96x120)
+	img2 := image.NewRGBA(image.Rect(0, 0, 96, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 96; x++ {
+			img2.SetRGBA(x, y, color.RGBA{
+				R: uint8((x * 255) / 95),
+				G: uint8((y * 220) / 119),
+				B: uint8(240 - (x*200)/95),
+				A: 255,
+			})
+		}
+	}
+	var jpg2 bytes.Buffer
+	_ = jpeg.Encode(&jpg2, img2, &jpeg.Options{Quality: 92})
+
+	// Page 3 JPEG geometric target plate (96x120)
+	img3 := image.NewRGBA(image.Rect(0, 0, 96, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 96; x++ {
+			dx, dy := x-48, y-60
+			r2 := dx*dx + dy*dy
+			var c color.RGBA
+			switch {
+			case r2 < 220:
+				c = color.RGBA{235, 180, 45, 255}
+			case r2 < 900:
+				c = color.RGBA{35, 95, 175, 255}
+			case r2 < 2000:
+				c = color.RGBA{45, 165, 120, 255}
+			default:
+				c = color.RGBA{236, 240, 246, 255}
+			}
+			img3.SetRGBA(x, y, c)
+		}
+	}
+	var jpg3 bytes.Buffer
+	_ = jpeg.Encode(&jpg3, img3, &jpeg.Options{Quality: 92})
+
+	p1 := strings.Join([]string{
+		"0.14 0.22 0.36 rg 48 708 516 42 re f",
+		"BT /F2 16 Tf 1 1 1 rg 64 723 Td (ntpdf Colorimetric Reference Sheet) Tj ET",
+		"BT /F2 11 Tf 0.12 0.16 0.22 rg 56 668 Td (Black RGB Gray RGB Neutral CIELAB) Tj ET",
+		"0.75 0.78 0.82 RG 1 w 48 656 m 564 656 l S",
+		"0.12 0.12 0.12 rg 56 618 28 18 re f",
+		"BT /F1 11 Tf 0.15 0.15 0.15 rg 96 623 Td (Shadow Black   RGB 12 12 12   L* 4.2) Tj ET",
+		"0.50 0.50 0.50 rg 56 588 28 18 re f",
+		"BT /F1 11 Tf 0.15 0.15 0.15 rg 96 593 Td (Neutral Gray   RGB 128 128 128   L* 53.6) Tj ET",
+		"0.18 0.46 0.82 rg 56 558 28 18 re f",
+		"BT /F1 11 Tf 0.15 0.15 0.15 rg 96 563 Td (Cobalt Reference   RGB 46 117 209   L* 49.8) Tj ET",
+		"q 176 0 0 88 380 552 cm /Im1 Do Q",
+	}, "\n")
+	p2 := "q 432 0 0 540 90 126 cm /Im2 Do Q\n"
+	p3 := "q 432 0 0 540 90 126 cm /Im3 Do Q\n"
+
+	d := newRawDoc("1.4")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")                                                                                                                               // 1
+	d.addObj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] >>")                                                                                   // 2
+	d.addObj("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R /F2 7 0 R >> /XObject << /Im1 8 0 R >> >> /Contents 11 0 R >>")                                    // 3
+	d.addObj("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im2 9 0 R >> >> /Contents 12 0 R >>")                                                                    // 4
+	d.addObj("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im3 10 0 R >> >> /Contents 13 0 R >>")                                                                   // 5
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")                                                                               // 6
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")                                                                          // 7
+	d.addStream("/Type /XObject /Subtype /Image /Width 64 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpg1.Bytes())                              // 8
+	d.addStream("/Type /XObject /Subtype /Image /Width 96 /Height 120 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpg2.Bytes())                             // 9
+	d.addStream("/Type /XObject /Subtype /Image /Width 96 /Height 120 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpg3.Bytes())                             // 10
+	d.addStream("/Filter /FlateDecode", zlibCompress([]byte(p1)))                                                                                                               // 11
+	d.addStream("", []byte(p2))                                                                                                                                                 // 12
+	d.addStream("", []byte(p3))                                                                                                                                                 // 13
+	return d.bytes(1)
+}
+
+func build36OptionalContentOCG() []byte {
+	content := strings.Join([]string{
+		"0.95 0.96 0.98 rg 12 12 216 156 re f",
+		// Visible OCG layer (/MCVis -> obj 4 ON)
+		"/OC /MCVis BDC",
+		"0.16 0.52 0.84 rg 24 116 192 34 re f",
+		"BT /F1 14 Tf 1 1 1 rg 34 128 Td (Visible Layer) Tj ET",
+		"EMC",
+		// Hidden OCG layer (/MCHid -> obj 5 OFF): crimson bar must be suppressed!
+		"/OC /MCHid BDC",
+		"0.88 0.12 0.18 rg 24 68 192 34 re f",
+		"EMC",
+		// OCMD AllOff over [obj 5] -> visible!
+		"/OC /MCMDOk BDC",
+		"0.18 0.66 0.42 rg 24 24 88 32 re f",
+		"EMC",
+		// OCMD AllOn over [obj 4, obj 5] -> hidden!
+		"/OC /MCMDNo BDC",
+		"0.92 0.45 0.10 rg 24 24 88 32 re f",
+		"EMC",
+		// Form XObjects with /OC: FmVis (ON) draws gold square, FmHid (OFF) skipped!
+		"q 1 0 0 1 128 24 cm /FmVis Do /FmHid Do Q",
+	}, "\n")
+
+	fmVis := "0.92 0.72 0.18 rg 0 0 88 32 re f\n"
+	fmHid := "0.85 0.10 0.80 rg 0 0 88 32 re f\n"
+
+	d := newRawDoc("1.5")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /BaseState /ON /ON [4 0 R] /OFF [5 0 R] /Order [4 0 R 5 0 R] >> >> >>") // 1
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")                                                                                                        // 2
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 180] /Resources << " +
+		"/Font << /F1 8 0 R >> " +
+		"/Properties << /MCVis 4 0 R /MCHid 5 0 R /MCMDOk 6 0 R /MCMDNo 7 0 R >> " +
+		"/XObject << /FmVis 9 0 R /FmHid 10 0 R >> " +
+		">> /Contents 11 0 R >>") // 3
+	d.addObj("<< /Type /OCG /Name (Visible Layer) >>")                                     // 4
+	d.addObj("<< /Type /OCG /Name (Hidden Layer) >>")                                      // 5
+	d.addObj("<< /Type /OCMD /OCGs [5 0 R] /P /AllOff >>")                                 // 6
+	d.addObj("<< /Type /OCMD /OCGs [4 0 R 5 0 R] /P /AllOn >>")                            // 7
+	d.addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>") // 8
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 88 32] /OC 4 0 R", []byte(fmVis)) // 9
+	d.addStream("/Type /XObject /Subtype /Form /BBox [0 0 88 32] /OC 5 0 R", []byte(fmHid)) // 10
+	d.addStream("", []byte(content))                                                        // 11
+	return d.bytes(1)
+}
+
+func build37TextCJKPredefinedCMap() []byte {
+	ttfRaw, err := ntfonts.Embedded.Face("IBM Plex Sans", "Regular")
+	if err != nil {
+		panic(err)
+	}
+	face, err := gtfont.ParseTTF(bytes.NewReader(ttfRaw))
+	if err != nil {
+		panic(err)
+	}
+	upem := float64(face.Upem())
+
+	cmSJIS, ok := text.PredefinedCMap("90ms-RKSJ-H")
+	if !ok {
+		panic("missing 90ms-RKSJ-H predefined CMap")
+	}
+	cmUTF16, ok := text.PredefinedCMap("UniJIS-UTF16-H")
+	if !ok {
+		panic("missing UniJIS-UTF16-H predefined CMap")
+	}
+
+	// Map Adobe-Japan1 CIDs resolved via 90ms-RKSJ-H ('C','J','K' + 2-byte Shift-JIS 'A','B' 0x8260,0x8261)
+	// and UniJIS-UTF16-H (<004F><004B> "OK") onto IBM Plex Sans GIDs via /CIDToGIDMap!
+	type glyphAssign struct {
+		cid uint32
+		ch  rune
+	}
+	cidC, _ := cmSJIS.LookupCID(text.CodeUnit{Code: 'C', ByteLen: 1})
+	cidJ, _ := cmSJIS.LookupCID(text.CodeUnit{Code: 'J', ByteLen: 1})
+	cidK, _ := cmSJIS.LookupCID(text.CodeUnit{Code: 'K', ByteLen: 1})
+	cidFWA, _ := cmSJIS.LookupCID(text.CodeUnit{Code: 0x8260, ByteLen: 2}) // Fullwidth 'Ａ' (U+FF21)
+	cidFWB, _ := cmSJIS.LookupCID(text.CodeUnit{Code: 0x8261, ByteLen: 2}) // Fullwidth 'Ｂ' (U+FF22)
+	cidO, _ := cmUTF16.LookupCID(text.CodeUnit{Code: 0x004F, ByteLen: 2})
+	cidK2, _ := cmUTF16.LookupCID(text.CodeUnit{Code: 0x004B, ByteLen: 2})
+
+	assigns := []glyphAssign{
+		{cidC, 'C'},
+		{cidJ, 'J'},
+		{cidK, 'K'},
+		{cidFWA, 'A'},
+		{cidFWB, 'B'},
+		{cidO, 'O'},
+		{cidK2, 'K'},
+	}
+	maxCID := uint32(0)
+	for _, a := range assigns {
+		if a.cid > maxCID {
+			maxCID = a.cid
+		}
+	}
+	cidToGID := make([]byte, (maxCID+1)*2)
+	var wEntries []string
+	seenCID := map[uint32]bool{}
+	for _, a := range assigns {
+		if seenCID[a.cid] {
+			continue
+		}
+		seenCID[a.cid] = true
+		gid, _ := face.NominalGlyph(a.ch)
+		binary.BigEndian.PutUint16(cidToGID[a.cid*2:], uint16(gid))
+		w := int(float64(face.HorizontalAdvance(gid))*1000.0/upem + 0.5)
+		wEntries = append(wEntries, fmt.Sprintf("%d [%d]", a.cid, w))
+	}
+
+	content := strings.Join([]string{
+		"0.96 0.97 0.99 rg 10 10 220 140 re f",
+		"BT 0.12 0.18 0.30 rg /F0 22 Tf 24 102 Td <434A4B82608261> Tj ET",
+		"BT 0.15 0.45 0.32 rg /F1 20 Tf 24 52 Td <004F004B> Tj ET",
+	}, "\n")
+	ttfCompressed := zlibCompress(ttfRaw)
+
+	d := newRawDoc("1.5")
+	d.addObj("<< /Type /Catalog /Pages 2 0 R >>")                                                                                                              // 1
+	d.addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")                                                                                                       // 2
+	d.addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 160] /Resources << /Font << /F0 4 0 R /F1 5 0 R >> >> /Contents 10 0 R >>")                      // 3
+	d.addObj("<< /Type /Font /Subtype /Type0 /BaseFont /IBMPlexJP1 /Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R] >>")                                         // 4
+	d.addObj("<< /Type /Font /Subtype /Type0 /BaseFont /IBMPlexJP2 /Encoding /UniJIS-UTF16-H /DescendantFonts [6 0 R] >>")                                      // 5
+	d.addObj(fmt.Sprintf("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /IBMPlexJP /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> /DW 600 /W [%s] /FontDescriptor 7 0 R /CIDToGIDMap 9 0 R >>", strings.Join(wEntries, " "))) // 6
+	d.addObj("<< /Type /FontDescriptor /FontName /IBMPlexJP /Flags 4 /FontBBox [-200 -250 1200 950] /ItalicAngle 0 /Ascent 780 /Descent -220 /CapHeight 698 /StemV 88 /FontFile2 8 0 R >>") // 7
+	d.addStream(fmt.Sprintf("/Length1 %d /Filter /FlateDecode", len(ttfRaw)), ttfCompressed)                                                                    // 8
+	d.addStream("", cidToGID)                                                                                                                                   // 9
+	d.addStream("", []byte(content))                                                                                                                            // 10
 	return d.bytes(1)
 }
 

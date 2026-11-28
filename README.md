@@ -1,4 +1,4 @@
-# ntpdf — Terminal PDF viewer widget for Bubble Tea
+# ntpdf — Pure-Go Terminal PDF Viewer & Renderer for Bubble Tea
 
 <p>
     <a href="https://github.com/nimbleterminal/ntpdf/tags"><img src="https://img.shields.io/github/tag/nimbleterminal/ntpdf.svg" alt="Latest Release"></a>
@@ -6,7 +6,7 @@
     <a href="https://github.com/nimbleterminal/ntpdf/blob/main/CODE_OF_CONDUCT.md"><img src="https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg" alt="Code Of Conduct"></a>
 </p>
 
-`ntpdf` (`nimbleterminal.dev/ntpdf`) is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) widget that renders PDF documents in the terminal. It pairs [`ledongthuc/pdf`](https://github.com/ledongthuc/pdf) for pure-Go text extraction with [`ntpicture`](https://github.com/nimbleterminal/ntpicture) (`nimbleterminal.dev/ntpicture`) for image rendering — half-block glyphs anywhere, full-resolution Kitty graphics on terminals that support them (Kitty, Ghostty, WezTerm). Browser-based image rendering uses [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium).
+`ntpdf` (`nimbleterminal.dev/ntpdf`) is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) widget and headless PDF rendering library written in **100% pure Go** (`CGO_ENABLED=0`, zero C++/WASM sub-runtimes, zero external JS/CDN shims). It pairs pure-Go PDF parsing and display-list rasterization ([`ntpdf/native`](./native) + [`ntpdf/render`](./render)) with [`ntpicture`](https://github.com/nimbleterminal/ntpicture) (`nimbleterminal.dev/ntpicture`) for terminal presentation — half-block glyphs anywhere, full-resolution Kitty graphics on terminals that support them (Kitty, Ghostty, WezTerm), and shared-memory RGBA frames in browser WebAssembly.
 
 [**Try out the live WASM demo.**](https://nimbleterminal.github.io/ntpdf)
 
@@ -14,8 +14,8 @@
 
 The widget has two modes:
 
-- **Text mode** extracts plain text from the PDF and shows styled placeholders for embedded images.
-- **Image mode** rasterizes pages via a pluggable `Renderer`. The default backs onto [`go-pdfium`](https://github.com/klippa-app/go-pdfium) running PDFium as WebAssembly (via [wazero](https://wazero.io)) — **CGO-free, no system dependencies, no external binaries.** Bring-your-own renderers (server-rasterized PNGs, MuPDF, etc.) plug in via the same interface.
+- **Text mode** extracts positioned text runs from the PDF and shows styled placeholders for embedded images.
+- **Image mode** rasterizes pages via a pluggable `Renderer`. The built-in `DefaultRendererFactory()` runs `ntpdf/native` in pure Go across **native OS builds, browser WebAssembly (`GOOS=js GOARCH=wasm`), and WASI (`GOOS=wasip1 GOARCH=wasm`)** — supporting vector paths, TrueType/Type 1/CFF/CID/CJK/Type 3 fonts, DCT/CCITT/JBIG2/JPX/inline images, CIE/ICC/CMYK/Separation/DeviceN colour spaces, tiling patterns, Shadings 1–7, 16-mode transparency/soft-mask/knockout compositing, optional content layers (`/OCProperties`), and annotation/AcroForm appearances while cleanly declining active content (`JavaScript`, `XFA`, `/Launch`, `3D`).
 
 ## Quickstart
 
@@ -73,10 +73,10 @@ task build-examples
 ./bin/ntpdf-pdfview path/to/your.pdf
 ```
 
-All five examples also compile to WebAssembly and run in the browser via [`booba`](https://github.com/nimbleterminal/booba), publishing their key bindings as interactive action buttons above the terminal:
+All five examples also compile to WebAssembly and run in the browser via [`booba`](https://github.com/nimbleterminal/booba) with zero external JS PDF libraries or CDN downloads:
 
 ```sh
-task serve-wasm-site   # builds web/demos/*.wasm, stages booba + pdfium assets, serves http://localhost:8000/web/
+task serve-wasm-site   # builds web/demos/*.wasm, stages booba assets, serves http://localhost:8000/web/
 ```
 
 The browser demos use booba v0.12.1 and request `ntpicture`'s Kitty shared-memory transport, passing raw RGBA frames without PNG encoding or base64 image payloads, and falling back to direct PNG when the browser bridge is unavailable. Call `Model.Dispose()` (returning the terminal placement cleanup `tea.Cmd`) or `Model.Close()` when disposing the widget.
@@ -85,12 +85,12 @@ The browser demos use booba v0.12.1 and request `ntpicture`'s Kitty shared-memor
 
 | Mode | What it does | Where it works |
 |---|---|---|
-| `ntpdf.TextMode` (default) | Plain text via `ledongthuc/pdf`, styled with lipgloss; embedded images shown as boxed placeholders | Everywhere, including WASM |
-| `ntpdf.ImageMode` | Rasterized page via a `Renderer` (default: `go-pdfium`/wazero on native, the `@embedpdf/pdfium` JS bridge under `GOOS=js`), fed to `nimbleterminal.dev/ntpicture`. Supports zoom (`+`/`-` up to ×64) and pan (arrow keys when zoomed) | Native + browser-WASM out of the box; WASI needs a custom `RendererFactory` |
+| `ntpdf.TextMode` (default) | Plain positioned text via `pdfdoc` / `ledongthuc/pdf`, styled with lipgloss; embedded images shown as boxed placeholders | Everywhere, including `js/wasm` and `wasip1/wasm` |
+| `ntpdf.ImageMode` | Rasterized page via a `Renderer` (default: pure-Go `ntpdf/native`), fed to `nimbleterminal.dev/ntpicture`. Supports zoom (`+`/`-` up to ×64) and pan (arrow keys when zoomed) | Everywhere — native OS, `GOOS=js GOARCH=wasm`, and `GOOS=wasip1 GOARCH=wasm` |
 
 `pv.ToggleMode()` returns a `tea.Cmd` that swaps modes and re-renders. Image mode internally uses `ntpicture.PictureGlyph` (universal half-blocks) or `ntpicture.PictureKitty` (high-resolution); switch between them with `pv.ToggleRenderMode()`.
 
-## Renderer
+## Renderer & Security Profiles (`ntpdf/render` & `ntpdf/native`)
 
 ```go
 type Renderer interface {
@@ -103,13 +103,7 @@ type RendererFactory func(name string, data []byte) (Renderer, error)
 
 The factory is **bytes-first**: the widget reads file contents once (subject to `Limits.MaxFileBytes`) and hands the bytes to the factory, so custom factories never have to implement their own file I/O. Hosts that already have the bytes in memory — an `//go:embed` blob, an HTTP response, a server-pushed buffer — can skip the path round-trip via `pv.SetPDFData(name, data)` or `Config.InitialData` / `InitialName`.
 
-The widget treats `Config.RendererFactory` as optional. When nil, `NewWithConfig` calls `DefaultRendererFactory()`:
-
-- **Native builds** return a `go-pdfium`-backed factory. The first call lazily initialises a wazero pool with the embedded `pdfium.wasm` blob (cold start ~hundreds of ms; warm calls are fast).
-- **Browser-WASM (`GOOS=js GOARCH=wasm`)** bridges to [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) via the [`ntshim/pdfium`](https://github.com/nimbleterminal/ntshim) (`nimbleterminal.dev/ntshim/pdfium`) package. The host loads `web/ntshim/pdfium/pdfium-shim.js` (installed by `go tool ntshim-assets web/ --shim=pdfium`), which fetches the PDFium WebAssembly build from the jsDelivr CDN and populates `window.ntshim.pdfium` — the Go renderer picks it up and uses the same PDFium engine that runs natively. See `web/site.js` for the wiring.
-- **WASI (`GOOS=wasip1 GOARCH=wasm`)** returns nil. wazero can technically run interpreted inside WASI but the performance would be unusable for PDF rasterization.
-
-When the factory returns nil (or fails), ImageMode requests fall back to TextMode at View() time. Hosts that ship a server-side rasterizer can wire up their own `RendererFactory` and keep Image mode in WASM. Each loaded document gets its own `Renderer`; `pv.Dispose()` / `pv.Close()` releases the document handle and picture transport resources when a longer-lived host wants explicit cleanup.
+When `Config.RendererFactory` is nil, `NewWithConfig` uses `DefaultRendererFactoryWithLimits(cfg.Limits)`, running `ntpdf/native` directly in Go on every platform. Callers that want explicit capability gating (`locked`, `safe`, `strict`, `default`) can wire `render.Factory(render.EngineNative, profile)` or `render.WorkerRendererFactory(...)` from [`nimbleterminal.dev/ntpdf/render`](./render).
 
 ### Loading APIs
 
@@ -123,14 +117,15 @@ When the factory returns nil (or fails), ImageMode requests fall back to TextMod
 
 ### Renderer state introspection
 
-- `pv.HasRenderer() bool` — true when the configured factory actually opened a Renderer for the current document. False after a failed factory call (a hostile-doc rasterizer init failure, or no factory configured on WASM). Pair with the next.
-- `pv.RendererErr() error` — the most recent factory error, persisted across the document's lifetime (cleared on the next `SetPDF`). Surface it in your status bar to explain why ImageMode is unavailable.
+- `pv.HasRenderer() bool` — true when the configured factory opened a Renderer for the current document.
+- `pv.RendererErr() error` — the most recent factory error, persisted across the document's lifetime (cleared on the next `SetPDF`). Surface it in your status bar to explain why ImageMode declined or failed.
 
-## Resource limits (`Config.Limits`) & Headless Reader (`ntpdf/pdfdoc`)
+## Resource limits (`Config.Limits`) & Headless Packages (`ntpdf/pdfdoc`, `ntpdf/native`, `ntpdf/render`)
 
-PDFs are an untrusted-input format; hostile or malformed documents can claim billions of pages, hide objects or cross-reference tables inside strings, chain decompression bombs, demand 100 GB rasterizations, or panic the parser.
+PDFs are an untrusted-input format; hostile or malformed documents can claim billions of pages, hide objects or cross-reference tables inside strings, chain decompression bombs, demand 100 GB rasterizations, or panic a naive parser.
 
-Before `ntpdf` hands bytes to `github.com/ledongthuc/pdf` in `TextMode`, it validates and opens the document through [`nimbleterminal.dev/ntpdf/pdfdoc`](./pdfdoc) — a standalone, headless PDF reader package with no Bubble Tea dependency. `pdfdoc.Open(data, limits)` enforces a fail-closed lexical, cross-reference, and stream-inflation preflight before constructing a `Document`, and exposes per-document (`NumPages`, `Version`, `Info`) and per-page (`MediaBox`, `PageSize`, `PageText`, `PageTextRuns`, `PageImages`) queries with synchronous panic recovery.
+- [`nimbleterminal.dev/ntpdf/native`](./native) & [`nimbleterminal.dev/ntpdf/render`](./render) provide a closed-by-default `Profile` and `Budget` system (`MaxFileBytes`, `MaxObjects`, `MaxPages`, `MaxStreamBytes`, `MaxInflatedBytes`, `MaxDepth`, `MaxImagePixels`, `MaxOperators`, `Timeout`), upfront feature inventory, panic-to-error recovery, and clean `*native.DeclinedError` reporting (*"decline, never misrender"*).
+- [`nimbleterminal.dev/ntpdf/pdfdoc`](./pdfdoc) provides a standalone, headless text/box reader with fail-closed lexical, cross-reference, and stream-inflation preflight before constructing a `Document`.
 
 `Config.Limits` exposes conservative caps applied automatically:
 
@@ -138,39 +133,31 @@ Before `ntpdf` hands bytes to `github.com/ledongthuc/pdf` in `TextMode`, it vali
 |---|---|---|
 | `MaxFileBytes` | 256 MiB | Input PDF byte length (bounded filesystem read and in-memory byte slice) |
 | `MaxPages` | 10 000 | Refuses to load PDFs claiming more pages |
-| `MaxStreamBytes` | 256 MiB | Maximum inflated size of any single PDF stream during preflight |
-| `MaxInflatedBytes` | 1 GiB | Maximum total inflated size across all PDF streams during preflight |
+| `MaxStreamBytes` | 256 MiB | Maximum inflated size of any single PDF stream |
+| `MaxInflatedBytes` | 1 GiB | Maximum total inflated size across all PDF streams |
 | `MaxImagesPerPage` | 1024 | Caps image draw enumeration (`Do` XObjects, nested `Form` XObjects, inline `BI`) per page |
 | `MaxRenderDPI` | 600 | Per-call DPI clamp applied to every renderer (custom factories included) |
-| `MaxRenderPixels` | 100 000 000 | Default renderer queries page size and lowers DPI to fit the bitmap budget (also caps preflight image streams / predictors) |
+| `MaxRenderPixels` | 100 000 000 | Default renderer queries page size and lowers DPI to fit the bitmap budget |
 
-Set any field to `-1` to disable that cap for trusted input; zero uses the default. Per-page text extraction is panic-guarded — a malformed page yields an empty placeholder rather than crashing the load.
+Set any field to `-1` to disable that cap for trusted input; zero uses the default.
 
-> **Process isolation for untrusted input:** The default renderer and direct `pdfdoc.Open` calls run parsing in the calling process. Select `WorkerRendererFactory` to move preflight, text extraction, page metadata, and rasterization into an ntmediabox worker with bounded RPC deadlines. Confined loading fails on worker errors without host parsing fallback. OS confinement is required unless explicitly disabled with `AllowUnsandboxed`. See [SECURITY.md](./SECURITY.md) for setup, limits, platform requirements, and the security boundary.
+> **Process isolation for untrusted input:** The default renderer and direct `pdfdoc.Open` / `render.OpenNative` calls run pure-Go parsing in the calling process. Select `ntpdf.WorkerRendererFactory` or `render.WorkerRendererFactory` to move preflight, text extraction, page metadata, and rasterization into an OS-confined `ntmediabox` + `ntconfine` worker process with bounded RPC deadlines and monotonic profile intersection. Confined loading fails closed on worker errors without host parsing fallback. See [SECURITY.md](./SECURITY.md) for setup, limits, platform requirements, and the security boundary.
 
 ### Sanitizing PDF-derived strings
 
-PDF metadata, error messages, and host-supplied paths can carry C0/C1 control sequences and Unicode bidi format chars ("Trojan Source"-style attacks). The widget's own status text is already sanitized. For host-displayed strings derived from the PDF or its filename — e.g. `RendererErr().Error()` rendered into your status bar — use `ntpdf.SanitizeForTerminal(s string) string`, which drops anything outside Unicode's printable categories and folds newlines / tabs to single spaces.
+PDF metadata, error messages, and host-supplied paths can carry C0/C1 control sequences and Unicode bidi format chars ("Trojan Source"-style attacks). The widget's own status text is already sanitized, and `native/doc.Structure.Sanitized()` strips terminal/bidi controls from parsed metadata, outlines, and link URIs. For host-displayed strings derived from the PDF or its filename, call `ntpdf.SanitizeForTerminal(s string) string`.
 
 ## Known caveats
 
 - **WASM dependencies.** `wasm.work` selects the Bubble Tea fork with browser support; native builds use the upstream dependency in `go.mod`. The WASM tasks and CI select this workspace automatically.
-- **Binary size grows by ~5 MB** from the embedded `pdfium.wasm` blob. The first ImageMode toggle pays a wazero compile cost (hundreds of ms); subsequent renders are fast. Programs that never enter ImageMode skip the cost entirely (pool init is `sync.Once`-gated and deferred to the first factory call).
-- **Browser-WASM ImageMode requires the host page to load `web/ntshim/pdfium/pdfium-shim.js`** (installed by `go tool ntshim-assets web/ --shim=pdfium`). The script loads `@embedpdf/pdfium` from the jsDelivr CDN — no npm install or bundler needed. Without it, the renderer factory returns an error on the first ImageMode toggle and ImageMode degrades to TextMode — the rest of the widget keeps working.
-- **WASI builds have no built-in image renderer.** `DefaultRendererFactory` returns nil. Hosts that need rasterization there can wire up a server-side rasterizer via `RendererFactory`; custom factories remain responsible for decoder resource caps and request timeouts. The widget enforces `Config.Limits.MaxFileBytes` before dispatching input to any factory.
-- **PDFs are read fully into memory before rasterization.** `go-pdfium`'s `OpenDocument` takes a `[]byte`. For typical documents (single-digit MB) this is fine; multi-hundred-MB PDFs will use proportional RAM.
-- **Per-page text extraction failures (including library panics) drop the page to an empty placeholder** rather than failing the whole load. A page that ledongthuc/pdf can't decode or that triggers a parser panic renders as a blank grid + image placeholder; ImageMode still rasterizes it correctly.
-- **Image placeholders count drawn images (`Do` image XObjects, nested `Form` XObjects, and inline `BI` images)** in the page content stream, up to `Limits.MaxImagesPerPage`. Images listed in `/Resources/XObject` that are never drawn on the page are not counted.
+- **PDFs are read into memory before parsing/rasterization.** Both `SetPDF` and `SetPDFData` operate on a bounded `[]byte` slice capped by `Limits.MaxFileBytes`.
+- **Unsupported or active PDF features decline cleanly.** Documents requiring non-empty user passwords, public-key encryption, XFA forms, JavaScript, `/Launch`, or 3D/multimedia annotations return a structured `*native.DeclinedError` rather than misrendering; in the TUI widget, ImageMode gracefully falls back to TextMode when a document or page declines.
 - **Kitty placement composition through lipgloss** is best-effort. `ntpicture.Picture.View()` embeds the Kitty placement escapes directly in the rendered string, which composes cleanly inside `lipgloss.JoinVertical` and basic borders. Glyph mode has no such caveat.
-- **Vibe coded** This comment was inserted by a human.
 
 ## License
 
-The embedded [`Example.pdf`](./examples/pdfview/testdata/Example.pdf) is obtained from [WikiMedia Commons under AGPL](https://commons.wikimedia.org/wiki/File:Example.pdf#Licensing).
-
-Thanks to the [`ledongthuc/pdf`](https://github.com/ledongthuc/pdf) and [`embedpdf/embed-pdf-viewer`](https://github.com/embedpdf/embed-pdf-viewer) PDF libraries and their authors.
-
 [MIT License](./LICENSE.txt) — Copyright (c) 2026 [Neomantra Corp](https://www.neomantra.com).
+See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for third-party dependency and embedded Adobe CMap BSD-3-Clause notices.
 
 ----
 Made with :heart: and :fire: by the team behind [Nimble.Markets](https://nimble.markets).

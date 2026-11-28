@@ -42,9 +42,16 @@ func TestGeneratedPDFsParseAndRender(t *testing.T) {
 				DefaultMode: ntpdf.TextMode,
 				InitialData: s.Data,
 				InitialName: s.Name,
-				// Skip pdfium startup in fast unit test; test text extraction & structure first.
-				RendererFactory: func(string, []byte) (ntpdf.Renderer, error) { return nil, nil },
 			})
+			r, rerr := ntpdf.DefaultRendererFactory()(s.Name, s.Data)
+			if rerr != nil || r == nil {
+				t.Fatalf("DefaultRendererFactory(%s): r=%v err=%v", s.Name, r, rerr)
+			}
+			img, ierr := r.RenderPage(1, 72)
+			_ = r.Close()
+			if ierr != nil || img == nil || img.Bounds().Empty() {
+				t.Fatalf("RenderPage(%s, 1, 72): img=%v err=%v", s.Name, img, ierr)
+			}
 			cmd := m.Init()
 			if cmd == nil {
 				t.Fatal("Init returned nil")

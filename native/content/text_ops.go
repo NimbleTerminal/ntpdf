@@ -347,40 +347,42 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 			var type3Items []displaylist.Item
 			var gBox displaylist.Rect
 
-			if fn.Kind == font.KindType3 && dg.Type3Stream != nil {
-				raw, err := it.file.DecodeStream(it.ctx, dg.Type3Stream)
-				if err != nil {
-					return nil, err
-				}
-				charGS := gs.clone()
-				charGS.ctm = gs.ctm.Mul(gs.text.tm).
-					Mul(displaylist.Matrix{tfs * th, 0, 0, tfs, 0, ts}).
-					Mul(fn.FontMatrix)
-				savedT3 := it.inType3Uncoloured
-				it.inType3Uncoloured = false
-				t3Items, err := it.runStream(dg.Type3Stream.ObjID, raw, fn.Type3Res, charGS, it.curDepth+1)
-				it.inType3Uncoloured = savedT3
-				if err != nil {
-					return nil, err
-				}
-				type3Items = t3Items
-			} else if dg.Outline != nil && len(dg.Outline.Verbs) > 0 {
-				xScale := 1.0
-				if dg.VisualScale > 0 {
-					xScale = dg.VisualScale
-				}
-				upem := max(1.0, dg.Upem)
-				glyphMat := gs.ctm.Mul(gs.text.tm).Mul(displaylist.Matrix{
-					(tfs * th / upem) * xScale, 0,
-					0, tfs / upem,
-					0, ts,
-				})
-				tp := transformPath(*dg.Outline, glyphMat)
-				pageOutline = &tp
-				gBox = pathBounds(tp)
-				if gs.text.renderMode >= displaylist.TextFillClip {
-					gs.text.clipPath.Verbs = append(gs.text.clipPath.Verbs, tp.Verbs...)
-					gs.text.clipPath.Points = append(gs.text.clipPath.Points, tp.Points...)
+			if it.ocHiddenDepth == 0 {
+				if fn.Kind == font.KindType3 && dg.Type3Stream != nil {
+					raw, err := it.file.DecodeStream(it.ctx, dg.Type3Stream)
+					if err != nil {
+						return nil, err
+					}
+					charGS := gs.clone()
+					charGS.ctm = gs.ctm.Mul(gs.text.tm).
+						Mul(displaylist.Matrix{tfs * th, 0, 0, tfs, 0, ts}).
+						Mul(fn.FontMatrix)
+					savedT3 := it.inType3Uncoloured
+					it.inType3Uncoloured = false
+					t3Items, err := it.runStream(dg.Type3Stream.ObjID, raw, fn.Type3Res, charGS, it.curDepth+1)
+					it.inType3Uncoloured = savedT3
+					if err != nil {
+						return nil, err
+					}
+					type3Items = t3Items
+				} else if dg.Outline != nil && len(dg.Outline.Verbs) > 0 {
+					xScale := 1.0
+					if dg.VisualScale > 0 {
+						xScale = dg.VisualScale
+					}
+					upem := max(1.0, dg.Upem)
+					glyphMat := gs.ctm.Mul(gs.text.tm).Mul(displaylist.Matrix{
+						(tfs * th / upem) * xScale, 0,
+						0, tfs / upem,
+						0, ts,
+					})
+					tp := transformPath(*dg.Outline, glyphMat)
+					pageOutline = &tp
+					gBox = pathBounds(tp)
+					if gs.text.renderMode >= displaylist.TextFillClip {
+						gs.text.clipPath.Verbs = append(gs.text.clipPath.Verbs, tp.Verbs...)
+						gs.text.clipPath.Points = append(gs.text.clipPath.Points, tp.Points...)
+					}
 				}
 			}
 
@@ -424,7 +426,7 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 		}
 	}
 
-	if len(placed) == 0 {
+	if len(placed) == 0 || it.ocHiddenDepth > 0 {
 		return nil, nil
 	}
 

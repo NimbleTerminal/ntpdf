@@ -27,6 +27,7 @@ import (
 
 // ShowOptions configures `ntpdf-conform show <file> <page>`.
 type ShowOptions struct {
+	RepoRoot string
 	FilePath string
 	PageNum  int
 	DPI      int
@@ -48,10 +49,9 @@ type ShowResult struct {
 	HTMLPath      string
 }
 
-// ShowPage renders native, PDFium oracle, difference heat map (plus optional
-// mutool/pdftoppm second opinion if installed on PATH), prints a side-by-side
-// strip to Stdout via ntpicture (Ghostty/Kitty graphics with half-block
-// fallback), and writes an HTML visual triage report.
+// ShowPage renders native, golden/reference expectation (or mutool/pdftoppm if
+// installed on PATH), and Oklab difference heat map, prints a side-by-side
+// strip to Stdout via ntpicture, and writes an HTML visual triage report.
 func ShowPage(ctx context.Context, opts ShowOptions) (*ShowResult, error) {
 	if opts.DPI <= 0 {
 		opts.DPI = 150
@@ -68,32 +68,44 @@ func ShowPage(ctx context.Context, opts ShowOptions) (*ShowResult, error) {
 		return nil, err
 	}
 
-	oracleImg, err := RenderSingleDPI(ctx, opts.FilePath, data, opts.PageNum, opts.DPI)
-	if err != nil {
-		return nil, fmt.Errorf("pdfium oracle render: %w", err)
+	root := opts.RepoRoot
+	if root == "" {
+		root = "."
+	}
+	_, oracleImg := LookupReferenceRaster(root, data, opts.PageNum, opts.DPI)
+	secName, secImg := tryExternalRenderer(ctx, opts.FilePath, opts.PageNum, opts.DPI)
+	if oracleImg == nil && secImg != nil {
+		oracleImg = secImg
+		secImg = nil
+		secName = ""
 	}
 
-	res := &ShowResult{
-		OracleImg: oracleImg,
-	}
-
+	res := &ShowResult{}
 	nr, nerr := render.OpenNative(opts.FilePath, data, opts.Profile)
 	if nr != nil {
 		defer nr.Close()
 	}
+	fallbackW, fallbackH := 612, 792
+	if oracleImg != nil {
+		fallbackW, fallbackH = oracleImg.Bounds().Dx(), oracleImg.Bounds().Dy()
+	}
 	if nerr != nil {
 		res.NativeOutcome = nerr.Error()
-		res.NativeImg = placeholderBanner(oracleImg.Bounds().Dx(), oracleImg.Bounds().Dy(), color.RGBA{55, 65, 81, 255})
+		res.NativeImg = placeholderBanner(fallbackW, fallbackH, color.RGBA{55, 65, 81, 255})
 	} else {
 		nres, rerr := nr.RenderPage(ctx, opts.PageNum, render.Options{DPI: opts.DPI})
 		if rerr != nil {
 			res.NativeOutcome = rerr.Error()
-			res.NativeImg = placeholderBanner(oracleImg.Bounds().Dx(), oracleImg.Bounds().Dy(), color.RGBA{55, 65, 81, 255})
+			res.NativeImg = placeholderBanner(fallbackW, fallbackH, color.RGBA{55, 65, 81, 255})
 		} else {
 			res.NativeOutcome = "PASS / RENDERED"
 			res.NativeImg = nres.Image
 		}
 	}
+	if oracleImg == nil {
+		oracleImg = res.NativeImg
+	}
+	res.OracleImg = oracleImg
 
 	pdiff := ComparePixels(opts.DPI, res.NativeImg, res.OracleImg, DefaultThresholds(), true)
 	res.Diff = pdiff
@@ -106,8 +118,7 @@ func ShowPage(ctx context.Context, opts ShowOptions) (*ShowResult, error) {
 		}
 	}
 
-	// Optional external second opinion (mutool or pdftoppm on PATH, never required).
-	if secName, secImg := tryExternalRenderer(ctx, opts.FilePath, opts.PageNum, opts.DPI); secImg != nil {
+	if secImg != nil {
 		res.SecondName = secName
 		res.SecondImg = secImg
 	}
@@ -283,7 +294,7 @@ func writeShowHTML(outPath string, opts ShowOptions, res *ShowResult) error {
 <div class="meta">Outcome: <strong>%s</strong> | Bad pixels: %d/%d (%.4f%%) | Worst cluster: %d px | Max ΔE_ok: %.4f</div>
 <div class="grid">
   <div class="card"><h3>Native Renderer</h3><img src="%s" alt="native"/></div>
-  <div class="card"><h3>PDFium Oracle</h3><img src="%s" alt="pdfium"/></div>
+  <div class="card"><h3>Reference Expectation</h3><img src="%s" alt="reference"/></div>
   <div class="card"><h3>Oklab Perceptual Heatmap</h3><img src="%s" alt="diff heatmap"/></div>
   %s
 </div>

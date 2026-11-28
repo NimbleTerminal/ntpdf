@@ -9,13 +9,8 @@
 //     block glyphs otherwise.
 //
 // ImageMode is opt-in: callers either supply Config.RendererFactory or
-// rely on DefaultRendererFactory, which selects the right backend per
-// build target:
-//   - native (CGO-free) → go-pdfium via wazero, with the embedded
-//     pdfium.wasm blob
-//   - GOOS=js GOARCH=wasm → bridges via syscall/js into the host page's
-//     ntshim pdfium instance (see web/ntshim/pdfium/pdfium-shim.js)
-//   - GOOS=wasip1 GOARCH=wasm → nil (wazero-in-WASI is unusably slow)
+// rely on DefaultRendererFactory, which runs ntpdf/native in 100% pure Go
+// across native OS targets, GOOS=js GOARCH=wasm, and GOOS=wasip1 GOARCH=wasm.
 //
 // Mirrors the wrapping idioms of the sibling ntsvg widget:
 // value-receiver Update returning (Model, tea.Cmd), View returning a

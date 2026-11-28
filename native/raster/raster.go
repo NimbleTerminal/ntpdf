@@ -38,8 +38,8 @@ func RenderPage(ctx context.Context, dl displaylist.Page, dpi int, bg color.RGBA
 	}
 
 	scale := float64(dpi) / 72.0
-	rawW := math.Ceil(wPt * scale)
-	rawH := math.Ceil(hPt * scale)
+	rawW := math.Ceil(float64(float32(wPt)) * scale)
+	rawH := math.Ceil(float64(float32(hPt)) * scale)
 	if rawW*rawH > float64(maxPixels) {
 		maxScale := math.Sqrt(float64(maxPixels) / (wPt * hPt))
 		rawW = math.Max(1, math.Floor(wPt*maxScale))
@@ -118,8 +118,8 @@ func (s *surfaceState) ensureScratch() *image.RGBA {
 }
 
 func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) error {
-	for i, it := range items {
-		if i&127 == 0 && s.ctx != nil {
+	for _, it := range items {
+		if s.ctx != nil {
 			if err := s.ctx.Err(); err != nil {
 				return err
 			}

@@ -1,0 +1,61 @@
+{
+  "pdfium_version": "pdfium-8111-v4",
+  "structure": {
+    "version": "",
+    "page_count": 1,
+    "info": {},
+    "pages": [
+      {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 200,
+          "y1": 160
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 200,
+          "y1": 160
+        },
+        "rotation": 0
+      }
+    ]
+  },
+  "pages": [
+    {
+      "page_num": 1,
+      "page_info": {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 200,
+          "y1": 160
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 200,
+          "y1": 160
+        },
+        "rotation": 0
+      },
+      "text": "CID",
+      "text_boxes": [
+        {
+          "text": "CID",
+          "rect": {
+            "x0": 25.392000198364258,
+            "y0": 95.73600006103516,
+            "x1": 63.21600341796875,
+            "y1": 113.30400085449219
+          }
+        }
+      ]
+    }
+  ]
+}

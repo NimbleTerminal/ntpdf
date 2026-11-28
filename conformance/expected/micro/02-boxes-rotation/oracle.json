@@ -1,0 +1,128 @@
+{
+  "pdfium_version": "pdfium-8111-v4",
+  "structure": {
+    "version": "",
+    "page_count": 3,
+    "info": {},
+    "pages": [
+      {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 400,
+          "y1": 600
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 400,
+          "y1": 600
+        },
+        "rotation": 0
+      },
+      {
+        "page_num": 2,
+        "object_id": 0,
+        "media_box": {
+          "x0": 20,
+          "y0": 30,
+          "x1": 380,
+          "y1": 570
+        },
+        "media_box_unset": true,
+        "crop_box": {
+          "x0": 20,
+          "y0": 30,
+          "x1": 380,
+          "y1": 570
+        },
+        "rotation": 90
+      },
+      {
+        "page_num": 3,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 300,
+          "y1": 300
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 300,
+          "y1": 300
+        },
+        "rotation": 180
+      }
+    ]
+  },
+  "pages": [
+    {
+      "page_num": 1,
+      "page_info": {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 400,
+          "y1": 600
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 400,
+          "y1": 600
+        },
+        "rotation": 0
+      },
+      "text": ""
+    },
+    {
+      "page_num": 2,
+      "page_info": {
+        "page_num": 2,
+        "object_id": 0,
+        "media_box": {
+          "x0": 20,
+          "y0": 30,
+          "x1": 380,
+          "y1": 570
+        },
+        "media_box_unset": true,
+        "crop_box": {
+          "x0": 20,
+          "y0": 30,
+          "x1": 380,
+          "y1": 570
+        },
+        "rotation": 90
+      },
+      "text": ""
+    },
+    {
+      "page_num": 3,
+      "page_info": {
+        "page_num": 3,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 300,
+          "y1": 300
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 300,
+          "y1": 300
+        },
+        "rotation": 180
+      },
+      "text": ""
+    }
+  ]
+}

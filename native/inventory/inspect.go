@@ -473,6 +473,9 @@ func (s *scanner) scanPageAnnots(pageNum int, annotsVal cos.Value) {
 		if aaVal, ok := ad.Get("AA"); ok {
 			s.scanAdditionalActions(pageNum, aaVal, "Annot/AA")
 		}
+		if ad.Has("OC") {
+			s.acc.add(pageNum, objID, "Annot/OC", native.FeatureOptionalContent)
+		}
 		subtype := ad.NameValue("Subtype")
 		switch subtype {
 		case "Link":

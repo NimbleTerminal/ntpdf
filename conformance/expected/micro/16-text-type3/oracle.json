@@ -1,0 +1,61 @@
+{
+  "pdfium_version": "pdfium-8111-v4",
+  "structure": {
+    "version": "",
+    "page_count": 1,
+    "info": {},
+    "pages": [
+      {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 160,
+          "y1": 160
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 160,
+          "y1": 160
+        },
+        "rotation": 0
+      }
+    ]
+  },
+  "pages": [
+    {
+      "page_num": 1,
+      "page_info": {
+        "page_num": 1,
+        "object_id": 0,
+        "media_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 160,
+          "y1": 160
+        },
+        "crop_box": {
+          "x0": 0,
+          "y0": 0,
+          "x1": 160,
+          "y1": 160
+        },
+        "rotation": 0
+      },
+      "text": "A",
+      "text_boxes": [
+        {
+          "text": "A",
+          "rect": {
+            "x0": 30,
+            "y0": 60,
+            "x1": 44.400001525878906,
+            "y1": 76.80000305175781
+          }
+        }
+      ]
+    }
+  ]
+}
