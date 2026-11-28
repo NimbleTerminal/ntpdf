@@ -221,6 +221,7 @@ type surfaceState struct {
 	clipStack  []*image.Alpha
 	scratch    *image.RGBA
 	groupAlpha []uint8
+	shapeAlpha []uint8
 	mem        *rasterMemTracker
 }
 
@@ -310,6 +311,60 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 	baseClipLen := len(s.clipStack)
 	defer s.popClipsTo(baseClipLen)
 
+	var leafShapeBuf *image.RGBA
+	var releaseLeafShape func()
+	defer func() {
+		if releaseLeafShape != nil {
+			releaseLeafShape()
+		}
+	}()
+
+	var childGroupShape []uint8
+	var releaseChildShape func()
+	defer func() {
+		if releaseChildShape != nil {
+			releaseChildShape()
+		}
+	}()
+
+	recordLeafShape := func(it displaylist.Item) error {
+		if s.shapeAlpha == nil {
+			return nil
+		}
+		if leafShapeBuf == nil {
+			var err error
+			leafShapeBuf, releaseLeafShape, err = s.allocRGBABuf(s.w, s.h)
+			if err != nil {
+				return err
+			}
+		} else {
+			clear(leafShapeBuf.Pix)
+		}
+		shapeItem := itemForKnockoutShape(it)
+		shapeState := &surfaceState{
+			ctx:       s.ctx,
+			w:         s.w,
+			h:         s.h,
+			devMat:    s.devMat,
+			clipStack: s.clipStack,
+			mem:       s.mem,
+		}
+		err := shapeState.drawItems(leafShapeBuf, []displaylist.Item{shapeItem})
+		shapeState.releaseScratch()
+		if err != nil {
+			return err
+		}
+		for idx := range s.shapeAlpha {
+			fj := uint32(leafShapeBuf.Pix[idx*4+3])
+			if fj == 0 {
+				continue
+			}
+			prev := uint32(s.shapeAlpha[idx])
+			s.shapeAlpha[idx] = uint8(min(255, prev+fj-(prev*fj+127)/255))
+		}
+		return nil
+	}
+
 	for _, it := range items {
 		if s.ctx != nil {
 			if err := s.ctx.Err(); err != nil {
@@ -333,10 +388,16 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 				if err := s.drawFill(dst, *it.Fill, true); err != nil {
 					return err
 				}
+				if err := recordLeafShape(it); err != nil {
+					return err
+				}
 			}
 		case displaylist.ItemStrokePath:
 			if it.Stroke != nil {
 				if err := s.drawStroke(dst, *it.Stroke); err != nil {
+					return err
+				}
+				if err := recordLeafShape(it); err != nil {
 					return err
 				}
 			}
@@ -345,10 +406,16 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 				if err := s.drawGlyphRun(dst, *it.Glyphs); err != nil {
 					return err
 				}
+				if err := recordLeafShape(it); err != nil {
+					return err
+				}
 			}
 		case displaylist.ItemImage:
 			if it.Image != nil {
 				if err := s.drawImage(dst, *it.Image); err != nil {
+					return err
+				}
+				if err := recordLeafShape(it); err != nil {
 					return err
 				}
 			}
@@ -357,11 +424,30 @@ func (s *surfaceState) drawItems(dst *image.RGBA, items []displaylist.Item) erro
 				if err := s.drawShadingOp(dst, *it.Shade); err != nil {
 					return err
 				}
+				if err := recordLeafShape(it); err != nil {
+					return err
+				}
 			}
 		case displaylist.ItemGroup:
 			if it.Group != nil {
-				if err := s.drawGroup(dst, *it.Group); err != nil {
-					return err
+				if s.shapeAlpha != nil {
+					if childGroupShape == nil {
+						var err error
+						childGroupShape, releaseChildShape, err = s.allocByteSlice(s.w * s.h)
+						if err != nil {
+							return err
+						}
+					} else {
+						clear(childGroupShape)
+					}
+					if err := s.drawGroupWithShape(dst, *it.Group, childGroupShape); err != nil {
+						return err
+					}
+					unionAlphaSlice(s.shapeAlpha, childGroupShape)
+				} else {
+					if err := s.drawGroup(dst, *it.Group); err != nil {
+						return err
+					}
 				}
 			}
 		default:

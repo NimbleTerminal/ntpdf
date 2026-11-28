@@ -230,41 +230,57 @@ func TestDeepNestedKnockoutGroupsLinearTimeAndWorkBudget(t *testing.T) {
 	var rect displaylist.Path
 	rect.AddRect(0, 0, 8, 8)
 
-	// 1. 48 nested knockout groups on a small 8x8 page would require 2^48 passes
-	//    if shape and color were evaluated separately; single-pass drawGroupWithShape
-	//    evaluates in 48 steps.
-	cur := []displaylist.Item{{
+	// 1. Nested knockout groups preserve translucent artwork color identically to
+	//    flat rendering while executing in O(depth) single-pass time.
+	white := color.RGBA{255, 255, 255, 255}
+	leafRed := []displaylist.Item{{
 		Kind: displaylist.ItemFillPath,
 		Fill: &displaylist.FillPath{
 			Path:  rect,
 			Rule:  displaylist.FillNonZero,
 			CTM:   displaylist.Identity(),
-			Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 0, G: 0.5, B: 1}, Alpha: 0.5},
+			Paint: displaylist.Paint{Kind: displaylist.PaintSolid, Color: displaylist.Color{R: 1, G: 0, B: 0}, Alpha: float32(128.0 / 255.0)},
 		},
 	}}
-	for depth := 0; depth < 48; depth++ {
-		cur = []displaylist.Item{{
-			Kind: displaylist.ItemGroup,
-			Group: &displaylist.Group{
-				Isolated: true,
-				Knockout: true,
-				Alpha:    1.0,
-				Blend:    displaylist.BlendNormal,
-				Items:    cur,
-			},
-		}}
-	}
-	dl := displaylist.Page{
+	flatImg, err := RenderPage(ctx, displaylist.Page{
 		PageNum:  1,
 		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 8, Y1: 8},
-		Items:    cur,
-	}
-	img, err := RenderPage(ctx, dl, 72, color.RGBA{255, 255, 255, 255}, native.StrictProfile().Budget)
+		Items:    leafRed,
+	}, 72, white, native.StrictProfile().Budget)
 	if err != nil {
-		t.Fatalf("RenderPage(48 nested knockout groups): %v", err)
+		t.Fatalf("RenderPage(flat): %v", err)
 	}
-	if got := img.RGBAAt(4, 4); got.B < 200 || got.A != 255 {
-		t.Fatalf("unexpected pixel from 48 nested knockout groups: %v", got)
+	wantCenter := flatImg.RGBAAt(4, 4)
+	if wantCenter != (color.RGBA{255, 127, 127, 255}) {
+		t.Fatalf("flat 50%% red over white = %v, want (255, 127, 127, 255)", wantCenter)
+	}
+
+	for _, depth := range []int{1, 2, 4, 48} {
+		cur := leafRed
+		for d := 0; d < depth; d++ {
+			cur = []displaylist.Item{{
+				Kind: displaylist.ItemGroup,
+				Group: &displaylist.Group{
+					Isolated: d%2 == 0,
+					Knockout: d%3 != 1, // exercise both knockout and non-knockout wrappers
+					Alpha:    1.0,
+					Blend:    displaylist.BlendNormal,
+					Items:    cur,
+				},
+			}}
+		}
+		dl := displaylist.Page{
+			PageNum:  1,
+			MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 8, Y1: 8},
+			Items:    cur,
+		}
+		img, err := RenderPage(ctx, dl, 72, white, native.StrictProfile().Budget)
+		if err != nil {
+			t.Fatalf("RenderPage(%d nested groups): %v", depth, err)
+		}
+		if got := img.RGBAAt(4, 4); got != wantCenter {
+			t.Fatalf("depth %d center pixel = %v, want %v", depth, got, wantCenter)
+		}
 	}
 
 	// 2. A shared-pointer DAG of groups exceeding MaxOperators fails closed on the

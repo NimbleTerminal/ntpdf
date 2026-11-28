@@ -382,6 +382,77 @@ func TestSecurityPerimeterControls(t *testing.T) {
 	if !hitRunCap {
 		t.Fatal("expected incremental RemainingRuns allowance to reject page 21 before page 25")
 	}
+
+	//    (h) Single-page per-run JSON streaming rejects oversized metadata mid-page
+	//        before allocating a full-page JSON buffer (200 * 60 KiB = 12 MiB > 8 MiB,
+	//        while satisfying MaxRuns=100,000 and <=64 KiB per string).
+	singleEnc, err := workerwire.NewEncoder(1, workerwire.Limits{MaxPages: 1})
+	if err != nil {
+		t.Fatalf("NewEncoder(1): %v", err)
+	}
+	bigGlyph := strings.Repeat("W", 60<<10)
+	bigGlyphs := make([]displaylist.PlacedGlyph, 200)
+	for i := range bigGlyphs {
+		bigGlyphs[i] = displaylist.PlacedGlyph{
+			Unicode: bigGlyph,
+			Origin:  displaylist.Point{X: 1, Y: 1},
+			Advance: displaylist.Point{X: 1, Y: 0},
+		}
+	}
+	bigDL := displaylist.Page{
+		PageNum:  1,
+		MediaBox: displaylist.Rect{X0: 0, Y0: 0, X1: 100, Y1: 100},
+		Items: []displaylist.Item{{
+			Kind: displaylist.ItemGlyphRun,
+			Glyphs: &displaylist.GlyphRun{
+				FontSize: 10,
+				Glyphs:   bigGlyphs,
+			},
+		}},
+	}
+	if err := workerwire.StreamDisplayListPageMeta(bigDL, [4]float64{0, 0, 100, 100}, 10, singleEnc); err == nil || !strings.Contains(err.Error(), "metadata byte budget exceeded") {
+		t.Fatalf("expected single-page per-run byte budget rejection, got %v", err)
+	}
+
+	//    (i) A declined drawing operation (path-fill disabled) does not erase
+	//        readable page text in the worker when text is permitted, and
+	//        surfaces the page error when text itself is disabled or corrupt.
+	fillAndTextPDF := buildSinglePageStreamPDF(
+		"[0 0 200 200]",
+		"[0 0 200 200]",
+		"",
+		[]byte("0 0 50 50 re f BT /F1 12 Tf 20 100 Td (Worker metadata) Tj ET"),
+	)
+	noFillProf := native.StrictProfile()
+	noFillProf.DenyFeatures = []native.Feature{native.FeaturePathFill}
+	noFillWorker := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
+		Profile: noFillProf,
+		Start:   pipeStart(noFillProf),
+	})
+	mNoFill := ntpdf.NewWithConfig(ntpdf.Config{
+		Cols:            80,
+		Rows:            24,
+		RendererFactory: noFillWorker,
+	})
+	defer mNoFill.Close()
+	nfMsg := mNoFill.SetPDFData("no-fill-text.pdf", fillAndTextPDF)()
+	mNoFill, _ = mNoFill.Update(nfMsg)
+	if mNoFill.Err() != nil {
+		t.Fatalf("expected worker load with path-fill disabled to preserve text, got err=%v", mNoFill.Err())
+	}
+	if tv := mNoFill.TextView(80, 24); !strings.Contains(tv, "Worker metadata") {
+		t.Fatalf("expected TextView to contain 'Worker metadata' when path-fill is disabled, got:\n%s", tv)
+	}
+
+	noTextProf := native.StrictProfile()
+	noTextProf.DenyFeatures = []native.Feature{native.FeaturePathFill, native.FeatureText}
+	noTextWorker := render.WorkerRendererFactory(render.ConfinedWorkerConfig{
+		Profile: noTextProf,
+		Start:   pipeStart(noTextProf),
+	})
+	if _, err := noTextWorker("no-text.pdf", fillAndTextPDF); err == nil {
+		t.Fatal("expected worker to surface page error when text extraction is also disallowed")
+	}
 }
 
 func buildSinglePageStreamPDF(mediaBox, cropBox, extraStreamDict string, streamRaw []byte) []byte {

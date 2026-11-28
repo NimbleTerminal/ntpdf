@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"strings"
@@ -155,25 +156,210 @@ func (e *Encoder) RemainingRuns() int {
 	return max(0, MaxRuns-e.totalRuns)
 }
 
-// AddPage validates page against remaining run and byte budgets and appends its
-// serialized JSON immediately so caller-side run slices need not be retained.
-func (e *Encoder) AddPage(page PageMeta) error {
+// PageEncoder streams a single page's JSON metadata incrementally, validating
+// and charging each run's serialized byte cost before appending it so a single
+// text-heavy page cannot allocate an unbounded buffer prior to budget rejection.
+type PageEncoder struct {
+	enc    *Encoder
+	buf    bytes.Buffer
+	hasRun bool
+	images int
+	closed bool
+}
+
+// BeginPage validates page box and image counts and begins streaming a page into e.
+func (e *Encoder) BeginPage(box [4]float64, images int) (*PageEncoder, error) {
 	if len(e.pages) >= e.maxPages {
-		return errors.New("PDF page metadata budget exceeded")
+		return nil, errors.New("PDF page metadata budget exceeded")
 	}
-	if err := validatePage(page, e.limits, &e.totalRuns); err != nil {
-		return err
+	for _, v := range box {
+		if !boundedCoordinate(v) {
+			return nil, errors.New("invalid PDF page box")
+		}
 	}
-	data, err := json.Marshal(page)
+	if box[2] <= box[0] || box[3] <= box[1] {
+		return nil, errors.New("invalid PDF page dimensions")
+	}
+	maxImages := MaxImagesPerPage
+	if e.limits.MaxImagesPerPage > 0 {
+		maxImages = min(maxImages, e.limits.MaxImagesPerPage)
+	}
+	if images < 0 || images > maxImages {
+		return nil, errors.New("invalid PDF image count")
+	}
+
+	boxRaw, err := json.Marshal(box)
+	if err != nil {
+		return nil, err
+	}
+	pe := &PageEncoder{
+		enc:    e,
+		images: images,
+	}
+	headerLen := len(`{"box":`) + len(boxRaw) + len(`,"runs":[`)
+	if e.totalSize+headerLen > MaxMetadataBytes-64 {
+		return nil, errors.New("PDF metadata byte budget exceeded")
+	}
+	e.totalSize += headerLen
+	pe.buf.Grow(headerLen + 32)
+	pe.buf.WriteString(`{"box":`)
+	pe.buf.Write(boxRaw)
+	pe.buf.WriteString(`,"runs":[`)
+	return pe, nil
+}
+
+// AddRun validates, marshals, and charges a single pdf.Text run before growing
+// the page buffer.
+func (pe *PageEncoder) AddRun(r pdf.Text) error {
+	if pe.closed {
+		return errors.New("PDF page encoder already closed")
+	}
+	if pe.enc.totalRuns >= MaxRuns {
+		return errors.New("PDF text run budget exceeded")
+	}
+	if !boundedCoordinate(r.X) || !boundedCoordinate(r.Y) || !boundedCoordinate(r.W) || !boundedCoordinate(r.FontSize) ||
+		len(r.Font) > 4096 || len(r.S) > 64<<10 || !utf8.ValidString(r.Font) || !utf8.ValidString(r.S) {
+		return errors.New("invalid PDF text run")
+	}
+	// Pre-check lower bound on JSON length before marshaling r.
+	minBytes := len(r.Font) + len(r.S) + 24
+	if pe.enc.totalSize+minBytes > MaxMetadataBytes-64 {
+		return errors.New("PDF metadata byte budget exceeded")
+	}
+	rawRun, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	e.totalSize += len(data) + 1
-	if e.totalSize > MaxMetadataBytes-64 {
+	added := len(rawRun)
+	if pe.hasRun {
+		added++
+	}
+	if pe.enc.totalSize+added > MaxMetadataBytes-64 {
 		return errors.New("PDF metadata byte budget exceeded")
 	}
-	e.pages = append(e.pages, data)
+	pe.enc.totalRuns++
+	pe.enc.totalSize += added
+	if pe.hasRun {
+		pe.buf.WriteByte(',')
+	}
+	pe.buf.Write(rawRun)
+	pe.hasRun = true
 	return nil
+}
+
+// Finish closes the runs array, writes the images count, and commits the page to Encoder.
+func (pe *PageEncoder) Finish() error {
+	if pe.closed {
+		return errors.New("PDF page encoder already closed")
+	}
+	pe.closed = true
+	footer := fmt.Sprintf(`],"images":%d}`, pe.images)
+	added := len(footer) + 1 // +1 for comma separator in outer pages array
+	if pe.enc.totalSize+added > MaxMetadataBytes-64 {
+		return errors.New("PDF metadata byte budget exceeded")
+	}
+	pe.enc.totalSize += added
+	pe.buf.WriteString(footer)
+	pe.enc.pages = append(pe.enc.pages, append(json.RawMessage(nil), pe.buf.Bytes()...))
+	return nil
+}
+
+// AddPage validates and streams page run-by-run against remaining run and byte budgets.
+func (e *Encoder) AddPage(page PageMeta) error {
+	pe, err := e.BeginPage(page.Box, page.Images)
+	if err != nil {
+		return err
+	}
+	for _, r := range page.Runs {
+		if err := pe.AddRun(r); err != nil {
+			return err
+		}
+	}
+	return pe.Finish()
+}
+
+// StreamDisplayListPageMeta streams positioned Unicode text runs and drawn
+// image counts from dl directly into enc run-by-run without allocating a
+// per-page []pdf.Text slice.
+func StreamDisplayListPageMeta(dl displaylist.Page, box [4]float64, imageCap int, enc *Encoder) error {
+	limitImgs := MaxImagesPerPage
+	if imageCap > 0 && imageCap < limitImgs {
+		limitImgs = imageCap
+	}
+	imgs := countDisplayListImages(dl.Items, limitImgs)
+	pe, err := enc.BeginPage(box, imgs)
+	if err != nil {
+		return err
+	}
+	var walkRuns func(items []displaylist.Item) error
+	walkRuns = func(items []displaylist.Item) error {
+		for _, it := range items {
+			isAnnot := len(it.Source.XObjectStack) > 0 && strings.HasPrefix(it.Source.XObjectStack[0], "Annot:")
+			switch it.Kind {
+			case displaylist.ItemGlyphRun:
+				if isAnnot || it.Glyphs == nil {
+					continue
+				}
+				em := max(1.0, it.Glyphs.FontSize)
+				fontName := it.Glyphs.Font.BaseFont
+				for _, g := range it.Glyphs.Glyphs {
+					if g.Unicode == "" {
+						continue
+					}
+					w := g.Advance.X
+					if w < 0 {
+						w = math.Hypot(g.Advance.X, g.Advance.Y)
+					}
+					if err := pe.AddRun(pdf.Text{
+						Font:     fontName,
+						FontSize: em,
+						X:        g.Origin.X,
+						Y:        g.Origin.Y,
+						W:        w,
+						S:        g.Unicode,
+					}); err != nil {
+						return err
+					}
+				}
+			case displaylist.ItemGroup:
+				if it.Group != nil {
+					if err := walkRuns(it.Group.Items); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := walkRuns(dl.Items); err != nil {
+		return err
+	}
+	return pe.Finish()
+}
+
+func countDisplayListImages(items []displaylist.Item, limit int) int {
+	imgs := 0
+	var walk func(sub []displaylist.Item)
+	walk = func(sub []displaylist.Item) {
+		for _, it := range sub {
+			if imgs >= limit {
+				return
+			}
+			isAnnot := len(it.Source.XObjectStack) > 0 && strings.HasPrefix(it.Source.XObjectStack[0], "Annot:")
+			switch it.Kind {
+			case displaylist.ItemImage:
+				if !isAnnot {
+					imgs++
+				}
+			case displaylist.ItemGroup:
+				if it.Group != nil {
+					walk(it.Group.Items)
+				}
+			}
+		}
+	}
+	walk(items)
+	return imgs
 }
 
 // Bytes finalizes the encoded metadata envelope.

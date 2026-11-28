@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ledongthuc/pdf"
 	"nimbleterminal.dev/ntmediabox"
 	"nimbleterminal.dev/ntpdf"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/content"
 )
 
 const maxWorkerOpenMetaBytes = 8 << 10
@@ -521,6 +521,11 @@ func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCoun
 		return nil, err
 	}
 
+	nr, _ := r.(*nativeRenderer)
+	if nr != nil && nr.openDec != nil {
+		return nil, nr.openDec
+	}
+
 	var stPages int
 	var insp Inspector
 	if v, ok := r.(Inspector); ok {
@@ -535,8 +540,6 @@ func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCoun
 			}
 		}
 		box := [4]float64{0, 0, 612, 792}
-		var runs []pdf.Text
-		imgs := 0
 		if insp != nil && i < stPages {
 			pi := insp.Structure().Pages[i]
 			mb := pi.MediaBox
@@ -548,17 +551,21 @@ func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCoun
 				box = [4]float64{mb.X0, mb.Y0, mb.X1, mb.Y1}
 			}
 			dl, derr := insp.DisplayList(ctx, i+1)
-			if derr == nil {
-				var rerr error
-				runs, imgs, rerr = workerwire.ExtractDisplayListMeta(dl, enc.RemainingRuns())
-				if rerr != nil {
-					return nil, rerr
+			if derr != nil {
+				var dec *native.DeclinedError
+				if errors.As(derr, &dec) && nr != nil && nr.doc != nil && nr.profile.SupportsAndAllows(native.FeatureText) {
+					dl, derr = content.InterpretPageMetadata(ctx, nr.doc, i+1, nr.profile)
 				}
-			} else if ctx != nil && ctx.Err() != nil {
-				return nil, ctx.Err()
+				if derr != nil {
+					return nil, derr
+				}
 			}
+			if err := workerwire.StreamDisplayListPageMeta(dl, box, workerwire.MaxImagesPerPage, enc); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		if err := enc.AddPage(workerwire.PageMeta{Box: box, Runs: runs, Images: imgs}); err != nil {
+		if err := enc.AddPage(workerwire.PageMeta{Box: box}); err != nil {
 			return nil, err
 		}
 	}

@@ -348,6 +348,21 @@ func (s *surfaceState) drawGroup(dst *image.RGBA, grp displaylist.Group) error {
 	return s.drawGroupWithShape(dst, grp, nil)
 }
 
+func unionAlphaSlice(dst, src []uint8) {
+	for i, sv := range src {
+		if sv == 0 {
+			continue
+		}
+		dv := uint32(dst[i])
+		if dv == 0 {
+			dst[i] = sv
+			continue
+		}
+		s32 := uint32(sv)
+		dst[i] = uint8(min(255, dv+s32-(dv*s32+127)/255))
+	}
+}
+
 func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group, outShape []uint8) error {
 	aScale := clamp01(grp.Alpha)
 	if aScale <= 0 && !grp.Knockout && (outShape == nil || grp.AIS) {
@@ -392,6 +407,16 @@ func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group
 		defer releaseBackdrop()
 	}
 
+	var childUnionShape []uint8
+	if outShape != nil && !grp.AIS {
+		var releaseUnionShape func()
+		childUnionShape, releaseUnionShape, err = s.allocByteSlice(s.w * s.h)
+		if err != nil {
+			return err
+		}
+		defer releaseUnionShape()
+	}
+
 	subState := &surfaceState{
 		ctx:        s.ctx,
 		w:          s.w,
@@ -400,10 +425,13 @@ func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group
 		groupAlpha: localGroupAlpha,
 		mem:        s.mem,
 	}
+	if !grp.Knockout {
+		subState.shapeAlpha = childUnionShape
+	}
 	defer subState.releaseScratch()
 
 	if grp.Knockout {
-		if err := subState.drawKnockoutItems(grpBuf, initBackdrop, grp.Items, localGroupAlpha); err != nil {
+		if err := subState.drawKnockoutItemsWithShape(grpBuf, initBackdrop, grp.Items, localGroupAlpha, childUnionShape); err != nil {
 			return err
 		}
 	} else {
@@ -441,31 +469,49 @@ func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group
 	}
 
 	if outShape != nil {
-		shapeScale := uint32(255)
 		if grp.AIS {
-			shapeScale = uint32(aScale*255 + 0.5)
-		}
-		for idx := 0; idx < len(outShape); idx++ {
-			pa := uint32(grpBuf.Pix[idx*4+3])
-			if pa == 0 {
-				continue
-			}
-			sc := shapeScale
-			if clip != nil {
-				ca := uint32(clip.Pix[idx])
-				if ca == 0 {
+			shapeScale := uint32(aScale*255 + 0.5)
+			for idx := 0; idx < len(outShape); idx++ {
+				pa := uint32(grpBuf.Pix[idx*4+3])
+				if pa == 0 {
 					continue
 				}
-				sc = (sc*ca + 127) / 255
-			}
-			if grp.AIS && smAlpha != nil {
-				sma := uint32(smAlpha.Pix[idx])
-				if sma == 0 {
-					continue
+				sc := shapeScale
+				if clip != nil {
+					ca := uint32(clip.Pix[idx])
+					if ca == 0 {
+						continue
+					}
+					sc = (sc*ca + 127) / 255
 				}
-				sc = (sc*sma + 127) / 255
+				if smAlpha != nil {
+					sma := uint32(smAlpha.Pix[idx])
+					if sma == 0 {
+						continue
+					}
+					sc = (sc*sma + 127) / 255
+				}
+				outShape[idx] = uint8((pa*sc + 127) / 255)
 			}
-			outShape[idx] = uint8((pa*sc + 127) / 255)
+		} else {
+			// ISO 32000-2 §11.4.3 & §11.4.6: When AIS is false, the group's
+			// geometric shape is the union of its children's geometric shapes
+			// clipped to the group's active clip (independent of constant
+			// opacity grp.Alpha and soft mask smAlpha).
+			if clip == nil {
+				copy(outShape, childUnionShape)
+			} else {
+				for idx, f := range childUnionShape {
+					if f == 0 {
+						continue
+					}
+					ca := uint32(clip.Pix[idx])
+					if ca == 0 {
+						continue
+					}
+					outShape[idx] = uint8((uint32(f)*ca + 127) / 255)
+				}
+			}
 		}
 	}
 
@@ -473,16 +519,25 @@ func (s *surfaceState) drawGroupWithShape(dst *image.RGBA, grp displaylist.Group
 	return nil
 }
 
-// drawKnockoutItems implements ISO 32000-2 §11.4.6 knockout compositing: each
-// direct child element composites against initBackdrop and replaces preceding
-// group siblings weighted by its geometric shape mask f_j (honoring AIS).
-// Child transparency groups compute shape and color together in a single pass
-// via drawGroupWithShape so nested knockout groups execute in O(depth) time.
 func (s *surfaceState) drawKnockoutItems(
 	grpBuf *image.RGBA,
 	initBackdrop *image.RGBA,
 	items []displaylist.Item,
 	grpAlpha []uint8,
+) error {
+	return s.drawKnockoutItemsWithShape(grpBuf, initBackdrop, items, grpAlpha, nil)
+}
+
+// drawKnockoutItemsWithShape implements ISO 32000-2 §11.4.6 knockout compositing: each
+// direct child element composites against initBackdrop and replaces preceding
+// group siblings weighted by its geometric shape mask f_j (honoring AIS), while
+// optionally accumulating the union of constituent shapes into outUnionShape.
+func (s *surfaceState) drawKnockoutItemsWithShape(
+	grpBuf *image.RGBA,
+	initBackdrop *image.RGBA,
+	items []displaylist.Item,
+	grpAlpha []uint8,
+	outUnionShape []uint8,
 ) error {
 	elemBuf, releaseElemBuf, err := s.allocRGBABuf(s.w, s.h)
 	if err != nil {
@@ -612,6 +667,10 @@ func (s *surfaceState) drawKnockoutItems(
 			}
 			if fj == 0 {
 				continue
+			}
+			if outUnionShape != nil {
+				prevS := uint32(outUnionShape[idx])
+				outUnionShape[idx] = uint8(min(255, prevS+fj-(prevS*fj+127)/255))
 			}
 			inv := 255 - fj
 			if fj == 255 {

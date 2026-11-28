@@ -175,3 +175,37 @@ func TestWorkerTextModeCJKPredefinedCMap(t *testing.T) {
 		t.Fatalf("expected WorkerRendererFactory TextView to contain 'CJKＡＢ', got:\n%s", tv)
 	}
 }
+
+func TestCustomWorkerFactoryPreflightsLimitsBeforeInvokingFactory(t *testing.T) {
+	data, err := os.ReadFile(repoTestdata(t, "Example.pdf")) // multi-page PDF
+	if err != nil {
+		t.Fatal(err)
+	}
+	factoryCalled := false
+	factory := WorkerRendererFactory(WorkerConfig{
+		Limits: Limits{MaxPages: 1},
+		Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+			a, b := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer b.Close()
+				_ = ServeWorkerWithFactory(b, cfg.Limits, func(name string, raw []byte) (Renderer, error) {
+					factoryCalled = true
+					return &stubWorkerPDFRenderer{}, nil
+				})
+			}()
+			return a, func() error {
+				_ = a.Close()
+				<-done
+				return nil
+			}, nil
+		},
+	})
+	if _, err := factory("Example.pdf", data); err == nil {
+		t.Fatal("expected multi-page PDF to fail MaxPages=1 preflight")
+	}
+	if factoryCalled {
+		t.Fatal("custom worker factory was invoked before preflight rejected MaxPages")
+	}
+}

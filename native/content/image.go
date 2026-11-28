@@ -873,8 +873,10 @@ func (it *interpreter) parseAndEmitInlineImage(
 	gs graphicsState,
 	span displaylist.SourceSpan,
 ) (*displaylist.Item, error) {
-	if err := it.requireFeature(native.FeatureInlineImage); err != nil {
-		return nil, err
+	if !it.metadataOnly {
+		if err := it.requireFeature(native.FeatureInlineImage); err != nil {
+			return nil, err
+		}
 	}
 
 	var entries []cos.DictEntry
@@ -919,6 +921,12 @@ func (it *interpreter) parseAndEmitInlineImage(
 		return nil, err
 	}
 	lex.SetPos(endAfterEI)
+	if it.metadataOnly {
+		return &displaylist.Item{
+			Kind:   displaylist.ItemImage,
+			Source: span,
+		}, nil
+	}
 
 	st := &cos.Stream{
 		ObjID: 0,

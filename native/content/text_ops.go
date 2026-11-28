@@ -128,7 +128,7 @@ func (it *interpreter) handleTextOp(
 
 	case "ET":
 		var out []displaylist.Item
-		if gs.text.renderMode >= displaylist.TextFillClip && len(gs.text.clipPath.Verbs) > 0 {
+		if !it.metadataOnly && gs.text.renderMode >= displaylist.TextFillClip && len(gs.text.clipPath.Verbs) > 0 {
 			if err := it.requireFeature(native.FeatureTextClip); err != nil {
 				return nil, err
 			}
@@ -384,7 +384,7 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 			var type3Items []displaylist.Item
 			var gBox displaylist.Rect
 
-			if it.ocHiddenDepth == 0 {
+			if it.ocHiddenDepth == 0 && !it.metadataOnly {
 				if fn.Kind == font.KindType3 && dg.Type3Stream != nil {
 					raw, err := it.file.DecodeStream(it.ctx, dg.Type3Stream)
 					if err != nil {

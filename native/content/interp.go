@@ -104,6 +104,7 @@ type interpreter struct {
 	curDepth          int
 	ocHiddenDepth     int
 	inType3Uncoloured bool
+	metadataOnly      bool
 	activeForms       map[int]bool
 	xobjectStack      []string
 	fontCache         map[string]*font.Font
@@ -222,6 +223,77 @@ func InterpretPage(ctx context.Context, d *doc.Document, pageNum int, profile na
 	} else {
 		out.Items = append(items, annotItems...)
 	}
+	return out, nil
+}
+
+// InterpretPageMetadata extracts positioned glyph runs and drawn image counts
+// for 1-indexed pageNum under profile's stream, operator, depth, and text/font
+// budgets without declining non-text vector/shading/clipping drawing operators.
+// Stream corruption, resource-budget errors, and disallowed text/font features
+// are surfaced to the caller.
+func InterpretPageMetadata(ctx context.Context, d *doc.Document, pageNum int, profile native.Profile) (displaylist.Page, error) {
+	if d == nil {
+		return displaylist.Page{}, errors.New("native/content: nil doc.Document")
+	}
+	if !profile.SupportsAndAllows(native.FeatureText) {
+		return displaylist.Page{}, native.Decline("text feature disallowed by profile", native.FeatureText)
+	}
+	budget := profile.Budget.Effective()
+	ctx = cos.WithStreamTracker(ctx, budget)
+
+	st := d.Structure()
+	if pageNum < 1 || pageNum > len(st.Pages) {
+		return displaylist.Page{}, fmt.Errorf("native/content: page %d out of range 1..%d", pageNum, len(st.Pages))
+	}
+	pgInfo := st.Pages[pageNum-1]
+	_, resources, pageObjID, _ := d.PageDict(pageNum)
+
+	streams, err := d.PageContentStreams(ctx, pageNum)
+	if err != nil {
+		return displaylist.Page{}, err
+	}
+
+	out := displaylist.Page{
+		PageNum:  pageNum,
+		MediaBox: pgInfo.MediaBox,
+		CropBox:  pgInfo.CropBox,
+		Rotation: pgInfo.Rotation,
+	}
+
+	var combined []byte
+	streamObj := pageObjID
+	for i, s := range streams {
+		if i == 0 && s.ObjID > 0 {
+			streamObj = s.ObjID
+		}
+		dec, err := d.COS().DecodeStream(ctx, s)
+		if err != nil {
+			return displaylist.Page{}, err
+		}
+		if len(combined) > 0 {
+			combined = append(combined, '\n')
+		}
+		combined = append(combined, dec...)
+	}
+	if len(combined) == 0 {
+		return out, nil
+	}
+
+	it := &interpreter{
+		ctx:          ctx,
+		file:         d.COS(),
+		doc:          d,
+		profile:      profile,
+		budget:       budget,
+		metadataOnly: true,
+		activeForms:  make(map[int]bool),
+		fontCache:    make(map[string]*font.Font),
+	}
+	items, err := it.runStream(streamObj, combined, resources, defaultGraphicsState(), 0)
+	if err != nil {
+		return displaylist.Page{}, err
+	}
+	out.Items = items
 	return out, nil
 }
 
@@ -517,6 +589,19 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 		}
 
 		err = func() error {
+			if it.metadataOnly {
+				switch op {
+				case "w", "J", "j", "M", "d", "ri", "i", "MP", "DP", "d0", "d1",
+					"m", "l", "c", "v", "y", "h", "re", "W", "W*",
+					"n", "f", "F", "f*", "S", "s", "B", "B*", "b", "b*",
+					"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "scn", "SC", "SCN",
+					"sh", "gs":
+					curPath = displaylist.Path{}
+					hasCurPt = false
+					pendingClip = false
+					return nil
+				}
+			}
 			switch op {
 			case "BX":
 				compatDepth++
@@ -638,8 +723,10 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 			case "BDC":
 				hidden := false
 				if len(ops) > 0 && ops[0].tok.Kind == cos.TokName && ops[0].tok.Str == "OC" {
-					if err := it.requireFeature(native.FeatureOptionalContent); err != nil {
-						return err
+					if !it.metadataOnly {
+						if err := it.requireFeature(native.FeatureOptionalContent); err != nil {
+							return err
+						}
 					}
 					if len(ops) >= 2 && ops[1].tok.Kind == cos.TokName {
 						propVal := it.lookupPropertyResource(ops[1].tok.Str, resources)
@@ -1238,8 +1325,10 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 	}
 
 	if ocVal, hasOC := st.Dict.Get("OC"); hasOC {
-		if err := it.requireFeature(native.FeatureOptionalContent); err != nil {
-			return nil, err
+		if !it.metadataOnly {
+			if err := it.requireFeature(native.FeatureOptionalContent); err != nil {
+				return nil, err
+			}
 		}
 		if !it.doc.OCVisible(it.ctx, ocVal) {
 			return nil, nil
@@ -1259,10 +1348,12 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 			it.activeForms[st.ObjID] = true
 			defer delete(it.activeForms, st.ObjID)
 		}
-		if grpVal, hasGrp := st.Dict.Get("Group"); hasGrp {
-			if gr, err := it.file.Resolve(it.ctx, grpVal); err == nil {
-				if gd, ok := gr.(cos.Dict); ok && gd.NameValue("S") == "Transparency" {
-					return it.buildTransparencyGroupForm(name, st, gd, resources, parentGS, depth)
+		if !it.metadataOnly {
+			if grpVal, hasGrp := st.Dict.Get("Group"); hasGrp {
+				if gr, err := it.file.Resolve(it.ctx, grpVal); err == nil {
+					if gd, ok := gr.(cos.Dict); ok && gd.NameValue("S") == "Transparency" {
+						return it.buildTransparencyGroupForm(name, st, gd, resources, parentGS, depth)
+					}
 				}
 			}
 		}
@@ -1290,21 +1381,23 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 			Operator:     "Do",
 			XObjectStack: append(slices.Clone(it.xobjectStack), name),
 		}
-		if bbVal, ok := st.Dict.Get("BBox"); ok {
-			if bb, ok := it.resolveRect(bbVal); ok && !bb.Empty() {
-				var clipPath displaylist.Path
-				nb := bb.Normalize()
-				clipPath.AddRect(nb.X0, nb.Y0, nb.Width(), nb.Height())
-				out = append(out, displaylist.Item{
-					Kind:   displaylist.ItemPushClip,
-					Source: span,
-					Clip: &displaylist.ClipScope{
-						Path: clipPath,
-						Rule: displaylist.FillNonZero,
-						CTM:  formGS.ctm,
-					},
-				})
-				hasBBoxClip = true
+		if !it.metadataOnly {
+			if bbVal, ok := st.Dict.Get("BBox"); ok {
+				if bb, ok := it.resolveRect(bbVal); ok && !bb.Empty() {
+					var clipPath displaylist.Path
+					nb := bb.Normalize()
+					clipPath.AddRect(nb.X0, nb.Y0, nb.Width(), nb.Height())
+					out = append(out, displaylist.Item{
+						Kind:   displaylist.ItemPushClip,
+						Source: span,
+						Clip: &displaylist.ClipScope{
+							Path: clipPath,
+							Rule: displaylist.FillNonZero,
+							CTM:  formGS.ctm,
+						},
+					})
+					hasBBoxClip = true
+				}
 			}
 		}
 
@@ -1328,6 +1421,16 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 		return out, nil
 
 	case "Image":
+		if it.metadataOnly {
+			return []displaylist.Item{{
+				Kind: displaylist.ItemImage,
+				Source: displaylist.SourceSpan{
+					StreamObj:    st.ObjID,
+					Operator:     "Do",
+					XObjectStack: slices.Clone(it.xobjectStack),
+				},
+			}}, nil
+		}
 		imgItem, err := it.invokeImageXObject(name, st, resources, parentGS, depth)
 		if err != nil {
 			return nil, err
