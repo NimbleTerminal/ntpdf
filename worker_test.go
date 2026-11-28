@@ -4,6 +4,7 @@ package ntpdf
 
 import (
 	"bytes"
+	"compress/lzw"
 	"compress/zlib"
 	"context"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,18 +269,70 @@ func TestCustomWorkerFactoryPreflightsLimitsBeforeInvokingFactory(t *testing.T) 
 		imageStream(bytes.Repeat([]byte{0x80}, 4096)),
 	)
 
-	// Case 2: Two pages whose content streams each inflate to ~3000 bytes (fitting MaxStreamBytes=4096),
-	// while their document-wide sum (~6000 bytes) exceeds MaxInflatedBytes=4500.
-	pageContent := "BT /F1 12 Tf 10 50 Td (Hello) Tj ET " + strings.Repeat("q Q ", 750)
+	// Case 2: Two pages whose content streams each inflate to 512 bytes (fitting
+	// MaxStreamBytes=1024 AND fitting MaxInflatedBytes=768 individually), while
+	// their document-wide sum (1024 bytes) exceeds MaxInflatedBytes=768.
+	page1Content := "BT /F1 12 Tf 10 50 Td (One) Tj ET "
+	page1Content += strings.Repeat(" ", 512-len(page1Content))
+	page2Content := "BT /F1 12 Tf 10 50 Td (Two) Tj ET "
+	page2Content += strings.Repeat(" ", 512-len(page2Content))
+
+	singlePage1PDF := buildTestPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		flateStream([]byte(page1Content)),
+	)
+	singlePage2PDF := buildTestPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		flateStream([]byte(page2Content)),
+	)
 	multiStreamPDF := buildTestPDF(
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
 		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-		flateStream([]byte(pageContent)),
-		flateStream([]byte(pageContent)),
+		flateStream([]byte(page1Content)),
+		flateStream([]byte(page2Content)),
 	)
+
+	// Verify either 512-byte page opens individually under MaxInflatedBytes=768.
+	for idx, singlePDF := range [][]byte{singlePage1PDF, singlePage2PDF} {
+		called := false
+		wf := WorkerRendererFactory(WorkerConfig{
+			Limits: Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 768},
+			Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+				a, b := net.Pipe()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					defer b.Close()
+					_ = ServeWorkerWithFactory(b, cfg.Limits, func(name string, raw []byte) (Renderer, error) {
+						called = true
+						return &stubWorkerPDFRenderer{}, nil
+					})
+				}()
+				return a, func() error {
+					_ = a.Close()
+					<-done
+					return nil
+				}, nil
+			},
+		})
+		r, err := wf(fmt.Sprintf("single-%d.pdf", idx+1), singlePDF)
+		if err != nil {
+			t.Fatalf("expected single 512-byte page %d to pass MaxInflatedBytes=768, got %v", idx+1, err)
+		}
+		_ = r.Close()
+		if !called {
+			t.Fatalf("expected custom factory to be called for valid single page %d", idx+1)
+		}
+	}
 
 	for _, tc := range []struct {
 		name   string
@@ -293,7 +347,7 @@ func TestCustomWorkerFactoryPreflightsLimitsBeforeInvokingFactory(t *testing.T) 
 		{
 			name:   "two-page-streams-exceed-MaxInflatedBytes",
 			pdf:    multiStreamPDF,
-			limits: Limits{MaxStreamBytes: 4096, MaxInflatedBytes: 4500},
+			limits: Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 768},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -345,5 +399,205 @@ func TestBuildNativeWorkerMetaFinalPageCancellation(t *testing.T) {
 	cancel()
 	if _, _, err := buildNativeWorkerMeta(ctx, r, lim); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from buildNativeWorkerMeta, got %v", err)
+	}
+}
+
+func TestCustomWorkerFactorySupportsLZWAndEnforcesLZWBudget(t *testing.T) {
+	var lzwStream bytes.Buffer
+	lw := lzw.NewWriter(&lzwStream, lzw.MSB, 8)
+	_, _ = lw.Write([]byte("BT /F1 12 Tf 20 100 Td (Worker metadata.) Tj ET"))
+	_ = lw.Close()
+	lzwBytes := lzwStream.Bytes()
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> /Length %d >>\nstream\n%s\nendstream", len(lzwBytes), lzwBytes),
+	}
+	offsets := make([]int, len(objects))
+	for i, obj := range objects {
+		offsets[i] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	xref := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	lzwPDF := buf.Bytes()
+
+	customNativeFactory := func(name string, data []byte) (Renderer, error) {
+		lim := Limits{}
+		lim.applyDefaults()
+		return openRendererWithPages(name, data, nil, lim)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		factory RendererFactory
+	}{
+		{"default-worker", nil},
+		{"custom-native-factory", customNativeFactory},
+		{"explicit-default-factory", DefaultRendererFactory()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := WorkerRendererFactory(WorkerConfig{
+				Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+					a, b := net.Pipe()
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						defer b.Close()
+						_ = ServeWorkerWithFactory(b, cfg.Limits, tc.factory)
+					}()
+					return a, func() error {
+						_ = a.Close()
+						<-done
+						return nil
+					}, nil
+				},
+			})
+			m := NewWithConfig(Config{Cols: 80, Rows: 24, RendererFactory: wf})
+			defer m.Close()
+			msg := m.SetPDFData("lzw.pdf", lzwPDF)()
+			m, _ = m.Update(msg)
+			if m.Err() != nil {
+				t.Fatalf("%s SetPDFData(lzw.pdf): %v", tc.name, m.Err())
+			}
+			if tv := m.TextView(80, 24); !strings.Contains(tv, "Worker metadata.") {
+				t.Fatalf("%s TextView missing 'Worker metadata.':\n%s", tc.name, tv)
+			}
+			r, err := wf("lzw.pdf", lzwPDF)
+			if err != nil {
+				t.Fatalf("%s open: %v", tc.name, err)
+			}
+			defer r.Close()
+			if _, err := r.RenderPage(1, 72); err != nil {
+				t.Fatalf("%s RenderPage: %v", tc.name, err)
+			}
+		})
+	}
+
+	// Over-budget LZW stream is still rejected before invoking the custom factory.
+	called := false
+	wfTight := WorkerRendererFactory(WorkerConfig{
+		Limits: Limits{MaxStreamBytes: 16},
+		Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+			a, b := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer b.Close()
+				_ = ServeWorkerWithFactory(b, cfg.Limits, func(name string, raw []byte) (Renderer, error) {
+					called = true
+					return &stubWorkerPDFRenderer{}, nil
+				})
+			}()
+			return a, func() error {
+				_ = a.Close()
+				<-done
+				return nil
+			}, nil
+		},
+	})
+	if _, err := wfTight("lzw-over.pdf", lzwPDF); err == nil {
+		t.Fatal("expected over-budget LZW stream to fail preflight")
+	}
+	if called {
+		t.Fatal("custom factory invoked despite over-budget LZW stream")
+	}
+}
+
+type closeTrackingStubRenderer struct {
+	stubWorkerPDFRenderer
+	closed *atomic.Int32
+}
+
+func (c *closeTrackingStubRenderer) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+func TestWorkerOpenHonorsConfiguredTimeoutAndPreservesExplicitServerCap(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("conformance", "testdata", "micro", "01-blank.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origDefault := workerDefaultTimeout
+	workerDefaultTimeout = 40 * time.Millisecond
+	defer func() { workerDefaultTimeout = origDefault }()
+
+	// 1. With ServeWorkerWithFactory (no explicit server cap), WorkerConfig.Timeout
+	//    longer than the default timeout allows a slower custom factory open to succeed.
+	wfExtended := WorkerRendererFactory(WorkerConfig{
+		Timeout: 600 * time.Millisecond,
+		Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+			a, b := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer b.Close()
+				_ = ServeWorkerWithFactory(b, cfg.Limits, func(name string, raw []byte) (Renderer, error) {
+					time.Sleep(90 * time.Millisecond)
+					return &stubWorkerPDFRenderer{}, nil
+				})
+			}()
+			return a, func() error {
+				_ = a.Close()
+				<-done
+				return nil
+			}, nil
+		},
+	})
+	r, err := wfExtended("slow-open.pdf", data)
+	if err != nil {
+		t.Fatalf("expected extended WorkerConfig.Timeout open to succeed, got %v", err)
+	}
+	if _, err := r.RenderPage(1, 72); err != nil {
+		t.Fatalf("RenderPage after extended open: %v", err)
+	}
+	_ = r.Close()
+
+	// 2. An explicit server-side timeout cap (h.timeout > 0) still bounds a larger
+	//    client Timeout and closes any late renderer cleanly.
+	var closedLate atomic.Int32
+	wfServerCapped := WorkerRendererFactory(WorkerConfig{
+		Timeout: 2 * time.Second,
+		Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+			a, b := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer b.Close()
+				lim := cfg.Limits
+				lim.applyDefaults()
+				h := &pdfWorkerHandler{
+					limits:  lim,
+					timeout: 40 * time.Millisecond,
+					factory: func(name string, raw []byte) (Renderer, error) {
+						time.Sleep(100 * time.Millisecond)
+						return &closeTrackingStubRenderer{closed: &closedLate}, nil
+					},
+				}
+				_ = ntmediabox.ServeRender(b, h)
+			}()
+			return a, func() error {
+				_ = a.Close()
+				<-done
+				return nil
+			}, nil
+		},
+	})
+	if _, err := wfServerCapped("capped-open.pdf", data); err == nil {
+		t.Fatal("expected explicit server timeout cap to reject slow factory open")
+	}
+	if closedLate.Load() != 1 {
+		t.Fatalf("expected late custom renderer to be closed once, got %d", closedLate.Load())
 	}
 }

@@ -217,36 +217,44 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 	}
 
 	cur := raw
-	for _, st := range steps {
+	for i, st := range steps {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
 		parms := st.Params.Effective()
+		stepTracker := tracker
+		stepMax := maxStream
+		if i < len(steps)-1 && tracker != nil {
+			if rem := tracker.maxInflated - tracker.inflated.Load(); rem < stepMax {
+				stepMax = max(0, rem)
+			}
+			stepTracker = nil
+		}
 		var (
 			next []byte
 			err  error
 		)
 		switch st.Name {
 		case "FlateDecode", "Fl":
-			next, err = decodeFlate(ctx, cur, maxStream, tracker)
+			next, err = decodeFlate(ctx, cur, stepMax, stepTracker)
 			if err == nil && parms.Predictor > 1 {
-				next, err = applyPredictor(next, parms, maxStream)
+				next, err = applyPredictor(next, parms, stepMax)
 			}
 		case "LZWDecode", "LZW":
-			next, err = decodeLZW(ctx, cur, parms.EarlyChange, maxStream, tracker)
+			next, err = decodeLZW(ctx, cur, parms.EarlyChange, stepMax, stepTracker)
 			if err == nil && parms.Predictor > 1 {
-				next, err = applyPredictor(next, parms, maxStream)
+				next, err = applyPredictor(next, parms, stepMax)
 			}
 		case "ASCII85Decode", "A85":
-			next, err = decodeASCII85(ctx, cur, maxStream, tracker)
+			next, err = decodeASCII85(ctx, cur, stepMax, stepTracker)
 		case "ASCIIHexDecode", "AHx":
-			next, err = decodeASCIIHex(ctx, cur, maxStream, tracker)
+			next, err = decodeASCIIHex(ctx, cur, stepMax, stepTracker)
 		case "RunLengthDecode", "RL":
-			next, err = decodeRunLength(ctx, cur, maxStream, tracker)
+			next, err = decodeRunLength(ctx, cur, stepMax, stepTracker)
 		case "CCITTFaxDecode", "CCF":
-			next, err = decodeCCITT(ctx, cur, st.Params, maxStream, tracker)
+			next, err = decodeCCITT(ctx, cur, st.Params, stepMax, stepTracker)
 		case "Crypt":
 			if parms.CryptName != "Identity" {
 				return nil, native.Decline("non-Identity Crypt stream filter", native.FeatureEncrypted)

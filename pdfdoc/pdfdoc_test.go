@@ -2,6 +2,7 @@ package pdfdoc
 
 import (
 	"bytes"
+	"compress/lzw"
 	"compress/zlib"
 	"encoding/ascii85"
 	"encoding/binary"
@@ -191,6 +192,59 @@ func TestPDFPredictorAndTotalBudget(t *testing.T) {
 	data := bytes.Repeat(budgetStream("", bytes.Repeat([]byte("x"), 1000)), 5)
 	if err := smallPDFBudget(data); err == nil {
 		t.Fatal("aggregate decoded budget bypassed")
+	}
+
+	// Final filter output must be charged once against MaxInflatedBytes, not twice.
+	raw512 := bytes.Repeat([]byte("A"), 512)
+	flate512 := deflateForTest(t, raw512)
+	single512PDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(flate512), flate512),
+	)
+	if _, err := Open(single512PDF, Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 768}); err != nil {
+		t.Fatalf("512-byte Flate stream rejected under MaxInflatedBytes=768: %v", err)
+	}
+	a85Flate512 := ascii85ForTest(flate512)
+	chained512PDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter [/ASCII85Decode /FlateDecode] /Length %d >>\nstream\n%s\nendstream", len(a85Flate512), a85Flate512),
+	)
+	if _, err := Open(chained512PDF, Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 768}); err != nil {
+		t.Fatalf("chained ASCII85+Flate 512-byte stream rejected under MaxInflatedBytes=768: %v", err)
+	}
+	two512PDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 5 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 6 0 R >>",
+		fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(flate512), flate512),
+		fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(flate512), flate512),
+	)
+	if _, err := Open(two512PDF, Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 768}); err == nil {
+		t.Fatal("two 512-byte Flate streams accepted under MaxInflatedBytes=768")
+	}
+
+	// Bounded LZWDecode preflight (EarlyChange=0) charges decoded bytes accurately.
+	var lzwBuf bytes.Buffer
+	lw := lzw.NewWriter(&lzwBuf, lzw.MSB, 8)
+	_, _ = lw.Write(raw512)
+	_ = lw.Close()
+	lzwBytes := lzwBuf.Bytes()
+	lzw512PDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> /Length %d >>\nstream\n%s\nendstream", len(lzwBytes), lzwBytes),
+	)
+	if _, err := Open(lzw512PDF, Limits{MaxStreamBytes: 1024, MaxInflatedBytes: 768}); err != nil {
+		t.Fatalf("512-byte LZW stream rejected under MaxInflatedBytes=768: %v", err)
+	}
+	if _, err := Open(lzw512PDF, Limits{MaxStreamBytes: 256, MaxInflatedBytes: 768}); err == nil {
+		t.Fatal("512-byte LZW stream accepted under MaxStreamBytes=256")
 	}
 }
 

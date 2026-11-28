@@ -165,33 +165,40 @@ func (l *Lexer) Next() (Token, error) {
 	for l.pos < len(l.src) && !IsWhite(l.src[l.pos]) && !IsDelim(l.src[l.pos]) {
 		l.pos++
 	}
-	word := string(l.src[start:l.pos])
-	if kind, iv, fv, ok := classifyNumber(word); ok {
+	raw := l.src[start:l.pos]
+	if kind, iv, fv, ok := classifyNumberBytes(raw); ok {
 		if kind == TokInt {
 			return Token{Kind: TokInt, Offset: start, Int: iv}, nil
 		}
 		return Token{Kind: TokReal, Offset: start, Real: fv}, nil
 	}
-	return Token{Kind: TokKeyword, Offset: start, Str: word}, nil
+	return Token{Kind: TokKeyword, Offset: start, Str: string(raw)}, nil
 }
 
-func classifyNumber(s string) (TokenKind, int64, float64, bool) {
+func classifyNumberBytes(s []byte) (TokenKind, int64, float64, bool) {
 	if len(s) == 0 {
 		return 0, 0, 0, false
 	}
 	i := 0
+	neg := false
 	if s[i] == '+' || s[i] == '-' {
+		neg = s[i] == '-'
 		i++
 		if i == len(s) {
 			return 0, 0, 0, false
 		}
 	}
+	digitStart := i
 	hasDot := false
 	hasDigit := false
+	var acc int64
 	for ; i < len(s); i++ {
 		c := s[i]
 		if c >= '0' && c <= '9' {
 			hasDigit = true
+			if !hasDot && i-digitStart < 18 {
+				acc = acc*10 + int64(c-'0')
+			}
 		} else if c == '.' && !hasDot {
 			hasDot = true
 		} else {
@@ -202,11 +209,17 @@ func classifyNumber(s string) (TokenKind, int64, float64, bool) {
 		return 0, 0, 0, false
 	}
 	if !hasDot {
-		if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if len(s)-digitStart <= 18 {
+			if neg {
+				acc = -acc
+			}
+			return TokInt, acc, 0, true
+		}
+		if iv, err := strconv.ParseInt(string(s), 10, 64); err == nil {
 			return TokInt, iv, 0, true
 		}
 	}
-	fv, err := strconv.ParseFloat(s, 64)
+	fv, err := strconv.ParseFloat(string(s), 64)
 	if err != nil {
 		return 0, 0, 0, false
 	}

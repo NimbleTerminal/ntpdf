@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"nimbleterminal.dev/ntpdf/native/filter"
 )
 
 type pdfName string
@@ -187,7 +189,108 @@ func (p *pdfSyntax) value(depth int) (any, error) {
 // preflight must not select a different value than the downstream xref reader.
 var pdfFinalXref = regexp.MustCompile(`startxref[\x00\t\n\f\r ]+[0-9]+[\x00\t\n\f\r ]+%%EOF[\x00\t\n\f\r ]*$`)
 
-var pdfIntegerObject = regexp.MustCompile(`(?m)(?:^|[\r\n])[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]+obj[\x00\t\n\f\r ]+([0-9]+)[\x00\t\n\f\r ]+endobj`)
+func isHorizTabOrSpace(c byte) bool { return c == ' ' || c == '\t' }
+func isASCIIDigit(c byte) bool      { return c >= '0' && c <= '9' }
+
+// scanIndirectIntegers locates all `id gen obj n endobj` indirect integer
+// definitions in data by jumping directly to "endobj" markers via bytes.Index,
+// avoiding regex NFA backtracking across large stream payloads.
+func scanIndirectIntegers(data []byte, limit int) ([][3][]byte, error) {
+	var out [][3][]byte
+	marker := []byte("endobj")
+	searchFrom := 0
+	for searchFrom < len(data) {
+		rel := bytes.Index(data[searchFrom:], marker)
+		if rel < 0 {
+			break
+		}
+		endPos := searchFrom + rel
+		searchFrom = endPos + len(marker)
+
+		p := endPos
+		// [\x00\t\n\f\r ]+ before endobj
+		spEnd := p
+		for p > 0 && pdfSpace(data[p-1]) {
+			p--
+		}
+		if p == spEnd {
+			continue
+		}
+		// ([0-9]+) integer value
+		nEnd := p
+		for p > 0 && isASCIIDigit(data[p-1]) {
+			p--
+		}
+		if p == nEnd {
+			continue
+		}
+		nBytes := data[p:nEnd]
+
+		// [\x00\t\n\f\r ]+ after obj
+		sp2End := p
+		for p > 0 && pdfSpace(data[p-1]) {
+			p--
+		}
+		if p == sp2End {
+			continue
+		}
+		// literal "obj"
+		if p < 3 || data[p-3] != 'o' || data[p-2] != 'b' || data[p-1] != 'j' {
+			continue
+		}
+		p -= 3
+
+		// [ \t]+ before obj
+		ws1End := p
+		for p > 0 && isHorizTabOrSpace(data[p-1]) {
+			p--
+		}
+		if p == ws1End {
+			continue
+		}
+		// ([0-9]+) generation
+		genEnd := p
+		for p > 0 && isASCIIDigit(data[p-1]) {
+			p--
+		}
+		if p == genEnd {
+			continue
+		}
+		genBytes := data[p:genEnd]
+
+		// [ \t]+ between id and gen
+		ws2End := p
+		for p > 0 && isHorizTabOrSpace(data[p-1]) {
+			p--
+		}
+		if p == ws2End {
+			continue
+		}
+		// ([0-9]+) object id
+		idEnd := p
+		for p > 0 && isASCIIDigit(data[p-1]) {
+			p--
+		}
+		if p == idEnd {
+			continue
+		}
+		idBytes := data[p:idEnd]
+
+		// [ \t]* to line start (^ or \r or \n)
+		for p > 0 && isHorizTabOrSpace(data[p-1]) {
+			p--
+		}
+		if p > 0 && data[p-1] != '\n' && data[p-1] != '\r' {
+			continue
+		}
+
+		out = append(out, [3][]byte{idBytes, genBytes, nBytes})
+		if len(out) > limit {
+			return nil, errors.New("PDF has too many indirect integers")
+		}
+	}
+	return out, nil
+}
 
 type pdfStreamBudget struct {
 	objects        map[int64]pdfRef
@@ -223,14 +326,14 @@ func checkPDFStreamSyntax(data []byte, limits Limits) error {
 		until:     limits.deadline(),
 		integers:  map[pdfRef]int64{},
 	}
-	matches := pdfIntegerObject.FindAllSubmatch(data, 65537)
-	if len(matches) > 65536 {
-		return errors.New("PDF has too many indirect integers")
+	matches, err := scanIndirectIntegers(data, 65536)
+	if err != nil {
+		return err
 	}
 	for _, m := range matches {
-		id, e1 := strconv.ParseInt(string(m[1]), 10, 64)
-		gen, e2 := strconv.ParseInt(string(m[2]), 10, 64)
-		n, e3 := strconv.ParseInt(string(m[3]), 10, 64)
+		id, e1 := strconv.ParseInt(string(m[0]), 10, 64)
+		gen, e2 := strconv.ParseInt(string(m[1]), 10, 64)
+		n, e3 := strconv.ParseInt(string(m[2]), 10, 64)
 		if e1 != nil || e2 != nil || e3 != nil {
 			return errors.New("invalid PDF integer")
 		}
@@ -430,6 +533,7 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 	if a, ok := d["DecodeParms"].([]any); ok {
 		params = a
 	}
+	startTotal := b.total
 	var r io.Reader = bytes.NewReader(raw)
 	var closers []io.Closer
 	defer func() {
@@ -442,10 +546,18 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 		if !ok {
 			return errors.New("invalid PDF filter")
 		}
+		earlyChange := 1
 		if i < len(params) && !pdfNull(params[i]) {
 			param, ok := params[i].(pdfDict)
 			if !ok {
 				return errors.New("indirect PDF decode parameters cannot be safely budgeted")
+			}
+			if ec, exists := param["EarlyChange"]; exists {
+				n, ok := b.integer(ec)
+				if !ok || (n != 0 && n != 1) {
+					return errors.New("invalid PDF LZW EarlyChange")
+				}
+				earlyChange = int(n)
 			}
 			if pred, exists := param["Predictor"]; exists {
 				n, ok := b.integer(pred)
@@ -479,6 +591,12 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			}
 			closers = append(closers, z)
 			r = z
+		case "LZWDecode", "LZW":
+			lr, err := filter.NewLZWReader(r, earlyChange)
+			if err != nil {
+				return fmt.Errorf("PDF LZW stream: %w", err)
+			}
+			r = lr
 		case "ASCII85Decode", "A85":
 			r = ascii85.NewDecoder(&pdfASCII85Reader{r: r})
 		case "ASCIIHexDecode", "AHx":
@@ -515,8 +633,16 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 		default:
 			return fmt.Errorf("PDF filter %s cannot be safely budgeted", name)
 		}
-		// Each stage is bounded before a following decoder can consume it.
-		r = &pdfBudgetReader{r: r, b: b}
+		if i < len(filters)-1 {
+			// Bound each intermediate stage against MaxStreamBytes and the remaining
+			// document budget without double-charging b.total on the final output.
+			r = &pdfBudgetReader{
+				r:            r,
+				b:            b,
+				intermediate: true,
+				maxAllowed:   min(b.maxStream, b.maxTotal-startTotal),
+			}
+		}
 	}
 	limited := &pdfBudgetReader{r: r, b: b}
 	if pdfHasName(d["Type"], "ObjStm") || pdfHasName(d["Type"], "XRef") {
@@ -534,21 +660,37 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 }
 
 type pdfBudgetReader struct {
-	r io.Reader
-	b *pdfStreamBudget
-	n int64
+	r            io.Reader
+	b            *pdfStreamBudget
+	n            int64
+	intermediate bool
+	maxAllowed   int64
 }
 
 func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 	if time.Now().After(r.b.until) {
 		return 0, errors.New("PDF stream decoding timed out")
 	}
-	room := min(r.b.maxStream-r.n, r.b.maxTotal-r.b.total)
+	var room int64
+	if r.intermediate {
+		room = r.maxAllowed - r.n
+	} else {
+		room = min(r.b.maxStream-r.n, r.b.maxTotal-r.b.total)
+	}
+	if room < 0 {
+		return 0, errors.New("PDF decoded streams exceed size limit")
+	}
 	if room < int64(len(p))-1 {
 		p = p[:room+1]
 	}
 	n, err := r.r.Read(p)
 	r.n += int64(n)
+	if r.intermediate {
+		if r.n > r.maxAllowed {
+			return 0, errors.New("PDF decoded streams exceed size limit")
+		}
+		return n, err
+	}
 	r.b.total += int64(n)
 	if r.n > r.b.maxStream || r.b.total > r.b.maxTotal {
 		return 0, errors.New("PDF decoded streams exceed size limit")

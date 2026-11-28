@@ -651,6 +651,22 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 			return nil, fmt.Errorf("native/content: exceeded MaxOperators=%d", it.budget.MaxOperators)
 		}
 
+		if it.metadataOnly {
+			switch op {
+			case "w", "J", "j", "M", "d", "ri", "i", "MP", "DP", "d0", "d1",
+				"m", "l", "c", "v", "y", "h", "re", "W", "W*",
+				"n", "f", "F", "f*", "S", "s", "B", "B*", "b", "b*",
+				"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "scn", "SC", "SCN",
+				"sh", "gs":
+				curPath = displaylist.Path{}
+				hasCurPt = false
+				pendingClip = false
+				localOpIdx++
+				ops = ops[:0]
+				continue
+			}
+		}
+
 		span := displaylist.SourceSpan{
 			StreamObj:    streamObj,
 			OpIndex:      localOpIdx,
@@ -673,19 +689,6 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 		}
 
 		err = func() error {
-			if it.metadataOnly {
-				switch op {
-				case "w", "J", "j", "M", "d", "ri", "i", "MP", "DP", "d0", "d1",
-					"m", "l", "c", "v", "y", "h", "re", "W", "W*",
-					"n", "f", "F", "f*", "S", "s", "B", "B*", "b", "b*",
-					"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "scn", "SC", "SCN",
-					"sh", "gs":
-					curPath = displaylist.Path{}
-					hasCurPt = false
-					pendingClip = false
-					return nil
-				}
-			}
 			switch op {
 			case "BX":
 				compatDepth++

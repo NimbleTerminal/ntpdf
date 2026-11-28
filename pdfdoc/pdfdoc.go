@@ -239,22 +239,31 @@ type Document struct {
 	version string
 }
 
+// ValidateStreams runs the whole-document lexical, xref-boundary, and stream
+// filter/inflation/pixel preflight against limits without invoking the
+// downstream pdf.Reader (supporting Flate, LZW, ASCII85, ASCIIHex, RunLength,
+// DCT, CCITT, JPX, and JBIG2 streams in bounded memory).
+func ValidateStreams(data []byte, limits Limits) error {
+	limits.applyDefaults()
+	if len(data) == 0 {
+		return errors.New("empty pdf data")
+	}
+	if limits.MaxFileBytes > 0 && int64(len(data)) > limits.MaxFileBytes {
+		return fmt.Errorf("PDF is %d bytes, exceeds MaxFileBytes=%d", len(data), limits.MaxFileBytes)
+	}
+	if !bytes.HasPrefix(data, []byte("%PDF-")) {
+		return errors.New("missing %PDF- header at start of file")
+	}
+	return checkPDFStreams(data, limits)
+}
+
 // Open validates data against limits (input size, stream/filter/predictor
 // inflation budgets, and cross-reference boundary checks), opens the PDF
 // reader, and verifies the page count. The budget check is mandatory: there is
 // no separate unvalidated constructor.
 func Open(data []byte, limits Limits) (*Document, error) {
 	limits.applyDefaults()
-	if len(data) == 0 {
-		return nil, errors.New("empty pdf data")
-	}
-	if limits.MaxFileBytes > 0 && int64(len(data)) > limits.MaxFileBytes {
-		return nil, fmt.Errorf("PDF is %d bytes, exceeds MaxFileBytes=%d", len(data), limits.MaxFileBytes)
-	}
-	if !bytes.HasPrefix(data, []byte("%PDF-")) {
-		return nil, errors.New("missing %PDF- header at start of file")
-	}
-	if err := checkPDFStreams(data, limits); err != nil {
+	if err := ValidateStreams(data, limits); err != nil {
 		return nil, err
 	}
 	type openResult struct {

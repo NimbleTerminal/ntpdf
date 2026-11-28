@@ -15,6 +15,7 @@ import (
 	"image/color"
 	"math"
 	"sync"
+	"time"
 
 	"nimbleterminal.dev/ntpdf/native"
 	"nimbleterminal.dev/ntpdf/native/content"
@@ -71,7 +72,11 @@ func DefaultRendererFactoryWithLimits(limits Limits) RendererFactory {
 	}
 }
 
-func openRendererWithPages(name string, data []byte, pages []pdfPage, limits Limits) (renderer Renderer, err error) {
+func openRendererWithPages(name string, data []byte, pages []pdfPage, limits Limits) (Renderer, error) {
+	return openRendererWithPagesContext(nil, name, data, pages, limits)
+}
+
+func openRendererWithPagesContext(ctx context.Context, name string, data []byte, pages []pdfPage, limits Limits) (renderer Renderer, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = native.RecoverPanic("ntpdf.openRendererWithPages", rec)
@@ -109,11 +114,17 @@ func openRendererWithPages(name string, data []byte, pages []pdfPage, limits Lim
 		return nil, fmt.Errorf("native OpenDocument %q: %d bytes exceeds MaxFileBytes=%d", name, len(data), profile.Budget.MaxFileBytes)
 	}
 
-	ctx := context.Background()
-	if profile.Budget.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, profile.Budget.Timeout)
-		defer cancel()
+	if ctx == nil {
+		ctx = context.Background()
+		if profile.Budget.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, profile.Budget.Timeout)
+			defer cancel()
+		}
+	} else if d, ok := ctx.Deadline(); ok {
+		if rem := time.Until(d); rem > 0 {
+			profile.Budget.Timeout = rem
+		}
 	}
 
 	scanner, invErr := inventory.NewPageScanner(ctx, data, profile)

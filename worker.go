@@ -131,7 +131,10 @@ func WorkerRendererFactory(cfg WorkerConfig) RendererFactory {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 		defer cancel()
-		options, err := json.Marshal(cfg.Limits)
+		options, err := json.Marshal(workerOpenOptions{
+			Limits:  cfg.Limits,
+			Timeout: cfg.Timeout,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -301,18 +304,41 @@ func ServeWorkerWithFactory(conn io.ReadWriter, limits Limits, factory RendererF
 	h := &pdfWorkerHandler{
 		limits:  limits,
 		factory: factory,
-		timeout: DefaultWorkerTimeout,
 	}
 	return ntmediabox.ServeRender(conn, h)
 }
 
+type workerOpenOptions struct {
+	Limits
+	Timeout time.Duration `json:",omitempty"`
+}
+
+const maxWorkerTimeout = 24 * time.Hour
+
+var workerDefaultTimeout = DefaultWorkerTimeout
+
+func effectiveWorkerTimeout(serverCap, requested time.Duration) time.Duration {
+	eff := requested
+	if eff <= 0 {
+		eff = workerDefaultTimeout
+	}
+	if eff > maxWorkerTimeout {
+		eff = maxWorkerTimeout
+	}
+	if serverCap > 0 && serverCap < eff {
+		eff = serverCap
+	}
+	return eff
+}
+
 type pdfWorkerHandler struct {
-	limits       Limits
-	factory      RendererFactory
-	timeout      time.Duration
-	r            Renderer
-	renderLimits Limits
-	pages        int
+	limits         Limits
+	factory        RendererFactory
+	timeout        time.Duration // optional explicit server-side timeout cap (> 0)
+	sessionTimeout time.Duration // negotiated per-session timeout from pdf-open
+	r              Renderer
+	renderLimits   Limits
+	pages          int
 }
 
 func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.RenderResponse, error) {
@@ -323,12 +349,14 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 			h.r = nil
 		}
 		lim := h.limits
+		var reqTimeout time.Duration
 		if len(req.Meta) > 0 {
-			var options Limits
-			if len(req.Meta) > 1024 || json.Unmarshal(req.Meta, &options) != nil {
+			var options workerOpenOptions
+			if len(req.Meta) > 1024 || json.Unmarshal(req.Meta, &options) != nil || options.Timeout < 0 {
 				return ntmediabox.RenderResponse{Ended: true}, errors.New("invalid PDF open limits")
 			}
-			lim = tighterWorkerLimits(lim, options)
+			lim = tighterWorkerLimits(lim, options.Limits)
+			reqTimeout = options.Timeout
 		}
 		if req.MaxPixels > 0 && (lim.MaxRenderPixels <= 0 || req.MaxPixels < lim.MaxRenderPixels) {
 			lim.MaxRenderPixels = req.MaxPixels
@@ -336,7 +364,8 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 		if lim.MaxFileBytes > 0 && int64(len(req.Data)) > lim.MaxFileBytes {
 			return ntmediabox.RenderResponse{Ended: true}, fmt.Errorf("pdf exceeds %d bytes", lim.MaxFileBytes)
 		}
-		openCtx, openCancel := context.WithTimeout(context.Background(), max(h.timeout, DefaultWorkerTimeout))
+		effTimeout := effectiveWorkerTimeout(h.timeout, reqTimeout)
+		openCtx, openCancel := context.WithTimeout(context.Background(), effTimeout)
 		defer openCancel()
 
 		// When a caller supplies a custom factory, run whole-document stream
@@ -352,7 +381,7 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 		// Open and stream page metadata through the budgeted native parser FIRST so
 		// page, stream, inflation, run-count, and metadata-byte limits are enforced
 		// per glyph before any caller-supplied custom factory touches req.Data.
-		preflightRenderer, err := openRendererWithPages(req.Name, req.Data, nil, lim)
+		preflightRenderer, err := openRendererWithPagesContext(openCtx, req.Name, req.Data, nil, lim)
 		if err != nil {
 			if preflightRenderer != nil {
 				_ = preflightRenderer.Close()
@@ -390,12 +419,12 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 				return ntmediabox.RenderResponse{Ended: true}, cerr
 			}
 			h.r = r
-			h.renderLimits, h.pages = lim, pageCount
+			h.renderLimits, h.pages, h.sessionTimeout = lim, pageCount, effTimeout
 			return ntmediabox.RenderResponse{Meta: meta, Pages: pageCount}, nil
 		}
 
 		h.r = preflightRenderer
-		h.renderLimits, h.pages = lim, pageCount
+		h.renderLimits, h.pages, h.sessionTimeout = lim, pageCount, effTimeout
 		return ntmediabox.RenderResponse{Meta: meta, Pages: pageCount}, nil
 
 	case "pdf-render":
@@ -412,9 +441,9 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 		if h.renderLimits.MaxRenderDPI > 0 && dpi > h.renderLimits.MaxRenderDPI {
 			dpi = h.renderLimits.MaxRenderDPI
 		}
-		timeout := h.timeout
+		timeout := h.sessionTimeout
 		if timeout <= 0 {
-			timeout = DefaultWorkerTimeout
+			timeout = effectiveWorkerTimeout(h.timeout, 0)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -469,7 +498,7 @@ func validateWorkerPreflight(ctx context.Context, data []byte, lim Limits) error
 			deadline = d
 		}
 	}
-	_, err := pdfdoc.Open(data, pdfdoc.Limits{
+	err := pdfdoc.ValidateStreams(data, pdfdoc.Limits{
 		MaxFileBytes:     lim.MaxFileBytes,
 		MaxPages:         lim.MaxPages,
 		MaxStreamBytes:   lim.MaxStreamBytes,
