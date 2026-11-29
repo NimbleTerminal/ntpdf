@@ -143,6 +143,65 @@ func TestStreamPageMetadataNilCallbackCountsImages(t *testing.T) {
 	}
 }
 
+func TestStreamPageMetadataWithFormDepthBoundsCallbacks(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	fm1Body := "BT /F1 12 Tf 10 90 Td (Level1) Tj ET\n/Fm2 Do"
+	fm2Body := "BT /F1 12 Tf 10 40 Td (Caption) Tj ET"
+	pageBody := "BT /F1 14 Tf 10 140 Td (Header) Tj ET\n/Fm1 Do"
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> /XObject << /Fm1 5 0 R >> >> /Contents 7 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> /XObject << /Fm2 6 0 R >> >> /Length %d >>\nstream\n%s\nendstream", len(fm1Body), fm1Body),
+		fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Length %d >>\nstream\n%s\nendstream", len(fm2Body), fm2Body),
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(pageBody), pageBody),
+	}
+	offsets := make([]int, len(objs))
+	for i, o := range objs {
+		offsets[i] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	xr := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xr)
+
+	d, err := doc.Open(context.Background(), buf.Bytes(), native.StrictProfile())
+	if err != nil {
+		t.Fatalf("doc.Open: %v", err)
+	}
+
+	collect := func(maxDepth int) string {
+		t.Helper()
+		var sb strings.Builder
+		_, serr := content.StreamPageMetadataWithFormDepth(context.Background(), d, 1, native.StrictProfile(), 0, maxDepth, func(_ string, _, _, _, _ float64, u string) error {
+			sb.WriteString(u)
+			return nil
+		})
+		if serr != nil {
+			t.Fatalf("StreamPageMetadataWithFormDepth(maxDepth=%d): %v", maxDepth, serr)
+		}
+		return sb.String()
+	}
+
+	if got := collect(0); got != "Header" {
+		t.Fatalf("maxFormDepth=0 text = %q, want %q", got, "Header")
+	}
+	if got := collect(1); got != "HeaderLevel1" {
+		t.Fatalf("maxFormDepth=1 text = %q, want %q (second-level Caption must be skipped)", got, "HeaderLevel1")
+	}
+	if got := collect(2); got != "HeaderLevel1Caption" {
+		t.Fatalf("maxFormDepth=2 text = %q, want %q", got, "HeaderLevel1Caption")
+	}
+	if got := collect(-1); got != "HeaderLevel1Caption" {
+		t.Fatalf("maxFormDepth=-1 text = %q, want %q", got, "HeaderLevel1Caption")
+	}
+}
+
 func FuzzContentInterpret(f *testing.F) {
 	microDir := filepath.Join("..", "..", "conformance", "testdata", "micro")
 	if entries, err := os.ReadDir(microDir); err == nil {

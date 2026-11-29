@@ -691,7 +691,6 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 type pdfBudgetReader struct {
 	r            io.Reader
 	b            *pdfStreamBudget
-	n            int64
 	rawN         int64
 	pngStride    int64
 	intermediate bool
@@ -702,49 +701,56 @@ func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 	if time.Now().After(r.b.until) {
 		return 0, errors.New("PDF stream decoding timed out")
 	}
-	var room int64
 	if r.intermediate {
-		room = r.maxAllowed - r.n
-	} else {
-		room = min(r.b.maxStream-r.n, r.b.maxTotal-r.b.total)
-	}
-	if room < 0 {
-		return 0, errors.New("PDF decoded streams exceed size limit")
-	}
-	if r.pngStride > 1 {
-		if room < int64(len(p)) {
-			rowBytes := r.pngStride - 1
-			rawLimit := room + room/rowBytes + 2
-			if rawLimit < int64(len(p)) {
-				p = p[:rawLimit]
-			}
+		room := r.maxAllowed - r.rawN
+		if room < 0 {
+			return 0, errors.New("PDF decoded streams exceed size limit")
 		}
-	} else if room < int64(len(p))-1 {
-		p = p[:room+1]
+		if room < int64(len(p))-1 {
+			p = p[:room+1]
+		}
+	} else {
+		streamRoom := r.b.maxStream - r.rawN
+		totalRoom := r.b.maxTotal - r.b.total
+		if streamRoom < 0 || totalRoom < 0 {
+			return 0, errors.New("PDF decoded streams exceed size limit")
+		}
+		if streamRoom < int64(len(p))-1 {
+			p = p[:streamRoom+1]
+		}
+		if r.pngStride > 1 {
+			if totalRoom < int64(len(p)) {
+				rowBytes := r.pngStride - 1
+				rawLimit := totalRoom + totalRoom/rowBytes + 2
+				if rawLimit < int64(len(p)) {
+					p = p[:rawLimit]
+				}
+			}
+		} else if totalRoom < int64(len(p))-1 {
+			p = p[:totalRoom+1]
+		}
 	}
 	n, err := r.r.Read(p)
+	start := r.rawN
+	r.rawN += int64(n)
+	if r.intermediate {
+		if r.rawN > r.maxAllowed {
+			return 0, errors.New("PDF decoded streams exceed size limit")
+		}
+		return n, err
+	}
 	charged := int64(n)
 	if r.pngStride > 1 && n > 0 {
-		start := r.rawN
-		end := start + int64(n)
-		r.rawN = end
 		tagsBefore := func(k int64) int64 {
 			if k <= 0 {
 				return 0
 			}
 			return (k + r.pngStride - 1) / r.pngStride
 		}
-		charged -= tagsBefore(end) - tagsBefore(start)
-	}
-	r.n += charged
-	if r.intermediate {
-		if r.n > r.maxAllowed {
-			return 0, errors.New("PDF decoded streams exceed size limit")
-		}
-		return n, err
+		charged -= tagsBefore(r.rawN) - tagsBefore(start)
 	}
 	r.b.total += charged
-	if r.n > r.b.maxStream || r.b.total > r.b.maxTotal {
+	if r.rawN > r.b.maxStream || r.b.total > r.b.maxTotal {
 		return 0, errors.New("PDF decoded streams exceed size limit")
 	}
 	return n, err

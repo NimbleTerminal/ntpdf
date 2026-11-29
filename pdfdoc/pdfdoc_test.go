@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/lzw"
 	"compress/zlib"
+	"context"
 	"encoding/ascii85"
 	"encoding/binary"
 	"fmt"
@@ -13,6 +14,9 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"nimbleterminal.dev/ntpdf/native"
+	"nimbleterminal.dev/ntpdf/native/filter"
 )
 
 func budgetStream(filter string, raw []byte) []byte {
@@ -549,6 +553,113 @@ func TestLZWPostOpenDeadlineObjStmCommentFormsAndTrailingSpaceNewline(t *testing
 	}
 	if err := ValidateStreams(pngTagAccountingPDF, Limits{MaxStreamBytes: 64, MaxInflatedBytes: 12}); err == nil {
 		t.Fatal("ValidateStreams accepted 5+8=13 decoded bytes under MaxInflatedBytes=12")
+	}
+
+	// 8: PNG predictor per-stream vs cumulative accounting parity with native/filter:
+	//    A 1x8 grayscale image has 8 sample bytes + 8 PNG row tags = 16 raw inflated
+	//    bytes. MaxStreamBytes=8 must reject (matching DecodePipeline), while
+	//    MaxStreamBytes=16, MaxInflatedBytes=8 must accept and decode cleanly.
+	png1x8Raw := deflateForTest(t, []byte{
+		0, 1, 0, 2, 0, 3, 0, 4,
+		0, 5, 0, 6, 0, 7, 0, 8,
+	})
+	png1x8PDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R >> >> >>",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 1 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 /Colors 1 /BitsPerComponent 8 >> /Length %d >>\nstream\n%s\nendstream", len(png1x8Raw), png1x8Raw),
+	)
+	pngSteps := []filter.Step{{
+		Name: "FlateDecode",
+		Params: filter.Params{
+			Predictor:        12,
+			Columns:          1,
+			Colors:           1,
+			BitsPerComponent: 8,
+		},
+	}}
+	if err := ValidateStreams(png1x8PDF, Limits{MaxStreamBytes: 8, MaxInflatedBytes: 64}); err == nil {
+		t.Fatal("ValidateStreams accepted 1x8 PNG-predicted stream (16 raw bytes) under MaxStreamBytes=8")
+	}
+	prof8 := native.DefaultProfile()
+	prof8.Budget = native.Budget{MaxStreamBytes: 8, MaxInflatedBytes: 64}
+	if _, err := filter.DecodePipeline(context.Background(), png1x8Raw, pngSteps, prof8, filter.NewTracker(prof8.Budget)); err == nil {
+		t.Fatal("DecodePipeline accepted 1x8 PNG-predicted stream (16 raw bytes) under MaxStreamBytes=8")
+	}
+	if err := ValidateStreams(png1x8PDF, Limits{MaxStreamBytes: 16, MaxInflatedBytes: 8}); err != nil {
+		t.Fatalf("ValidateStreams rejected 1x8 PNG-predicted stream under MaxStreamBytes=16, MaxInflatedBytes=8: %v", err)
+	}
+	prof16 := native.DefaultProfile()
+	prof16.Budget = native.Budget{MaxStreamBytes: 16, MaxInflatedBytes: 8}
+	if dec, err := filter.DecodePipeline(context.Background(), png1x8Raw, pngSteps, prof16, filter.NewTracker(prof16.Budget)); err != nil || len(dec) != 8 {
+		t.Fatalf("DecodePipeline(MaxStreamBytes=16, MaxInflatedBytes=8) = len %d, err %v; want 8 bytes", len(dec), err)
+	}
+
+	// 9: PDF 2.0 UTF-8 BOM metadata (/Title with EF BB BF) decodes to "Café"
+	//    on both LZW and Flate documents instead of Mojibake "ï»¿CafÃ©".
+	flateCompress := func(s string) string {
+		comp := deflateForTest(t, []byte(s))
+		return fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(comp), comp)
+	}
+	utf8Title := "\xef\xbb\xbfCaf\xc3\xa9"
+	for label, bodyObj := range map[string]string{
+		"LZW":   lzwCompress("BT /F1 12 Tf 10 50 Td (Body) Tj ET"),
+		"Flate": flateCompress("BT /F1 12 Tf 10 50 Td (Body) Tj ET"),
+	} {
+		utf8PDF := pdfFile("1.7", "/Info 6 0 R",
+			"<< /Type /Catalog /Version /2.0 /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 125] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+			bodyObj,
+			fmt.Sprintf("<< /Title (%s) >>", utf8Title),
+		)
+		uDoc, uerr := Open(utf8PDF, Limits{})
+		if uerr != nil {
+			t.Fatalf("Open(%s utf8PDF): %v", label, uerr)
+		}
+		if got := uDoc.Info().Title; got != "Café" {
+			t.Fatalf("%s utf8PDF Info().Title = %q, want %q", label, got, "Café")
+		}
+	}
+
+	// 10: Flate and LZW pages with both direct page text ("Header") and nested
+	//     Form XObject text ("Caption") return both strings and all 13 runs.
+	captionBody := "BT /F1 12 Tf 10 40 Td (Caption) Tj ET"
+	lzwForm := func(bbox, res, body string) string {
+		return fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [%s] /Resources %s %s", bbox, res, strings.TrimPrefix(lzwCompress(body), "<< "))
+	}
+	mixedFlate := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> /XObject << /Fm1 5 0 R >> >> /Contents 7 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /XObject << /Fm2 6 0 R >> >> /Length 7 >>\nstream\n/Fm2 Do\nendstream",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Length %d >>\nstream\n%s\nendstream", len(captionBody), captionBody),
+		flateCompress("BT /F1 14 Tf 10 140 Td (Header) Tj ET\n/Fm1 Do"),
+	)
+	mixedLZW := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> /XObject << /Fm1 5 0 R >> >> /Contents 7 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		lzwForm("0 0 200 200", "<< /XObject << /Fm2 6 0 R >> >>", "/Fm2 Do"),
+		lzwForm("0 0 200 200", "<< /Font << /F1 4 0 R >> >>", captionBody),
+		lzwCompress("BT /F1 14 Tf 10 140 Td (Header) Tj ET\n/Fm1 Do"),
+	)
+	for label, rawPDF := range map[string][]byte{"Flate": mixedFlate, "LZW": mixedLZW} {
+		mDoc, merr := Open(rawPDF, Limits{})
+		if merr != nil {
+			t.Fatalf("Open(%s mixed): %v", label, merr)
+		}
+		mtxt, terr := mDoc.PageText(1)
+		if terr != nil || !strings.Contains(mtxt, "Header") || !strings.Contains(mtxt, "Caption") {
+			t.Fatalf("%s mixed PageText(1) = %q, %v; want both Header and Caption", label, mtxt, terr)
+		}
+		mruns, rerr := mDoc.PageTextRuns(1)
+		if rerr != nil || len(mruns) != 13 {
+			t.Fatalf("%s mixed PageTextRuns(1) len=%d, err=%v; want 13 runs", label, len(mruns), rerr)
+		}
 	}
 }
 

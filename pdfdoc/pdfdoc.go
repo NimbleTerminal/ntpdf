@@ -594,7 +594,13 @@ func (d *Document) Info() Info {
 	}
 	out, err := recoverParse("reading PDF Info dictionary", func() (Info, error) {
 		info := d.reader.Trailer().Key("Info")
-		text := func(key string) string { return info.Key(key).Text() }
+		text := func(key string) string {
+			v := info.Key(key)
+			if v.Kind() != pdf.String {
+				return ""
+			}
+			return cos.DecodePDFText([]byte(v.RawString()))
+		}
 		return Info{
 			Title:        text("Title"),
 			Author:       text("Author"),
@@ -673,6 +679,40 @@ func (d *Document) PageSize(page int) (widthPt, heightPt float64, ok bool, err e
 	return box.Width(), box.Height(), true, nil
 }
 
+func (d *Document) pageDrawsForm(page int) bool {
+	if d.reader == nil || page < 1 || page > d.pages {
+		return false
+	}
+	const maxOps = 2_000_000
+	found, err := recoverParse("checking PDF page Form XObjects", func() (bool, error) {
+		p := d.reader.Page(page)
+		if p.V.IsNull() {
+			return false, nil
+		}
+		xobjects := p.Resources().Key("XObject")
+		if xobjects.IsNull() {
+			return false, nil
+		}
+		hasForm := false
+		ops := 0
+		pdf.Interpret(p.V.Key("Contents"), func(stk *pdf.Stack, op string) {
+			var operand pdf.Value
+			for stk.Len() > 0 {
+				operand = stk.Pop()
+			}
+			ops++
+			if hasForm || ops > maxOps {
+				return
+			}
+			if op == "Do" && xobjects.Key(operand.Name()).Key("Subtype").Name() == "Form" {
+				hasForm = true
+			}
+		})
+		return hasForm, nil
+	})
+	return err == nil && found
+}
+
 // PageText extracts the plain text of the 1-indexed page.
 func (d *Document) PageText(page int) (string, error) {
 	if page < 1 || page > d.pages {
@@ -681,10 +721,17 @@ func (d *Document) PageText(page int) (string, error) {
 	if d.reader == nil || d.hasLZW {
 		return d.nativePageText(page)
 	}
+	triedNative := false
+	if d.pageDrawsForm(page) {
+		triedNative = true
+		if ntxt, nerr := d.nativePageText(page); nerr == nil {
+			return ntxt, nil
+		}
+	}
 	txt, err := recoverParse("reading PDF page text", func() (string, error) {
 		return d.reader.Page(page).GetPlainText(nil)
 	})
-	if err != nil || txt == "" {
+	if !triedNative && (err != nil || txt == "") {
 		if ntxt, nerr := d.nativePageText(page); nerr == nil {
 			if ntxt != "" || err != nil {
 				return ntxt, nil
@@ -703,6 +750,13 @@ func (d *Document) PageTextRuns(page int) ([]pdf.Text, error) {
 	if d.reader == nil || d.hasLZW {
 		return d.nativePageTextRuns(page)
 	}
+	triedNative := false
+	if d.pageDrawsForm(page) {
+		triedNative = true
+		if nruns, nerr := d.nativePageTextRuns(page); nerr == nil {
+			return nruns, nil
+		}
+	}
 	runs, err := recoverParse("reading PDF page text runs", func() ([]pdf.Text, error) {
 		p := d.reader.Page(page)
 		if p.V.IsNull() {
@@ -710,7 +764,7 @@ func (d *Document) PageTextRuns(page int) ([]pdf.Text, error) {
 		}
 		return p.Content().Text, nil
 	})
-	if err != nil || len(runs) == 0 {
+	if !triedNative && (err != nil || len(runs) == 0) {
 		if nruns, nerr := d.nativePageTextRuns(page); nerr == nil {
 			if len(nruns) > 0 || err != nil {
 				return nruns, nil
