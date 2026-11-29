@@ -313,12 +313,10 @@ type TextGlyph struct {
 	Origin, Advance displaylist.Point
 }
 
-// Width returns the horizontal width used by positioned metadata callbacks.
+// Width returns the glyph advance magnitude in page space used by positioned
+// metadata callbacks.
 func (g TextGlyph) Width() float64 {
-	if g.Advance.X < 0 {
-		return math.Hypot(g.Advance.X, g.Advance.Y)
-	}
-	return g.Advance.X
+	return math.Hypot(g.Advance.X, g.Advance.Y)
 }
 
 // StreamPageText emits positioned glyphs and reports whether a Form XObject
@@ -718,6 +716,13 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				localOpIdx++
 				ops = ops[:0]
 				continue
+			case "gs", "BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts",
+				"Td", "TD", "Tm", "T*", "Tj", "TJ", "'", "\"":
+				if it.streamMetadata && it.onMetadataRun == nil {
+					localOpIdx++
+					ops = ops[:0]
+					continue
+				}
 			}
 		}
 
@@ -1355,20 +1360,22 @@ func (it *interpreter) applyExtGState(name string, resources cos.Dict, gs *graph
 		if err != nil {
 			return err
 		}
-		arr, ok := value.(cos.Array)
-		if !ok || len(arr) != 2 {
-			return errors.New("native/content: invalid ExtGState Font array")
+		if _, isNull := value.(cos.Null); !isNull {
+			arr, ok := value.(cos.Array)
+			if !ok || len(arr) != 2 {
+				return errors.New("native/content: invalid ExtGState Font array")
+			}
+			size, ok := it.resolveFloat(arr[1])
+			if !ok {
+				return errors.New("native/content: invalid ExtGState font size")
+			}
+			fn, err := it.loadFont(arr[0], "")
+			if err != nil {
+				return err
+			}
+			gs.text.font = fn
+			gs.text.fontSize = size
 		}
-		size, ok := it.resolveFloat(arr[1])
-		if !ok {
-			return errors.New("native/content: invalid ExtGState font size")
-		}
-		fn, err := it.loadFont(arr[0], "")
-		if err != nil {
-			return err
-		}
-		gs.text.font = fn
-		gs.text.fontSize = size
 	}
 	if it.metadataOnly {
 		return nil

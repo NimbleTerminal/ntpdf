@@ -396,17 +396,13 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 			return ntmediabox.RenderResponse{Ended: true}, errors.New("pdf size out of worker budget")
 		}
 
-		// Inspect upfront in pure Go so RefuseActiveContent and MaxPages are enforced
-		// before opening the document session.
+		// Open and validate once under the shared pdf-open context so
+		// RefuseActiveContent, MaxPages, Timeout, and MaxInflatedBytes are
+		// enforced across the entire open operation without re-parsing twice.
 		ctx, cancel := context.WithTimeout(context.Background(), effProf.Budget.Timeout)
 		defer cancel()
 
-		inv, invErr := ValidateAndCountPages(ctx, req.Data, effProf)
-		if invErr != nil {
-			return ntmediabox.RenderResponse{Ended: true}, invErr
-		}
-
-		r, oerr := Open(req.Name, req.Data, effProf)
+		r, inv, oerr := openValidatedForWorker(ctx, req.Name, req.Data, effProf)
 		if oerr != nil {
 			return ntmediabox.RenderResponse{Ended: true}, oerr
 		}
@@ -483,21 +479,35 @@ func (h *confinedWorkerHandler) Close() error {
 //     Launch, 3D, Multimedia) is refused immediately.
 //   - Page count is bounded against prof.Budget.MaxPages.
 func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile) (int, error) {
-	nr, err := Open("worker-preflight", data, prof)
+	nr, pages, err := openValidatedForWorker(ctx, "worker-preflight", data, prof)
 	if err != nil {
 		return 0, err
 	}
-	defer nr.Close()
+	_ = nr.Close()
+	return pages, nil
+}
+
+func openValidatedForWorker(ctx context.Context, name string, data []byte, prof native.Profile) (Renderer, int, error) {
+	nr, err := openWithContext(ctx, name, data, prof)
+	if err != nil {
+		return nil, 0, err
+	}
+	okClose := false
+	defer func() {
+		if !okClose {
+			_ = nr.Close()
+		}
+	}()
 
 	insp, ok := nr.(Inspector)
 	if !ok {
-		return 0, errors.New("missing inspector")
+		return nil, 0, errors.New("missing inspector")
 	}
 	if prof.RefuseActiveContent {
 		if inv := insp.Inventory(); inv != nil {
 			for _, u := range inv.Document {
 				if info, ok := native.Lookup(u.Feature); ok && info.Gate == native.GateForbidden {
-					return 0, native.Decline("active content refused by profile", u.Feature)
+					return nil, 0, native.Decline("active content refused by profile", u.Feature)
 				}
 			}
 		}
@@ -505,16 +515,18 @@ func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile
 	st := insp.Structure()
 	if st.PageCount > 0 {
 		if st.PageCount > prof.Budget.MaxPages {
-			return 0, fmt.Errorf("page count %d exceeds MaxPages=%d", st.PageCount, prof.Budget.MaxPages)
+			return nil, 0, fmt.Errorf("page count %d exceeds MaxPages=%d", st.PageCount, prof.Budget.MaxPages)
 		}
-		return st.PageCount, nil
+		okClose = true
+		return nr, st.PageCount, nil
 	}
 	// Surface deferred document-level decline (e.g. broken-xref under strict/safe profile).
 	_, rerr := nr.RenderPage(ctx, 1, Options{DPI: 72})
 	if rerr != nil {
-		return 0, rerr
+		return nil, 0, rerr
 	}
-	return 1, nil
+	okClose = true
+	return nr, 1, nil
 }
 
 func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCount int, budget native.Budget) ([]byte, error) {
@@ -531,7 +543,11 @@ func buildConfinedWorkerMeta(ctx context.Context, _ []byte, r Renderer, pageCoun
 	if nr != nil && nr.openDec != nil {
 		return nil, nr.openDec
 	}
-	ctx = cos.WithStreamTracker(ctx, budget.Effective())
+	if nr != nil && nr.doc != nil && nr.doc.COS() != nil && nr.doc.COS().Tracker() != nil {
+		ctx = cos.WithExistingStreamTracker(ctx, nr.doc.COS().Tracker())
+	} else {
+		ctx = cos.WithStreamTracker(ctx, budget.Effective())
+	}
 
 	var stPages int
 	var insp Inspector

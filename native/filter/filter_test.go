@@ -402,6 +402,40 @@ func FuzzLosslessFilters(f *testing.F) {
 	})
 }
 
+func TestCCITTRowsOverflowAndBudgetErrorsPreserved(t *testing.T) {
+	prof := native.DefaultProfile()
+	for _, badRows := range []int{-1, 1_000_001, 1 << 55, 1 << 56} {
+		_, err := filter.DecodePipeline(context.Background(), []byte{0xff, 0xff}, []filter.Step{{
+			Name:   "CCITTFaxDecode",
+			Params: filter.Params{K: -1, Columns: 2048, HasColumns: true, Rows: badRows},
+		}}, prof, nil)
+		if err == nil {
+			t.Fatalf("expected error for invalid CCITT Rows=%d", badRows)
+		}
+	}
+
+	// Valid 2-row 8-col all-white Group 4 stream (2 decoded bytes) must fail
+	// with ErrBudgetExceeded when MaxStreamBytes=1 even when Rows=2 is set.
+	g4TwoRows := []byte{0xC0, 0x04, 0x01, 0x00}
+	tight := native.DefaultProfile()
+	tight.Budget.MaxStreamBytes = 1
+	if _, err := filter.DecodePipeline(context.Background(), g4TwoRows, []filter.Step{{
+		Name:   "CCITTFaxDecode",
+		Params: filter.Params{K: -1, Columns: 8, HasColumns: true, Rows: 2},
+	}}, tight, nil); !errors.Is(err, filter.ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded on 2-byte CCITT under MaxStreamBytes=1, got %v", err)
+	}
+
+	pixTight := native.DefaultProfile()
+	pixTight.Budget.MaxImagePixels = 8
+	if _, err := filter.DecodePipeline(context.Background(), g4TwoRows, []filter.Step{{
+		Name:   "CCITTFaxDecode",
+		Params: filter.Params{K: -1, Columns: 8, HasColumns: true, Rows: 2},
+	}}, pixTight, nil); !errors.Is(err, filter.ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded on 8x2 CCITT under MaxImagePixels=8, got %v", err)
+	}
+}
+
 func packMSB9(codes []int) []byte {
 	var out []byte
 	var accum uint32

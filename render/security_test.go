@@ -8,6 +8,7 @@ import (
 	"compress/lzw"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -604,6 +605,15 @@ func makeTestGlyphs(n int) []displaylist.PlacedGlyph {
 		}
 	}
 	return out
+}
+
+func TestValidateAndCountPagesHonorsCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pdfBytes := buildSharedPageTextBombPDF(1, 4)
+	if _, err := render.ValidateAndCountPages(ctx, pdfBytes, native.StrictProfile()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from ValidateAndCountPages, got %v", err)
+	}
 }
 
 func FuzzConfinedWorkerOpenMeta(f *testing.F) {

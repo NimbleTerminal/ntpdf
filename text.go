@@ -340,11 +340,9 @@ func extractPage(doc *pdfdoc.Document, pageNum int) (out pdfPage) {
 	if box, ok, err := doc.MediaBox(pageNum); err == nil && ok {
 		out.media = mediaBox{x0: box.X0, y0: box.Y0, x1: box.X1, y1: box.Y1}
 	}
-	runs, err := doc.PageTextRuns(pageNum)
-	if err != nil {
-		return pdfPage{media: defaultMediaBox()}
+	if runs, err := doc.PageTextRuns(pageNum); err == nil {
+		out.runs = runs
 	}
-	out.runs = runs
 	if imgs := doc.PageImages(pageNum); imgs > 0 {
 		out.imageCount = imgs
 	}

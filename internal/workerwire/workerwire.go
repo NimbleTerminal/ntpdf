@@ -302,10 +302,7 @@ func StreamDisplayListPageMeta(dl displaylist.Page, box [4]float64, imageCap int
 					if g.Unicode == "" {
 						continue
 					}
-					w := g.Advance.X
-					if w < 0 {
-						w = math.Hypot(g.Advance.X, g.Advance.Y)
-					}
+					w := math.Hypot(g.Advance.X, g.Advance.Y)
 					if err := pe.AddRun(pdf.Text{
 						Font:     fontName,
 						FontSize: em,
@@ -412,10 +409,7 @@ func ExtractDisplayListMeta(dl displaylist.Page, maxRuns int) ([]pdf.Text, int, 
 					if len(runs) >= maxRuns {
 						return errors.New("PDF text run budget exceeded")
 					}
-					w := g.Advance.X
-					if w < 0 {
-						w = math.Hypot(g.Advance.X, g.Advance.Y)
-					}
+					w := math.Hypot(g.Advance.X, g.Advance.Y)
 					runs = append(runs, pdf.Text{
 						Font:     fontName,
 						FontSize: em,

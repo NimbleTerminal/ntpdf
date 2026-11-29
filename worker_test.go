@@ -661,3 +661,130 @@ func TestWorkerOpenHonorsConfiguredTimeoutAndPreservesExplicitServerCap(t *testi
 		t.Fatalf("expected late custom renderer to be closed once, got %d", closedLate.Load())
 	}
 }
+
+func TestDefaultServeWorkerEnforcesStreamAndXRefBoundariesAndPreservesLazyDeclinedFontImageMeta(t *testing.T) {
+	// 1. Default ServeWorker (nil custom factory) rejects classic xref pointing inside a string.
+	spoofObj := "4 0 obj\n<< /Length 36 >>\nstream\nBT /F1 12 Tf 10 50 Td (Spoof!) Tj ET\nendstream\nendobj"
+	var base bytes.Buffer
+	base.WriteString("%PDF-1.4\n")
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+		"<< /Length 35 >>\nstream\nBT /F1 12 Tf 10 50 Td (Legit) Tj ET\nendstream",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		"(" + spoofObj + ")",
+	}
+	offs := make([]int, len(objs))
+	for i, o := range objs {
+		offs[i] = base.Len()
+		fmt.Fprintf(&base, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	xr := base.Len()
+	fmt.Fprintf(&base, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for _, off := range offs {
+		fmt.Fprintf(&base, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&base, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xr)
+	rawBase := base.Bytes()
+	realOff := bytes.Index(rawBase, []byte("4 0 obj"))
+	hiddenOff := bytes.LastIndex(rawBase, []byte("4 0 obj"))
+	spoofedXRef := bytes.Replace(rawBase, fmt.Appendf(nil, "%010d 00000 n", realOff), fmt.Appendf(nil, "%010d 00000 n", hiddenOff), 1)
+
+	openDefaultWorker := func(lim Limits, pdfBytes []byte) error {
+		a, b := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer b.Close()
+			_ = ServeWorker(b, lim)
+		}()
+		wf := WorkerRendererFactory(WorkerConfig{
+			Limits: lim,
+			Start: func(WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+				return a, func() error { _ = a.Close(); <-done; return nil }, nil
+			},
+		})
+		r, err := wf("check.pdf", pdfBytes)
+		if r != nil {
+			_ = r.Close()
+		}
+		return err
+	}
+	if err := openDefaultWorker(Limits{}, spoofedXRef); err == nil {
+		t.Fatal("default ServeWorker accepted xref entry pointing inside a string literal")
+	}
+
+	// 2. Default ServeWorker rejects oversized Flate image XObject on pdf-open.
+	var zImg bytes.Buffer
+	zw := zlib.NewWriter(&zImg)
+	_, _ = zw.Write(bytes.Repeat([]byte{0x42}, 2048))
+	_ = zw.Close()
+	var imgBuf bytes.Buffer
+	imgBuf.WriteString("%PDF-1.4\n")
+	imgObjs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 64 /Height 32 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", zImg.Len(), zImg.Bytes()),
+		"<< /Length 8 >>\nstream\n/Im1 Do\nendstream",
+	}
+	imgOffs := make([]int, len(imgObjs))
+	for i, o := range imgObjs {
+		imgOffs[i] = imgBuf.Len()
+		fmt.Fprintf(&imgBuf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	imgXR := imgBuf.Len()
+	fmt.Fprintf(&imgBuf, "xref\n0 %d\n0000000000 65535 f \n", len(imgObjs)+1)
+	for _, off := range imgOffs {
+		fmt.Fprintf(&imgBuf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&imgBuf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(imgObjs)+1, imgXR)
+	if err := openDefaultWorker(Limits{MaxStreamBytes: 256, MaxInflatedBytes: 256}, imgBuf.Bytes()); err == nil {
+		t.Fatal("default ServeWorker accepted 2048-byte Flate image stream under MaxStreamBytes=256")
+	}
+
+	// 3. Local TextMode on an LZW page with a declined font still preserves
+	//    200x150 MediaBox and PageImageCount(1) == 1.
+	var lzwSym bytes.Buffer
+	lw := lzw.NewWriter(&lzwSym, lzw.MSB, 8)
+	_, _ = lw.Write([]byte("BT /F1 12 Tf 10 50 Td (X) Tj ET q 50 0 0 50 10 10 cm /Im1 Do Q"))
+	_ = lw.Close()
+	var symBuf bytes.Buffer
+	symBuf.WriteString("%PDF-1.4\n")
+	symObjs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 7 0 R >> >> /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> /Length %d >>\nstream\n%s\nendstream", lzwSym.Len(), lzwSym.Bytes()),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /CustomDingbats /FontDescriptor 6 0 R >>",
+		"<< /Type /FontDescriptor /FontName /CustomDingbats /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>",
+		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
+	}
+	symOffs := make([]int, len(symObjs))
+	for i, o := range symObjs {
+		symOffs[i] = symBuf.Len()
+		fmt.Fprintf(&symBuf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	symXR := symBuf.Len()
+	fmt.Fprintf(&symBuf, "xref\n0 %d\n0000000000 65535 f \n", len(symObjs)+1)
+	for _, off := range symOffs {
+		fmt.Fprintf(&symBuf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&symBuf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(symObjs)+1, symXR)
+
+	m := NewWithConfig(Config{Cols: 80, Rows: 24, DefaultMode: TextMode})
+	defer m.Close()
+	msg := m.SetPDFData("sym-lzw.pdf", symBuf.Bytes())()
+	m, _ = m.Update(msg)
+	tv := m.TextView(80, 24)
+	if got := m.PageImageCount(1); got != 1 {
+		t.Fatalf("sym-lzw PageImageCount(1) = %d, want 1", got)
+	}
+	if !strings.Contains(tv, "image 1") {
+		t.Fatalf("sym-lzw TextView missing image placeholder:\n%s", tv)
+	}
+	if w, h, ok := m.PagePointSize(1); !ok || w != 200 || h != 150 {
+		t.Fatalf("sym-lzw PagePointSize(1) = (%v, %v, %v), want (200, 150, true)", w, h, ok)
+	}
+}

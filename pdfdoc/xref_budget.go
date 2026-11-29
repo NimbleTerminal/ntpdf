@@ -135,7 +135,7 @@ func (b *pdfStreamBudget) xrefStream(d pdfDict, data []byte) error {
 		return errors.New("empty PDF xref row")
 	}
 	var err error
-	data, err = pdfXrefPredictor(d, data, row)
+	data, err = b.xrefPredictor(d, data, row)
 	if err != nil {
 		return err
 	}
@@ -196,26 +196,69 @@ func (b *pdfStreamBudget) xrefStream(d pdfDict, data []byte) error {
 	return nil
 }
 
-func pdfXrefPredictor(d pdfDict, data []byte, row int) ([]byte, error) {
+func (b *pdfStreamBudget) xrefPredictor(d pdfDict, data []byte, row int) ([]byte, error) {
+	nFilters := 0
+	switch f := d["Filter"].(type) {
+	case pdfName:
+		nFilters = 1
+	case []any:
+		nFilters = len(f)
+	}
+	if nFilters == 0 {
+		return data, nil
+	}
 	params := d["DecodeParms"]
 	if list, ok := params.([]any); ok {
-		if len(list) == 0 {
+		if len(list) < nFilters {
 			return data, nil
 		}
-		params = list[len(list)-1]
+		params = list[nFilters-1]
+	}
+	if pdfNull(params) {
+		return data, nil
 	}
 	p, ok := params.(pdfDict)
 	if !ok {
+		return nil, errors.New("indirect PDF decode parameters cannot be safely budgeted")
+	}
+	var pred int64 = 1
+	if pv, exists := p["Predictor"]; exists {
+		var pok bool
+		pred, pok = b.integer(pv)
+		if !pok {
+			return nil, errors.New("unsupported PDF xref predictor")
+		}
+	}
+	if pred == 1 {
 		return data, nil
 	}
-	pred, _ := p["Predictor"].(int64)
-	if pred == 0 || pred == 1 {
-		return data, nil
+	var columns int64 = 1
+	if cv, exists := p["Columns"]; exists {
+		var cok bool
+		columns, cok = b.integer(cv)
+		if !cok {
+			return nil, errors.New("unsupported PDF xref predictor")
+		}
 	}
-	columns, _ := p["Columns"].(int64)
-	colors, cok := p["Colors"].(int64)
-	bits, bok := p["BitsPerComponent"].(int64)
-	if pred < 10 || pred > 15 || columns != int64(row) || (cok && colors != 1) || (bok && bits != 8) || len(data)%(row+1) != 0 {
+	colors, hasColors := int64(1), false
+	if clv, exists := p["Colors"]; exists {
+		var clok bool
+		colors, clok = b.integer(clv)
+		if !clok {
+			return nil, errors.New("unsupported PDF xref predictor")
+		}
+		hasColors = true
+	}
+	bits, hasBits := int64(8), false
+	if bv, exists := p["BitsPerComponent"]; exists {
+		var bok bool
+		bits, bok = b.integer(bv)
+		if !bok {
+			return nil, errors.New("unsupported PDF xref predictor")
+		}
+		hasBits = true
+	}
+	if pred < 10 || pred > 15 || columns != int64(row) || (hasColors && colors != 1) || (hasBits && bits != 8) || len(data)%(row+1) != 0 {
 		return nil, errors.New("unsupported PDF xref predictor")
 	}
 	out := make([]byte, 0, len(data))

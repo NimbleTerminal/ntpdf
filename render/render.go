@@ -112,6 +112,10 @@ type nativeRenderer struct {
 // DeclinedError so RenderPage surfaces it per page. Hard syntax errors in
 // strict mode return an error immediately.
 func Open(name string, data []byte, profile native.Profile) (renderer Renderer, err error) {
+	return openWithContext(nil, name, data, profile)
+}
+
+func openWithContext(ctx context.Context, name string, data []byte, profile native.Profile) (renderer Renderer, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = native.RecoverPanic("render.Open", rec)
@@ -125,11 +129,15 @@ func Open(name string, data []byte, profile native.Profile) (renderer Renderer, 
 		return nil, fmt.Errorf("render Open %q: %d bytes exceeds MaxFileBytes=%d", name, len(data), budget.MaxFileBytes)
 	}
 
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if budget.Timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, budget.Timeout)
-		defer cancel()
+	if ctx == nil {
+		ctx = context.Background()
+		if budget.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, budget.Timeout)
+			defer cancel()
+		}
+	} else if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	inv, invErr := inventory.Inspect(ctx, data, profile)

@@ -1031,7 +1031,7 @@ func locateInlineImageEnd(stream []byte, start int, d cos.Dict, it *interpreter,
 	if start > len(stream) {
 		return nil, len(stream), errors.New("native/content: truncated inline image")
 	}
-	steps, _, _ := it.file.ExtractFilterSteps(it.ctx, d)
+	steps, _, _ := it.file.ExtractInlineImageFilterSteps(it.ctx, d)
 	minBytes := 0
 	if len(steps) == 0 {
 		w, _ := d.IntValue("Width")

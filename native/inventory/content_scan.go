@@ -199,7 +199,7 @@ func (s *scanner) scanInlineImage(pageNum, streamObj int, lex *cos.Lexer) error 
 	} else if csVal, ok := inlineDict.Get("ColorSpace"); ok {
 		s.scanColorSpace(pageNum, csVal, "InlineImage/ColorSpace", 0)
 	}
-	if _, ffeats, err := s.file.ExtractFilterSteps(s.ctx, inlineDict); err == nil {
+	if _, ffeats, err := s.file.ExtractInlineImageFilterSteps(s.ctx, inlineDict); err == nil {
 		s.acc.add(pageNum, streamObj, "InlineImage/Filter", ffeats...)
 	}
 

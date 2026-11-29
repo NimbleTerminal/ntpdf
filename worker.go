@@ -395,14 +395,12 @@ func (h *pdfWorkerHandler) Handle(req ntmediabox.RenderRequest) (ntmediabox.Rend
 		openCtx, openCancel := context.WithTimeout(context.Background(), effTimeout)
 		defer openCancel()
 
-		// When a caller supplies a custom factory, run whole-document stream
-		// preflight across every stream in req.Data first so MaxStreamBytes,
-		// MaxInflatedBytes, MaxImagePixels, and xref framing are enforced before
-		// the custom factory ever touches untrusted bytes.
-		if h.factory != nil {
-			if err := validateWorkerPreflight(openCtx, req.Data, lim); err != nil {
-				return ntmediabox.RenderResponse{Ended: true}, err
-			}
+		// Run whole-document stream and cross-reference boundary preflight across
+		// every stream in req.Data first so MaxStreamBytes, MaxInflatedBytes,
+		// MaxImagePixels, and xref framing are enforced consistently for both the
+		// default worker and custom factories.
+		if err := validateWorkerPreflight(openCtx, req.Data, lim); err != nil {
+			return ntmediabox.RenderResponse{Ended: true}, err
 		}
 
 		// Open and stream page metadata through the budgeted native parser FIRST so
@@ -548,7 +546,11 @@ func buildNativeWorkerMeta(ctx context.Context, r Renderer, lim Limits) ([]byte,
 	if nr == nil || nr.doc == nil {
 		return nil, 0, errors.New("missing native PDF document")
 	}
-	ctx = cos.WithStreamTracker(ctx, nr.profile.Budget.Effective())
+	if f := nr.doc.COS(); f != nil && f.Tracker() != nil {
+		ctx = cos.WithExistingStreamTracker(ctx, f.Tracker())
+	} else {
+		ctx = cos.WithStreamTracker(ctx, nr.profile.Budget.Effective())
+	}
 	wireLimits := workerwire.Limits{
 		MaxPages:         lim.MaxPages,
 		MaxImagesPerPage: lim.MaxImagesPerPage,

@@ -324,7 +324,7 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 		case "RunLengthDecode", "RL":
 			next, err = decodeRunLength(ctx, cur, stepMax, nil)
 		case "CCITTFaxDecode", "CCF":
-			next, err = decodeCCITT(ctx, cur, st.Params, stepMax, nil)
+			next, err = decodeCCITT(ctx, cur, st.Params, stepMax, profile.Budget.Effective().MaxImagePixels, nil)
 		case "Crypt":
 			if int64(len(cur)) > stepMax {
 				return nil, fmt.Errorf("%w: Crypt stream %d bytes > budget %d", ErrBudgetExceeded, len(cur), stepMax)
@@ -605,7 +605,7 @@ func decodeRunLength(ctx context.Context, src []byte, maxStream int64, tracker *
 	return nil, errors.New("native/filter RunLengthDecode: missing EOD (128) byte")
 }
 
-func decodeCCITT(ctx context.Context, src []byte, rawParms Params, maxStream int64, tracker *Tracker) ([]byte, error) {
+func decodeCCITT(ctx context.Context, src []byte, rawParms Params, maxStream, maxPixels int64, tracker *Tracker) ([]byte, error) {
 	p := rawParms.Effective()
 	cols := 1728
 	if rawParms.HasColumns && rawParms.Columns > 0 {
@@ -615,6 +615,16 @@ func decodeCCITT(ctx context.Context, src []byte, rawParms Params, maxStream int
 	}
 	if cols <= 0 || cols > 65536 {
 		return nil, fmt.Errorf("native/filter CCITTFaxDecode: invalid /Columns=%d", cols)
+	}
+	if p.Rows < 0 || p.Rows > 1_000_000 {
+		return nil, fmt.Errorf("native/filter CCITTFaxDecode: invalid /Rows=%d", p.Rows)
+	}
+	if p.Rows > 0 && maxPixels > 0 && int64(cols) > maxPixels/int64(p.Rows) {
+		return nil, fmt.Errorf("%w: CCITTFaxDecode %dx%d exceeds MaxImagePixels=%d", ErrBudgetExceeded, cols, p.Rows, maxPixels)
+	}
+	wantBytes64 := int64(p.Rows) * int64((cols+7)/8)
+	if p.Rows > 0 && wantBytes64 > maxStream {
+		return nil, fmt.Errorf("%w: CCITTFaxDecode %d bytes > budget %d", ErrBudgetExceeded, wantBytes64, maxStream)
 	}
 	subFmt := ccitt.Group3
 	if p.K < 0 {
@@ -629,9 +639,13 @@ func decodeCCITT(ctx context.Context, src []byte, rawParms Params, maxStream int
 		Invert: p.BlackIs1,
 	})
 	out, err := readBounded(ctx, r, maxStream, tracker, "CCITTFaxDecode")
-	if err != nil && p.Rows > 0 {
-		wantBytes := p.Rows * ((cols + 7) / 8)
-		if len(out) >= wantBytes {
+	if err != nil && p.Rows > 0 &&
+		!errors.Is(err, ErrBudgetExceeded) &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		(ctx == nil || ctx.Err() == nil) {
+		wantBytes := int(wantBytes64)
+		if int64(wantBytes) == wantBytes64 && len(out) >= wantBytes {
 			return out[:wantBytes], nil
 		}
 	}

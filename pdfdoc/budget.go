@@ -20,7 +20,13 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/image/ccitt"
 	"nimbleterminal.dev/ntpdf/native/filter"
+)
+
+var (
+	errPDFStreamLimit   = errors.New("PDF decoded streams exceed size limit")
+	errPDFStreamTimeout = errors.New("PDF stream decoding timed out")
 )
 
 type pdfName string
@@ -527,6 +533,9 @@ func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 }
 
 func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
+	if !pdfNull(d["F"]) || !pdfNull(d["FFilter"]) || !pdfNull(d["FDecodeParms"]) {
+		return errors.New("external PDF file streams cannot be safely budgeted")
+	}
 	var filters []any
 	switch f := d["Filter"].(type) {
 	case nil:
@@ -566,8 +575,11 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 		earlyChange := 1
 		var predMode int64 = 1
 		columns, colors, bits := int64(1), int64(1), int64(8)
+		hasColumns := false
+		var param pdfDict
 		if i < len(params) && !pdfNull(params[i]) {
-			param, ok := params[i].(pdfDict)
+			var ok bool
+			param, ok = params[i].(pdfDict)
 			if !ok {
 				return errors.New("indirect PDF decode parameters cannot be safely budgeted")
 			}
@@ -596,17 +608,27 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 						return errors.New("PDF predictor exceeds limits")
 					}
 					*dest = n
+					if key == "Columns" {
+						hasColumns = true
+					}
 				}
 			}
-			if bits > 16 || colors > 32 || columns > math.MaxInt64/(colors*bits) {
-				return errors.New("PDF predictor exceeds limits")
-			}
-			rowBytes := (columns*colors*bits-1)/8 + 1
-			if rowBytes > b.maxStream {
-				return errors.New("PDF predictor exceeds limits")
-			}
-			if predMode >= 10 {
-				finalPNGStride = rowBytes + 1
+			if predMode != 1 {
+				switch bits {
+				case 1, 2, 4, 8, 16:
+				default:
+					return errors.New("invalid PDF predictor BitsPerComponent")
+				}
+				if colors > 32 || columns > 1_000_000 || columns > math.MaxInt64/(colors*bits) {
+					return errors.New("PDF predictor exceeds limits")
+				}
+				rowBytes := (columns*colors*bits-1)/8 + 1
+				if rowBytes > b.maxStream {
+					return errors.New("PDF predictor exceeds limits")
+				}
+				if predMode >= 10 {
+					finalPNGStride = rowBytes + 1
+				}
 			}
 		}
 		if predMode != 1 && !(name == "FlateDecode" || name == "Fl" || name == "LZWDecode" || name == "LZW") {
@@ -633,7 +655,77 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			r = &pdfHexReader{r: r}
 		case "RunLengthDecode", "RL":
 			r = &pdfRunLengthReader{r: r}
-		case "DCTDecode", "DCT", "CCITTFaxDecode", "CCF", "JPXDecode", "JBIG2Decode":
+		case "CCITTFaxDecode", "CCF":
+			w, wok := b.integer(d["Width"])
+			h, hok := b.integer(d["Height"])
+			if i != len(filters)-1 || predMode != 1 || !wok || !hok || w <= 0 || h <= 0 || w > b.maxPixels/h {
+				return errors.New("PDF encoded image exceeds pixel limit")
+			}
+			ccittCols := w
+			if hasColumns {
+				ccittCols = columns
+			}
+			ccittRows := h
+			var ccittK int64
+			var align, blackIs1 bool
+			if param != nil {
+				if kv, exists := param["K"]; exists {
+					n, ok := b.integer(kv)
+					if !ok {
+						return errors.New("invalid PDF CCITT K")
+					}
+					ccittK = n
+				}
+				if rv, exists := param["Rows"]; exists {
+					n, ok := b.integer(rv)
+					if !ok || n < 0 || n > 1_000_000 {
+						return errors.New("PDF CCITT image exceeds pixel limit")
+					}
+					if n > 0 {
+						ccittRows = n
+					}
+				}
+				if av, exists := param["EncodedByteAlign"]; exists {
+					switch av {
+					case "true":
+						align = true
+					case "false":
+					default:
+						return errors.New("invalid PDF CCITT EncodedByteAlign")
+					}
+				}
+				if bv, exists := param["BlackIs1"]; exists {
+					switch bv {
+					case "true":
+						blackIs1 = true
+					case "false":
+					default:
+						return errors.New("invalid PDF CCITT BlackIs1")
+					}
+				}
+			}
+			if ccittCols <= 0 || ccittCols > 65536 || ccittRows <= 0 || ccittRows > 1_000_000 || ccittCols > b.maxPixels/ccittRows {
+				return errors.New("PDF CCITT image exceeds pixel limit")
+			}
+			wantBytes := ccittRows * ((ccittCols + 7) / 8)
+			if wantBytes > b.maxStream || b.total > b.maxTotal-wantBytes {
+				return errPDFStreamLimit
+			}
+			subFmt := ccitt.Group3
+			if ccittK < 0 {
+				subFmt = ccitt.Group4
+			}
+			cr := ccitt.NewReader(r, ccitt.MSB, subFmt, int(ccittCols), int(ccittRows), &ccitt.Options{
+				Align:  align,
+				Invert: blackIs1,
+			})
+			limited := &pdfBudgetReader{r: cr, b: b}
+			_, err := io.Copy(io.Discard, limited)
+			if err != nil && limited.rawN >= wantBytes && !errors.Is(err, errPDFStreamLimit) && !errors.Is(err, errPDFStreamTimeout) && !time.Now().After(b.until) {
+				return nil
+			}
+			return err
+		case "DCTDecode", "DCT", "JPXDecode", "JBIG2Decode":
 			w, wok := b.integer(d["Width"])
 			h, hok := b.integer(d["Height"])
 			if i != len(filters)-1 || !wok || !hok || w <= 0 || h <= 0 || w > b.maxPixels/h {
@@ -701,12 +793,12 @@ type pdfBudgetReader struct {
 
 func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 	if time.Now().After(r.b.until) {
-		return 0, errors.New("PDF stream decoding timed out")
+		return 0, errPDFStreamTimeout
 	}
 	if r.intermediate {
 		room := r.maxAllowed - r.rawN
 		if room < 0 {
-			return 0, errors.New("PDF decoded streams exceed size limit")
+			return 0, errPDFStreamLimit
 		}
 		if room < int64(len(p))-1 {
 			p = p[:room+1]
@@ -715,7 +807,7 @@ func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 		streamRoom := r.b.maxStream - r.rawN
 		totalRoom := r.b.maxTotal - r.b.total
 		if streamRoom < 0 || totalRoom < 0 {
-			return 0, errors.New("PDF decoded streams exceed size limit")
+			return 0, errPDFStreamLimit
 		}
 		if streamRoom < int64(len(p))-1 {
 			p = p[:streamRoom+1]
@@ -737,7 +829,7 @@ func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 	r.rawN += int64(n)
 	if r.intermediate {
 		if r.rawN > r.maxAllowed {
-			return 0, errors.New("PDF decoded streams exceed size limit")
+			return 0, errPDFStreamLimit
 		}
 		return n, err
 	}
@@ -753,7 +845,7 @@ func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 	}
 	r.b.total += charged
 	if r.rawN > r.b.maxStream || r.b.total > r.b.maxTotal {
-		return 0, errors.New("PDF decoded streams exceed size limit")
+		return 0, errPDFStreamLimit
 	}
 	return n, err
 }
@@ -765,7 +857,7 @@ type pdfDeadlineReader struct {
 
 func (d *pdfDeadlineReader) Read(p []byte) (int, error) {
 	if time.Now().After(d.until) {
-		return 0, errors.New("PDF stream decoding timed out")
+		return 0, errPDFStreamTimeout
 	}
 	return d.r.Read(p)
 }

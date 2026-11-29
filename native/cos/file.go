@@ -765,6 +765,18 @@ func WithStreamTracker(ctx context.Context, budget native.Budget) context.Contex
 	return context.WithValue(ctx, streamTrackerKey{}, filter.NewTracker(budget))
 }
 
+// WithExistingStreamTracker attaches tr to ctx if tr is non-nil and ctx does
+// not already carry an operation-scoped tracker.
+func WithExistingStreamTracker(ctx context.Context, tr *filter.Tracker) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tr == nil || ctx.Value(streamTrackerKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, streamTrackerKey{}, tr)
+}
+
 // Tracker returns the file's open-time decompression budget tracker.
 func (f *File) Tracker() *filter.Tracker { return f.tracker }
 
@@ -926,18 +938,46 @@ func (f *File) unpackObjStmNoLock(ctx context.Context, stmID int) (map[int]Value
 	return res, nil
 }
 
-// ExtractFilterSteps inspects a stream dictionary (or inline image dictionary)
-// and returns its ordered filter.Step pipeline plus all referenced filter and
-// predictor features.
+// ExtractFilterSteps inspects an indirect stream dictionary and returns its
+// ordered filter.Step pipeline plus all referenced filter and predictor
+// features. Inline-image abbreviations (/F, /DP) are intentionally NOT
+// recognized on indirect streams because ISO 32000-2 §7.3.8.2 Table 5 defines
+// /F on a stream dictionary as an external file specification.
 func (f *File) ExtractFilterSteps(ctx context.Context, d Dict) ([]filter.Step, []native.Feature, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.extractFilterSteps(ctx, d)
+	return f.extractFilterStepsMode(ctx, d, false)
+}
+
+// ExtractInlineImageFilterSteps inspects an inline image dictionary (BI...ID...EI)
+// where ISO 32000-2 §8.9.7 Table 91 permits /F and /DP abbreviations for
+// /Filter and /DecodeParms.
+func (f *File) ExtractInlineImageFilterSteps(ctx context.Context, d Dict) ([]filter.Step, []native.Feature, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.extractFilterStepsMode(ctx, d, true)
 }
 
 func (f *File) extractFilterSteps(ctx context.Context, d Dict) ([]filter.Step, []native.Feature, error) {
+	return f.extractFilterStepsMode(ctx, d, false)
+}
+
+func (f *File) extractFilterStepsMode(ctx context.Context, d Dict, inline bool) ([]filter.Step, []native.Feature, error) {
+	if !inline {
+		for _, extKey := range []string{"F", "FFilter", "FDecodeParms"} {
+			if extVal, hasExt := d.Get(extKey); hasExt {
+				extRes, err := f.resolveNoLock(ctx, extVal, 0)
+				if err != nil {
+					return nil, nil, err
+				}
+				if _, isNull := extRes.(Null); !isNull {
+					return nil, nil, fmt.Errorf("native/cos: external file stream key /%s is not supported", extKey)
+				}
+			}
+		}
+	}
 	fVal, hasF := d.Get("Filter")
-	if !hasF {
+	if !hasF && inline {
 		fVal, hasF = d.Get("F")
 	}
 	if !hasF {
@@ -970,7 +1010,7 @@ func (f *File) extractFilterSteps(ctx context.Context, d Dict) ([]filter.Step, [
 
 	var parmsList []Dict
 	dpVal, hasDP := d.Get("DecodeParms")
-	if !hasDP {
+	if !hasDP && inline {
 		dpVal, hasDP = d.Get("DP")
 	}
 	if hasDP {

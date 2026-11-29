@@ -410,16 +410,16 @@ func (d *Document) streamPageText(page int, onGlyph func(content.TextGlyph) erro
 	return content.StreamPageText(ctx, nd, page, nativeProfileForLimits(d.limits), onGlyph)
 }
 
-func (d *Document) nativePageTextRuns(page int) ([]pdf.Text, bool, error) {
+func (d *Document) nativePageTextRuns(page int) ([]pdf.Text, error) {
 	var runs []pdf.Text
-	drewForm, err := d.streamPageText(page, func(g content.TextGlyph) error {
+	_, err := d.streamPageText(page, func(g content.TextGlyph) error {
 		runs = append(runs, pdf.Text{Font: g.Font, FontSize: g.FontSize, X: g.Origin.X, Y: g.Origin.Y, W: g.Width(), S: g.Text})
 		return nil
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return runs, drewForm, nil
+	return runs, nil
 }
 
 func (d *Document) nativePageImages(page int) (int, error) {
@@ -438,20 +438,35 @@ func (d *Document) nativePageImages(page int) (int, error) {
 	return content.StreamPageMetadataWithFormDepth(ctx, nd, page, prof, maxDraws, maxFormDepth, nil)
 }
 
-func (d *Document) nativePageText(page int) (string, bool, error) {
+func (d *Document) nativePageText(page int) (string, error) {
 	var sb strings.Builder
 	var prev content.TextGlyph
 	dirX, dirY := 1.0, 0.0
+	hasDir := false
 	var last rune
-	drewForm, err := d.streamPageText(page, func(g content.TextGlyph) error {
+	_, err := d.streamPageText(page, func(g content.TextGlyph) error {
+		if g.Text == "" {
+			return nil
+		}
+		curDirX, curDirY := dirX, dirY
+		curHasDir := false
+		if length := math.Hypot(g.Advance.X, g.Advance.Y); length > 0 {
+			curDirX, curDirY = g.Advance.X/length, g.Advance.Y/length
+			curHasDir = true
+			if !hasDir {
+				dirX, dirY = curDirX, curDirY
+				hasDir = true
+			}
+		}
 		if sb.Len() > 0 {
 			// Measure the gap from the previous glyph's end in its writing
-			// direction. Rotation in page space does not change the baseline.
+			// direction; also break lines when writing orientation changes.
 			dx := g.Origin.X - (prev.Origin.X + prev.Advance.X)
 			dy := g.Origin.Y - (prev.Origin.Y + prev.Advance.Y)
 			across := math.Abs(dx*dirY - dy*dirX)
 			along := dx*dirX + dy*dirY
-			if across > max(1.0, g.FontSize*0.5) {
+			dirChanged := hasDir && curHasDir && (dirX*curDirX+dirY*curDirY) < 0.85
+			if dirChanged || across > max(1.0, g.FontSize*0.5) {
 				if last != '\n' && last != '\r' {
 					sb.WriteByte('\n')
 				}
@@ -461,16 +476,17 @@ func (d *Document) nativePageText(page int) (string, bool, error) {
 		}
 		sb.WriteString(g.Text)
 		last, _ = utf8.DecodeLastRuneInString(g.Text)
-		if length := math.Hypot(g.Advance.X, g.Advance.Y); length > 0 {
-			dirX, dirY = g.Advance.X/length, g.Advance.Y/length
+		if curHasDir {
+			dirX, dirY = curDirX, curDirY
+			hasDir = true
 		}
 		prev = g
 		return nil
 	})
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	return sb.String(), drewForm, nil
+	return sb.String(), nil
 }
 
 func (d *Document) nativeInfo() Info {
@@ -673,44 +689,26 @@ func (d *Document) PageSize(page int) (widthPt, heightPt float64, ok bool, err e
 	return box.Width(), box.Height(), true, nil
 }
 
-// readPageText uses the native interpreter for Form XObjects and LZW. The
-// same pass that extracts glyphs identifies actual form draws and skips inline
-// image payloads. Pages without form draws keep the legacy reader's layout.
-func readPageText[T string | []pdf.Text](d *Document, page int, readNative func(int) (T, bool, error), readLegacy func(pdf.Page) (T, error)) (T, error) {
-	var value T
+// readPageText extracts page text via the bounded pure-Go native interpreter
+// (covering LZW, Form XObjects, rotated text, ExtGState fonts, Type 3/CID/CJK
+// CMaps, and inline images in one pass), falling back to the legacy reader
+// only when native extraction fails on a non-LZW document.
+func readPageText[T string | []pdf.Text](d *Document, page int, readNative func(int) (T, error), readLegacy func(pdf.Page) (T, error)) (T, error) {
+	var zero T
 	if page < 1 || page > d.pages {
-		return value, fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
+		return zero, fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
 	}
-	if d.reader == nil || d.hasLZW {
-		value, _, err := readNative(page)
-		return value, err
+	value, nativeErr := readNative(page)
+	if nativeErr == nil || d.reader == nil || d.hasLZW {
+		return value, nativeErr
 	}
-
-	hasXObjects, _ := recoverParse("checking PDF page resources", func() (bool, error) {
-		return !d.reader.Page(page).Resources().Key("XObject").IsNull(), nil
-	})
-	var nativeErr error
-	if hasXObjects {
-		var drewForm bool
-		value, drewForm, nativeErr = readNative(page)
-		if nativeErr == nil && drewForm {
-			return value, nil
-		}
-	}
-
 	legacy, err := recoverParse("reading PDF page text", func() (T, error) {
 		return readLegacy(d.reader.Page(page))
 	})
-	if err == nil && len(legacy) > 0 {
-		return legacy, nil
+	if err != nil {
+		return zero, nativeErr
 	}
-	if !hasXObjects {
-		value, _, nativeErr = readNative(page)
-	}
-	if nativeErr == nil && (len(value) > 0 || err != nil) {
-		return value, nil
-	}
-	return legacy, err
+	return legacy, nil
 }
 
 // PageText extracts the plain text of the 1-indexed page.

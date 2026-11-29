@@ -702,7 +702,92 @@ func TestFormPageTextGeometryAndInlineImages(t *testing.T) {
 			if got, want := text.String(), strings.ReplaceAll(tc.want, "\n", ""); got != want {
 				t.Fatalf("glyph text = %q; want %q", got, want)
 			}
+			for _, r := range runs {
+				if r.W <= 0 {
+					t.Fatalf("expected positive glyph width, got %+v", r)
+				}
+			}
 		})
+	}
+
+	// Pages WITHOUT Form XObjects must preserve rotated lines, positive rotated
+	// glyph widths, orientation-change line breaks, Type 3 /ToUnicode mappings,
+	// and optional null /Font entries in ExtGState across both Flate and LZW.
+	charProcA := "500 0 d0 0 0 400 700 re f"
+	toUni := `/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T3 def /CMapType 2 def 1 begincodespacerange <41> <41> endcodespacerange 1 beginbfchar <41> <0042> endbfchar endcmap`
+	for _, useLZW := range []bool{false, true} {
+		encode := func(s string) string {
+			if useLZW {
+				var lb bytes.Buffer
+				lw := lzw.NewWriter(&lb, lzw.MSB, 8)
+				_, _ = lw.Write([]byte(s))
+				_ = lw.Close()
+				return string(budgetStream("/Filter /LZWDecode /DecodeParms << /EarlyChange 0 >>", lb.Bytes()))
+			}
+			return string(budgetStream("/Filter /FlateDecode", deflateForTest(t, []byte(s))))
+		}
+		// 1. Rotated lines + orientation change + null ExtGState /Font without any Form XObject.
+		rotNoForm := pdfFile("1.4", "",
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ExtGState << /GNull << /LW 1 /Font 6 0 R >> >> >> >>",
+			encode("q /GNull gs BT /F1 12 Tf 0 1 -1 0 100 10 Tm (CAPTION) Tj 0 -20 Td (Next) Tj 1 0 0 1 100 80 Tm (Title) Tj ET Q"),
+			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+			"null",
+		)
+		dRot, err := Open(rotNoForm, Limits{})
+		if err != nil {
+			t.Fatalf("Open(rotNoForm lzw=%v): %v", useLZW, err)
+		}
+		if got, err := dRot.PageText(1); err != nil || got != "CAPTION\nNext\nTitle" {
+			t.Fatalf("lzw=%v rotNoForm PageText = %q, %v; want %q", useLZW, got, err, "CAPTION\nNext\nTitle")
+		}
+		rotRuns, err := dRot.PageTextRuns(1)
+		if err != nil || len(rotRuns) != 16 {
+			t.Fatalf("lzw=%v rotNoForm PageTextRuns len=%d, err=%v; want 16", useLZW, len(rotRuns), err)
+		}
+		for i, r := range rotRuns {
+			if r.W <= 0 {
+				t.Fatalf("lzw=%v rotNoForm run[%d] has non-positive width: %+v", useLZW, i, r)
+			}
+		}
+
+		// 2. Direct Helvetica + Type 3 /ToUnicode on the same page without Form XObjects.
+		t3Mixed := pdfFile("1.4", "",
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>",
+			encode("BT /F1 12 Tf 10 80 Td (Header) Tj /F2 12 Tf 0 -40 Td (A) Tj ET"),
+			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+			"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /g1 7 0 R >> /Encoding << /Type /Encoding /Differences [65 /g1] >> /FirstChar 65 /LastChar 65 /Widths [500] /ToUnicode 8 0 R >>",
+			string(budgetStream("", []byte(charProcA))),
+			string(budgetStream("", []byte(toUni))),
+		)
+		dT3, err := Open(t3Mixed, Limits{})
+		if err != nil {
+			t.Fatalf("Open(t3Mixed lzw=%v): %v", useLZW, err)
+		}
+		if got, err := dT3.PageText(1); err != nil || got != "Header\nB" {
+			t.Fatalf("lzw=%v t3Mixed PageText = %q, %v; want %q", useLZW, got, err, "Header\nB")
+		}
+
+		// 3. Unembedded symbolic font does not break PageImages(1) on either Flate or LZW.
+		symImg := pdfFile("1.4", "",
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 7 0 R >> >> /Contents 4 0 R >>",
+			encode("BT /F1 12 Tf 10 50 Td (X) Tj ET q 50 0 0 50 10 10 cm /Im1 Do Q"),
+			"<< /Type /Font /Subtype /Type1 /BaseFont /CustomDingbats /FontDescriptor 6 0 R >>",
+			"<< /Type /FontDescriptor /FontName /CustomDingbats /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>",
+			"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
+		)
+		dSym, err := Open(symImg, Limits{})
+		if err != nil {
+			t.Fatalf("Open(symImg lzw=%v): %v", useLZW, err)
+		}
+		if imgs := dSym.PageImages(1); imgs != 1 {
+			t.Fatalf("lzw=%v symImg PageImages(1) = %d, want 1", useLZW, imgs)
+		}
 	}
 }
 
@@ -725,6 +810,73 @@ func TestPredictorRowByteLimit(t *testing.T) {
 		if err := ValidateStreams(data, limits); err == nil {
 			t.Errorf("%d columns, %d bits: accepted over per-stream limit", tc.columns, tc.bits)
 		}
+	}
+
+	// Predictor=1 (no prediction) ignores large /Columns when checking rowBytes vs MaxStreamBytes.
+	pred1Stream := budgetStream("/Filter /FlateDecode /DecodeParms << /Predictor 1 /Columns 100 /BitsPerComponent 8 >>", deflateForTest(t, []byte("hello")))
+	pred1PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 4 0 R >>", string(pred1Stream))
+	if err := ValidateStreams(pred1PDF, Limits{MaxStreamBytes: 32}); err != nil {
+		t.Fatalf("Predictor=1 with Columns=100 rejected under MaxStreamBytes=32: %v", err)
+	}
+
+	// Invalid BitsPerComponent=3 on Predictor=12 must fail preflight.
+	bpc3Stream := budgetStream("/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 3 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 4 /BitsPerComponent 3 >>", deflateForTest(t, []byte{0, 1, 2, 0, 3, 4}))
+	bpc3PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /XObject << /Im 4 0 R >> >> >>", string(bpc3Stream))
+	if err := ValidateStreams(bpc3PDF, Limits{MaxStreamBytes: 32, MaxInflatedBytes: 32}); err == nil {
+		t.Fatal("Predictor=12 with invalid BitsPerComponent=3 was accepted")
+	}
+
+	// External stream /F keys and CCITT /Columns*/Rows pixel & inflation limits fail closed.
+	extStreamPDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 4 0 R >>",
+		string(budgetStream("/F /FlateDecode", deflateForTest(t, bytes.Repeat([]byte("A"), 256)))))
+	if err := ValidateStreams(extStreamPDF, Limits{MaxStreamBytes: 64, MaxInflatedBytes: 64}); err == nil {
+		t.Fatal("external /F stream key was accepted by ValidateStreams")
+	}
+
+	g4TwoRows := []byte{0xC0, 0x04, 0x01, 0x00} // 8x2 white Group 4 = 2 decoded bytes
+	ccittPDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 8 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 /Rows 2 >>", g4TwoRows)))
+	if err := ValidateStreams(ccittPDF, Limits{MaxStreamBytes: 2, MaxInflatedBytes: 2, MaxImagePixels: 16}); err != nil {
+		t.Fatalf("valid 8x2 CCITT stream rejected: %v", err)
+	}
+	if err := ValidateStreams(ccittPDF, Limits{MaxStreamBytes: 1, MaxInflatedBytes: 16}); err == nil {
+		t.Fatal("8x2 CCITT stream (2 decoded bytes) accepted under MaxStreamBytes=1")
+	}
+	ccittSpoofCols := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 /Rows 2 >>", g4TwoRows)))
+	if err := ValidateStreams(ccittSpoofCols, Limits{MaxImagePixels: 8}); err == nil {
+		t.Fatal("CCITT /DecodeParms /Columns=8 /Rows=2 accepted under MaxImagePixels=8")
+	}
+
+	// XRef stream with indirect /Predictor 5 0 R resolves and un-filters PNG rows
+	// instead of treating indirect /Predictor as 0 (unpredicted).
+	var xrefPNG bytes.Buffer
+	xrefPNG.WriteString("%PDF-1.5\n")
+	xo1 := xrefPNG.Len()
+	xrefPNG.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	xo2 := xrefPNG.Len()
+	xrefPNG.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+	xo3 := xrefPNG.Len()
+	xrefPNG.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\nendobj\n")
+	xo4 := xrefPNG.Len()
+	xrefPNG.WriteString("4 0 obj\n12\nendobj\n")
+	xo5 := xrefPNG.Len()
+
+	// Build 6 XRef entries (/Size 6, /W [1 2 1], row=4) with PNG None filter byte (0x00) per row.
+	var xrRows bytes.Buffer
+	writeXR := func(typ byte, f1 uint16, f2 byte) {
+		xrRows.Write([]byte{0x00, typ, byte(f1 >> 8), byte(f1), f2})
+	}
+	writeXR(0, 0, 255)
+	writeXR(1, uint16(xo1), 0)
+	writeXR(1, uint16(xo2), 0)
+	writeXR(1, uint16(xo3), 0)
+	writeXR(1, uint16(xo4), 0)
+	writeXR(1, uint16(xo5), 0)
+	xrComp := deflateForTest(t, xrRows.Bytes())
+	fmt.Fprintf(&xrefPNG, "5 0 obj\n<< /Type /XRef /Size 6 /W [1 2 1] /Root 1 0 R /Filter /FlateDecode /DecodeParms << /Predictor 4 0 R /Columns 4 >> /Length %d >>\nstream\n%s\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", len(xrComp), xrComp, xo5)
+	if err := ValidateStreams(xrefPNG.Bytes(), Limits{}); err != nil {
+		t.Fatalf("valid XRef stream with indirect /Predictor 4 0 R rejected: %v", err)
 	}
 }
 
