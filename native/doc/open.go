@@ -276,23 +276,35 @@ func (d *Document) walkPageTree(ctx context.Context, nodeVal cos.Value, inherite
 
 	cur := inherited
 	if mbVal, ok := dict.Get("MediaBox"); ok {
-		r, err := d.parseRect(ctx, mbVal)
+		rv, err := d.file.Resolve(ctx, mbVal)
 		if err != nil {
 			return err
 		}
-		rn := r.Normalize()
-		if !rn.Empty() {
-			cur.mediaBox = &rn
+		if _, isNull := rv.(cos.Null); !isNull {
+			r, err := d.parseRect(ctx, rv)
+			if err != nil {
+				return err
+			}
+			rn := r.Normalize()
+			if !rn.Empty() {
+				cur.mediaBox = &rn
+			}
 		}
 	}
 	if cbVal, ok := dict.Get("CropBox"); ok {
-		r, err := d.parseRect(ctx, cbVal)
+		rv, err := d.file.Resolve(ctx, cbVal)
 		if err != nil {
 			return err
 		}
-		rn := r.Normalize()
-		if !rn.Empty() {
-			cur.cropBox = &rn
+		if _, isNull := rv.(cos.Null); !isNull {
+			r, err := d.parseRect(ctx, rv)
+			if err != nil {
+				return err
+			}
+			rn := r.Normalize()
+			if !rn.Empty() {
+				cur.cropBox = &rn
+			}
 		}
 	}
 	if rotVal, ok := dict.Get("Rotate"); ok {
@@ -300,12 +312,14 @@ func (d *Document) walkPageTree(ctx context.Context, nodeVal cos.Value, inherite
 		if err != nil {
 			return err
 		}
-		ri, ok := cos.AsInt(rv)
-		if !ok || ri%90 != 0 {
-			return fmt.Errorf("native/doc: invalid /Rotate value %v", rv)
+		if _, isNull := rv.(cos.Null); !isNull {
+			ri, ok := cos.AsInt(rv)
+			if !ok || ri%90 != 0 {
+				return fmt.Errorf("native/doc: invalid /Rotate value %v", rv)
+			}
+			normRot := int(((ri % 360) + 360) % 360)
+			cur.rotation = &normRot
 		}
-		normRot := int(((ri % 360) + 360) % 360)
-		cur.rotation = &normRot
 	}
 	if resVal, ok := dict.Get("Resources"); ok {
 		rv, err := d.file.Resolve(ctx, resVal)

@@ -399,21 +399,16 @@ func (d *Document) ensureNativeDoc() (*ndoc.Document, error) {
 	return nd, nil
 }
 
-func (d *Document) nativePageMetadata(page int) ([]pdf.Text, int, error) {
+func (d *Document) nativePageTextRuns(page int) ([]pdf.Text, error) {
 	nd, err := d.ensureNativeDoc()
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	prof := nativeProfileForLimits(d.limits)
 	ctx, cancel := context.WithDeadline(context.Background(), d.limits.opDeadline())
 	defer cancel()
-	maxDraws := d.limits.maxImageDraws()
-	maxFormDepth := -1
-	if d.limits.MaxFormDepth >= 0 {
-		maxFormDepth = d.limits.maxFormDepth()
-	}
 	var runs []pdf.Text
-	imgs, serr := content.StreamPageMetadataWithFormDepth(ctx, nd, page, prof, maxDraws, maxFormDepth, func(fontName string, fontSize, x, y, w float64, u string) error {
+	_, serr := content.StreamPageMetadata(ctx, nd, page, prof, 0, func(fontName string, fontSize, x, y, w float64, u string) error {
 		runs = append(runs, pdf.Text{
 			Font:     fontName,
 			FontSize: fontSize,
@@ -425,13 +420,29 @@ func (d *Document) nativePageMetadata(page int) ([]pdf.Text, int, error) {
 		return nil
 	})
 	if serr != nil {
-		return nil, 0, serr
+		return nil, serr
 	}
-	return runs, imgs, nil
+	return runs, nil
+}
+
+func (d *Document) nativePageImages(page int) (int, error) {
+	nd, err := d.ensureNativeDoc()
+	if err != nil {
+		return 0, err
+	}
+	prof := nativeProfileForLimits(d.limits)
+	ctx, cancel := context.WithDeadline(context.Background(), d.limits.opDeadline())
+	defer cancel()
+	maxDraws := d.limits.maxImageDraws()
+	maxFormDepth := -1
+	if d.limits.MaxFormDepth >= 0 {
+		maxFormDepth = d.limits.maxFormDepth()
+	}
+	return content.StreamPageMetadataWithFormDepth(ctx, nd, page, prof, maxDraws, maxFormDepth, nil)
 }
 
 func (d *Document) nativePageText(page int) (string, error) {
-	runs, _, err := d.nativePageMetadata(page)
+	runs, err := d.nativePageTextRuns(page)
 	if err != nil {
 		return "", err
 	}
@@ -578,7 +589,7 @@ func (d *Document) Version() string {
 // Info reads the trailer Info dictionary strings. Malformed trailers or Info
 // dictionaries recover cleanly and return whatever fields were readable.
 func (d *Document) Info() Info {
-	if d.reader == nil || d.hasLZW {
+	if d.reader == nil {
 		return d.nativeInfo()
 	}
 	out, err := recoverParse("reading PDF Info dictionary", func() (Info, error) {
@@ -598,6 +609,11 @@ func (d *Document) Info() Info {
 	if err != nil {
 		return d.nativeInfo()
 	}
+	if out == (Info{}) && d.hasLZW {
+		if ni := d.nativeInfo(); ni != (Info{}) {
+			return ni
+		}
+	}
 	return out
 }
 
@@ -608,7 +624,7 @@ func (d *Document) MediaBox(page int) (Box, bool, error) {
 	if page < 1 || page > d.pages {
 		return Box{}, false, nil
 	}
-	if d.reader == nil || d.hasLZW {
+	if d.reader == nil {
 		return d.nativeMediaBox(page)
 	}
 	maxWalk := d.limits.maxTreeWalk()
@@ -639,6 +655,11 @@ func (d *Document) MediaBox(page int) (Box, bool, error) {
 	if err != nil {
 		return d.nativeMediaBox(page)
 	}
+	if !res.ok && d.hasLZW {
+		if nb, nok, nerr := d.nativeMediaBox(page); nerr == nil && nok {
+			return nb, true, nil
+		}
+	}
 	return res.box, res.ok, nil
 }
 
@@ -663,9 +684,11 @@ func (d *Document) PageText(page int) (string, error) {
 	txt, err := recoverParse("reading PDF page text", func() (string, error) {
 		return d.reader.Page(page).GetPlainText(nil)
 	})
-	if err != nil {
+	if err != nil || txt == "" {
 		if ntxt, nerr := d.nativePageText(page); nerr == nil {
-			return ntxt, nil
+			if ntxt != "" || err != nil {
+				return ntxt, nil
+			}
 		}
 	}
 	return txt, err
@@ -678,8 +701,7 @@ func (d *Document) PageTextRuns(page int) ([]pdf.Text, error) {
 		return nil, fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
 	}
 	if d.reader == nil || d.hasLZW {
-		runs, _, err := d.nativePageMetadata(page)
-		return runs, err
+		return d.nativePageTextRuns(page)
 	}
 	runs, err := recoverParse("reading PDF page text runs", func() ([]pdf.Text, error) {
 		p := d.reader.Page(page)
@@ -688,9 +710,11 @@ func (d *Document) PageTextRuns(page int) ([]pdf.Text, error) {
 		}
 		return p.Content().Text, nil
 	})
-	if err != nil {
-		if nruns, _, nerr := d.nativePageMetadata(page); nerr == nil {
-			return nruns, nil
+	if err != nil || len(runs) == 0 {
+		if nruns, nerr := d.nativePageTextRuns(page); nerr == nil {
+			if len(nruns) > 0 || err != nil {
+				return nruns, nil
+			}
 		}
 	}
 	return runs, err
@@ -706,7 +730,7 @@ func (d *Document) PageImages(page int) int {
 		return 0
 	}
 	if d.reader == nil || d.hasLZW {
-		_, imgs, err := d.nativePageMetadata(page)
+		imgs, err := d.nativePageImages(page)
 		if err != nil {
 			return -1
 		}

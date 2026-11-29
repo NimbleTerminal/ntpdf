@@ -1448,7 +1448,10 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 	subtype := st.Dict.NameValue("Subtype")
 	switch subtype {
 	case "Form":
-		if it.hasMaxFormDepth && depth+1 > it.maxFormDepth {
+		// Skip descending beyond maxFormDepth only when no text callback is
+		// active; when text is requested, continue traversing under MaxDepth and
+		// apply maxFormDepth solely to image counting.
+		if it.hasMaxFormDepth && it.onMetadataRun == nil && depth+1 > it.maxFormDepth {
 			return nil, nil
 		}
 		if err := it.requireFeature(native.FeatureFormXObject); err != nil {
@@ -1536,7 +1539,7 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 	case "Image":
 		if it.metadataOnly {
 			if it.streamMetadata {
-				if it.ocHiddenDepth == 0 && (it.maxMetadataImages <= 0 || it.metadataImages < it.maxMetadataImages) {
+				if it.ocHiddenDepth == 0 && (!it.hasMaxFormDepth || depth <= it.maxFormDepth) && (it.maxMetadataImages <= 0 || it.metadataImages < it.maxMetadataImages) {
 					it.metadataImages++
 				}
 				return nil, nil

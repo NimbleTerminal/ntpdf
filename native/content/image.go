@@ -923,7 +923,7 @@ func (it *interpreter) parseAndEmitInlineImage(
 	lex.SetPos(endAfterEI)
 	if it.metadataOnly {
 		if it.streamMetadata {
-			if it.ocHiddenDepth == 0 && (it.maxMetadataImages <= 0 || it.metadataImages < it.maxMetadataImages) {
+			if it.ocHiddenDepth == 0 && (!it.hasMaxFormDepth || it.curDepth <= it.maxFormDepth) && (it.maxMetadataImages <= 0 || it.metadataImages < it.maxMetadataImages) {
 				it.metadataImages++
 			}
 			return nil, nil

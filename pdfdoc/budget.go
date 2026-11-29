@@ -556,12 +556,15 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			c.Close()
 		}
 	}()
+	var finalPNGStride int64
 	for i, f := range filters {
 		name, ok := f.(pdfName)
 		if !ok {
 			return errors.New("invalid PDF filter")
 		}
 		earlyChange := 1
+		var predMode int64 = 1
+		columns, colors, bits := int64(1), int64(1), int64(8)
 		if i < len(params) && !pdfNull(params[i]) {
 			param, ok := params[i].(pdfDict)
 			if !ok {
@@ -582,9 +585,9 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 				if n != 1 && (i != len(filters)-1 || pdfHasName(d["Type"], "ObjStm")) {
 					return errors.New("PDF predictor combination cannot be safely budgeted")
 				}
+				predMode = n
 			}
 			// Predictors do not expand beyond their row buffer plus the decoded bytes.
-			columns, colors, bits := int64(1), int64(1), int64(8)
 			for key, dest := range map[string]*int64{"Columns": &columns, "Colors": &colors, "BitsPerComponent": &bits} {
 				if v, exists := param[key]; exists {
 					n, ok := b.integer(v)
@@ -596,6 +599,15 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			}
 			if bits > 16 || colors > 32 || columns > b.maxStream/(colors*bits) {
 				return errors.New("PDF predictor exceeds limits")
+			}
+		}
+		if predMode != 1 && !(name == "FlateDecode" || name == "Fl" || name == "LZWDecode" || name == "LZW") {
+			return errors.New("PDF predictor combination cannot be safely budgeted")
+		}
+		if i == len(filters)-1 && predMode >= 10 && predMode <= 15 {
+			rowBytes := (columns*colors*bits + 7) / 8
+			if rowBytes > 0 {
+				finalPNGStride = rowBytes + 1
 			}
 		}
 		switch name {
@@ -661,7 +673,7 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			}
 		}
 	}
-	limited := &pdfBudgetReader{r: r, b: b}
+	limited := &pdfBudgetReader{r: r, b: b, pngStride: finalPNGStride}
 	if pdfHasName(d["Type"], "ObjStm") || pdfHasName(d["Type"], "XRef") {
 		decoded, err := io.ReadAll(limited)
 		if err != nil {
@@ -680,6 +692,8 @@ type pdfBudgetReader struct {
 	r            io.Reader
 	b            *pdfStreamBudget
 	n            int64
+	rawN         int64
+	pngStride    int64
 	intermediate bool
 	maxAllowed   int64
 }
@@ -697,18 +711,39 @@ func (r *pdfBudgetReader) Read(p []byte) (int, error) {
 	if room < 0 {
 		return 0, errors.New("PDF decoded streams exceed size limit")
 	}
-	if room < int64(len(p))-1 {
+	if r.pngStride > 1 {
+		if room < int64(len(p)) {
+			rowBytes := r.pngStride - 1
+			rawLimit := room + room/rowBytes + 2
+			if rawLimit < int64(len(p)) {
+				p = p[:rawLimit]
+			}
+		}
+	} else if room < int64(len(p))-1 {
 		p = p[:room+1]
 	}
 	n, err := r.r.Read(p)
-	r.n += int64(n)
+	charged := int64(n)
+	if r.pngStride > 1 && n > 0 {
+		start := r.rawN
+		end := start + int64(n)
+		r.rawN = end
+		tagsBefore := func(k int64) int64 {
+			if k <= 0 {
+				return 0
+			}
+			return (k + r.pngStride - 1) / r.pngStride
+		}
+		charged -= tagsBefore(end) - tagsBefore(start)
+	}
+	r.n += charged
 	if r.intermediate {
 		if r.n > r.maxAllowed {
 			return 0, errors.New("PDF decoded streams exceed size limit")
 		}
 		return n, err
 	}
-	r.b.total += int64(n)
+	r.b.total += charged
 	if r.n > r.b.maxStream || r.b.total > r.b.maxTotal {
 		return 0, errors.New("PDF decoded streams exceed size limit")
 	}

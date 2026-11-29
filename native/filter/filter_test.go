@@ -10,6 +10,7 @@ import (
 	"encoding/ascii85"
 	"errors"
 	"io"
+	"runtime"
 	"testing"
 	"time"
 
@@ -324,6 +325,37 @@ func TestPredictorHonorsRemainingInflationBudgetBeforeAllocatingOutput(t *testin
 		Params: filter.Params{Predictor: 12, Columns: 4, Colors: 1, BitsPerComponent: 8},
 	}}, prof, tr2); !errors.Is(err, filter.ErrBudgetExceeded) {
 		t.Fatalf("expected ErrBudgetExceeded on PNG-predicted bomb, got %v", err)
+	}
+
+	// Partial single row with huge declared Columns (rowBytes = 8 MiB) under
+	// small remaining allowance must size scratch buffers to actual row data
+	// rather than allocating two 8 MiB buffers.
+	var partialZ bytes.Buffer
+	pzw := zlib.NewWriter(&partialZ)
+	_, _ = pzw.Write([]byte{1, 10, 20, 30, 40}) // Sub tag + 4 bytes (< 8 MiB rowBytes)
+	_ = pzw.Close()
+
+	wideProf := native.StrictProfile()
+	wideProf.Budget.MaxStreamBytes = 64 << 20
+	wideProf.Budget.MaxInflatedBytes = 16
+	wideTracker := filter.NewTracker(wideProf.Budget)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	partialOut, err := filter.DecodePipeline(ctx, partialZ.Bytes(), []filter.Step{{
+		Name:   "FlateDecode",
+		Params: filter.Params{Predictor: 12, Columns: 1_000_000, Colors: 4, BitsPerComponent: 16},
+	}}, wideProf, wideTracker)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("partial PNG row failed: %v", err)
+	}
+	if len(partialOut) != 4 {
+		t.Fatalf("len(partialOut) = %d, want 4", len(partialOut))
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 512<<10 {
+		t.Fatalf("partial PNG row allocated %d bytes (> 512 KiB); expected bounded scratch buffers", alloc)
 	}
 }
 

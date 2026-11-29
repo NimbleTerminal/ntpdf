@@ -433,7 +433,9 @@ func TestLZWPostOpenDeadlineObjStmCommentFormsAndTrailingSpaceNewline(t *testing
 		t.Fatalf("commentAndPSPDF PageTextRuns(1) = (%v, %v), want (empty, nil)", emptyRuns, rerr)
 	}
 
-	// 5: MaxFormDepth enforced identically on Flate and LZW nested Form XObjects.
+	// 5: MaxFormDepth enforced identically on Flate and LZW nested Form XObjects
+	//    for PageImages, while PageText and PageTextRuns still extract "Caption"
+	//    from inside nested Form XObjects on both Flate and LZW pages!
 	buildNestedFormPDF := func(useLZW bool) []byte {
 		encode := func(s string) string {
 			if useLZW {
@@ -445,10 +447,11 @@ func TestLZWPostOpenDeadlineObjStmCommentFormsAndTrailingSpaceNewline(t *testing
 		return pdfFile("1.4", "",
 			"<< /Type /Catalog /Pages 2 0 R >>",
 			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 7 0 R >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 8 0 R >>",
 			"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
 			"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm2 6 0 R >> >> "+strings.TrimPrefix(encode("q /Fm2 Do Q"), "<< "),
-			"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R >> >> "+strings.TrimPrefix(encode("q /Im1 Do Q"), "<< "),
+			"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /F1 7 0 R >> /XObject << /Im1 4 0 R >> >> "+strings.TrimPrefix(encode("BT /F1 12 Tf 10 50 Td (Caption) Tj ET q /Im1 Do Q"), "<< "),
+			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
 			encode("q /Fm1 Do Q"),
 		)
 	}
@@ -475,6 +478,77 @@ func TestLZWPostOpenDeadlineObjStmCommentFormsAndTrailingSpaceNewline(t *testing
 		if fGot != tc.wantImgs || lGot != tc.wantImgs {
 			t.Fatalf("MaxFormDepth=%d: Flate=%d LZW=%d, want %d", tc.maxDepth, fGot, lGot, tc.wantImgs)
 		}
+		for label, d := range map[string]*Document{"Flate": fDoc, "LZW": lDoc} {
+			ftxt, ferr := d.PageText(1)
+			if ferr != nil || ftxt != "Caption" {
+				t.Fatalf("MaxFormDepth=%d %s PageText(1) = %q, %v; want 'Caption'", tc.maxDepth, label, ftxt, ferr)
+			}
+			fruns, rerr := d.PageTextRuns(1)
+			if rerr != nil || len(fruns) != 7 {
+				t.Fatalf("MaxFormDepth=%d %s PageTextRuns(1) len=%d, err=%v; want 7 runs", tc.maxDepth, label, len(fruns), rerr)
+			}
+		}
+	}
+
+	// 6: Optional indirect null /CropBox (and even malformed /CropBox when legacy
+	//    metadata succeeds) preserves declared 200x125 MediaBox and Info Title on LZW PDFs.
+	nullCropLZW := pdfFile("1.4", "/Info 6 0 R",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 125] /CropBox 7 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		lzwCompress("BT /F1 12 Tf 10 50 Td (Body) Tj ET"),
+		"<< /Title (Null Crop Report) >>",
+		"null",
+	)
+	ncDoc, err := Open(nullCropLZW, Limits{})
+	if err != nil {
+		t.Fatalf("Open(nullCropLZW): %v", err)
+	}
+	if w, h, ok, serr := ncDoc.PageSize(1); serr != nil || !ok || w != 200 || h != 125 {
+		t.Fatalf("nullCropLZW PageSize(1) = (%v, %v, %v, %v), want (200, 125, true, nil)", w, h, ok, serr)
+	}
+	if title := ncDoc.Info().Title; title != "Null Crop Report" {
+		t.Fatalf("nullCropLZW Info().Title = %q, want 'Null Crop Report'", title)
+	}
+	if bodyTxt, berr := ncDoc.PageText(1); berr != nil || bodyTxt != "Body" {
+		t.Fatalf("nullCropLZW PageText(1) = %q, %v; want 'Body'", bodyTxt, berr)
+	}
+
+	badCropLZW := pdfFile("1.4", "/Info 5 0 R",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 125] /CropBox [1 2] /Contents 4 0 R >>",
+		lzwCompress("q Q"),
+		"<< /Title (Legacy Metadata Preserved) >>",
+	)
+	bcDoc, err := Open(badCropLZW, Limits{})
+	if err != nil {
+		t.Fatalf("Open(badCropLZW): %v", err)
+	}
+	if w, h, ok, serr := bcDoc.PageSize(1); serr != nil || !ok || w != 200 || h != 125 {
+		t.Fatalf("badCropLZW PageSize(1) = (%v, %v, %v, %v), want (200, 125, true, nil)", w, h, ok, serr)
+	}
+	if title := bcDoc.Info().Title; title != "Legacy Metadata Preserved" {
+		t.Fatalf("badCropLZW Info().Title = %q, want 'Legacy Metadata Preserved'", title)
+	}
+
+	// 7: PNG predictor preflight accounting excludes 1-byte per-row filter tags,
+	//    matching native/filter: 5-byte content stream + 8 decoded image bytes
+	//    (with 2 PNG row tags = 10 raw zlib bytes) fits MaxInflatedBytes=13.
+	pngImgRaw := deflateForTest(t, []byte{0, 1, 2, 3, 4, 0, 5, 6, 7, 8})
+	pngTagAccountingPDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 4 /Colors 1 /BitsPerComponent 8 >> /Length %d >>\nstream\n%s\nendstream", len(pngImgRaw), pngImgRaw),
+		"<< /Length 5 >>\nstream\nq Q \n\nendstream",
+	)
+	if err := ValidateStreams(pngTagAccountingPDF, Limits{MaxStreamBytes: 64, MaxInflatedBytes: 13}); err != nil {
+		t.Fatalf("ValidateStreams rejected 5+8=13 decoded bytes under MaxInflatedBytes=13: %v", err)
+	}
+	if err := ValidateStreams(pngTagAccountingPDF, Limits{MaxStreamBytes: 64, MaxInflatedBytes: 12}); err == nil {
+		t.Fatal("ValidateStreams accepted 5+8=13 decoded bytes under MaxInflatedBytes=12")
 	}
 }
 

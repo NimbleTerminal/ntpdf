@@ -95,9 +95,19 @@ func applyPNGPredictor(src []byte, rowBytes, bpp int, maxOut int64) ([]byte, err
 	if outLen > maxOut {
 		return nil, fmt.Errorf("%w: PNG predictor output %d bytes exceeds limit %d", ErrBudgetExceeded, outLen, maxOut)
 	}
+	scratchWidth := rowBytes
+	if fullRows == 0 {
+		if remBytes <= 1 {
+			if remBytes == 1 && src[0] > 4 {
+				return nil, fmt.Errorf("native/filter PNG predictor: invalid row filter byte %d", src[0])
+			}
+			return []byte{}, nil
+		}
+		scratchWidth = remBytes - 1
+	}
 	out := make([]byte, 0, int(outLen))
-	prev := make([]byte, rowBytes)
-	cur := make([]byte, rowBytes)
+	prev := make([]byte, scratchWidth)
+	cur := make([]byte, scratchWidth)
 
 	for off := 0; off < len(src); off += stride {
 		rem := len(src) - off
