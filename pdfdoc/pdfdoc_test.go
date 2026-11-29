@@ -663,6 +663,71 @@ func TestLZWPostOpenDeadlineObjStmCommentFormsAndTrailingSpaceNewline(t *testing
 	}
 }
 
+func TestFormPageTextGeometryAndInlineImages(t *testing.T) {
+	const header = "BT /F1 12 Tf 10 80 Td (Header) Tj ET "
+	const caption = "BT /F1 12 Tf 10 20 Td (Caption) Tj ET"
+	for _, tc := range []struct{ name, page, form, want string }{
+		{"graphics-state font", "q /G1 gs BT 10 80 Td (Header) Tj ET Q /Fm Do", "q Q", "Header"},
+		{"rotated lines", "BT /F1 12 Tf 0 1 -1 0 100 10 Tm (CAPTION) Tj 0 -20 Td (Next) Tj ET /Fm Do", "q Q", "CAPTION\nNext"},
+		{"inline image before form", header + "BI /W 1 /H 1 /CS /G /BPC 8 ID % EI /Fm Do\n", caption, "Header\nCaption"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := deflateForTest(t, []byte(tc.page))
+			data := pdfFile("1.4", "",
+				"<< /Type /Catalog /Pages 2 0 R >>",
+				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Fm 5 0 R >> /ExtGState << /G1 << /Font [6 0 R 12] >> >> >> >>",
+				string(budgetStream("/Filter /FlateDecode", page)),
+				string(budgetStream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /F1 6 0 R >> >>", []byte(tc.form))),
+				"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+			)
+			d, err := Open(data, Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := d.PageText(1); err != nil || got != tc.want {
+				t.Fatalf("PageText = %q, %v; want %q", got, err, tc.want)
+			}
+			runs, err := d.PageTextRuns(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var text strings.Builder
+			for _, r := range runs {
+				if r.FontSize != 12 || r.Font != "Helvetica" {
+					t.Fatalf("unexpected glyph font: %+v", r)
+				}
+				text.WriteString(r.S)
+			}
+			if got, want := text.String(), strings.ReplaceAll(tc.want, "\n", ""); got != want {
+				t.Fatalf("glyph text = %q; want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPredictorRowByteLimit(t *testing.T) {
+	for _, tc := range []struct {
+		columns, bits int
+		row           []byte
+	}{
+		{4, 8, []byte{0, 10, 20, 30, 40}},
+		{9, 1, []byte{0, 0xff, 0x80}},
+	} {
+		params := fmt.Sprintf("/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns %d /BitsPerComponent %d >>", tc.columns, tc.bits)
+		data := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /XObject << /Im 4 0 R >> >> >>",
+			string(budgetStream(fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height 1 /ColorSpace /DeviceGray /BitsPerComponent %d ", tc.columns, tc.bits)+params, deflateForTest(t, tc.row))))
+		limits := Limits{MaxStreamBytes: int64(len(tc.row)), MaxInflatedBytes: int64(len(tc.row) - 1)}
+		if err := ValidateStreams(data, limits); err != nil {
+			t.Errorf("%d columns, %d bits: %v", tc.columns, tc.bits, err)
+		}
+		limits.MaxStreamBytes--
+		if err := ValidateStreams(data, limits); err == nil {
+			t.Errorf("%d columns, %d bits: accepted over per-stream limit", tc.columns, tc.bits)
+		}
+	}
+}
+
 func TestPDFHiddenObjectReferenceRejected(t *testing.T) {
 	spoofObj := "4 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj"
 	for _, tc := range []struct {

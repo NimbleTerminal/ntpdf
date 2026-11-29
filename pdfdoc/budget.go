@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"image/jpeg"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -597,18 +598,19 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 					*dest = n
 				}
 			}
-			if bits > 16 || colors > 32 || columns > b.maxStream/(colors*bits) {
+			if bits > 16 || colors > 32 || columns > math.MaxInt64/(colors*bits) {
 				return errors.New("PDF predictor exceeds limits")
+			}
+			rowBytes := (columns*colors*bits-1)/8 + 1
+			if rowBytes > b.maxStream {
+				return errors.New("PDF predictor exceeds limits")
+			}
+			if predMode >= 10 {
+				finalPNGStride = rowBytes + 1
 			}
 		}
 		if predMode != 1 && !(name == "FlateDecode" || name == "Fl" || name == "LZWDecode" || name == "LZW") {
 			return errors.New("PDF predictor combination cannot be safely budgeted")
-		}
-		if i == len(filters)-1 && predMode >= 10 && predMode <= 15 {
-			rowBytes := (columns*colors*bits + 7) / 8
-			if rowBytes > 0 {
-				finalPNGStride = rowBytes + 1
-			}
 		}
 		switch name {
 		case "FlateDecode", "Fl":

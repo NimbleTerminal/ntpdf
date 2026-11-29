@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"nimbleterminal.dev/ntpdf/native"
@@ -106,7 +107,8 @@ type interpreter struct {
 	inType3Uncoloured bool
 	metadataOnly      bool
 	streamMetadata    bool
-	onMetadataRun     func(fontName string, fontSize, x, y, w float64, unicode string) error
+	onMetadataRun     func(TextGlyph) error
+	drewForm          bool
 	metadataImages    int
 	maxMetadataImages int
 	hasMaxFormDepth   bool
@@ -303,6 +305,29 @@ func InterpretPageMetadata(ctx context.Context, d *doc.Document, pageNum int, pr
 	return out, nil
 }
 
+// TextGlyph describes a Unicode glyph and its displacement in page space.
+type TextGlyph struct {
+	Font            string
+	FontSize        float64
+	Text            string
+	Origin, Advance displaylist.Point
+}
+
+// Width returns the horizontal width used by positioned metadata callbacks.
+func (g TextGlyph) Width() float64 {
+	if g.Advance.X < 0 {
+		return math.Hypot(g.Advance.X, g.Advance.Y)
+	}
+	return g.Advance.X
+}
+
+// StreamPageText emits positioned glyphs and reports whether a Form XObject
+// was traversed while interpreting the page.
+func StreamPageText(ctx context.Context, d *doc.Document, pageNum int, profile native.Profile, onGlyph func(TextGlyph) error) (bool, error) {
+	_, drewForm, err := streamPageMetadata(ctx, d, pageNum, profile, 0, -1, onGlyph)
+	return drewForm, err
+}
+
 // StreamPageMetadata streams positioned Unicode glyph runs directly to onRun as
 // each glyph is decoded without building a display list or retaining glyph
 // slices in memory, and returns the non-annotation drawn image count (capped at
@@ -331,12 +356,23 @@ func StreamPageMetadataWithFormDepth(
 	maxFormDepth int,
 	onRun func(fontName string, fontSize, x, y, w float64, unicode string) error,
 ) (int, error) {
+	var onGlyph func(TextGlyph) error
+	if onRun != nil {
+		onGlyph = func(g TextGlyph) error {
+			return onRun(g.Font, g.FontSize, g.Origin.X, g.Origin.Y, g.Width(), g.Text)
+		}
+	}
+	images, _, err := streamPageMetadata(ctx, d, pageNum, profile, maxImages, maxFormDepth, onGlyph)
+	return images, err
+}
+
+func streamPageMetadata(ctx context.Context, d *doc.Document, pageNum int, profile native.Profile, maxImages, maxFormDepth int, onGlyph func(TextGlyph) error) (int, bool, error) {
 	if d == nil {
-		return 0, errors.New("native/content: nil doc.Document")
+		return 0, false, errors.New("native/content: nil doc.Document")
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	budget := profile.Budget.Effective()
@@ -344,13 +380,13 @@ func StreamPageMetadataWithFormDepth(
 
 	st := d.Structure()
 	if pageNum < 1 || pageNum > len(st.Pages) {
-		return 0, fmt.Errorf("native/content: page %d out of range 1..%d", pageNum, len(st.Pages))
+		return 0, false, fmt.Errorf("native/content: page %d out of range 1..%d", pageNum, len(st.Pages))
 	}
 	_, resources, pageObjID, _ := d.PageDict(pageNum)
 
 	streams, err := d.PageContentStreams(ctx, pageNum)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
 	var combined []byte
@@ -361,7 +397,7 @@ func StreamPageMetadataWithFormDepth(
 		}
 		dec, err := d.COS().DecodeStream(ctx, s)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if len(combined) > 0 {
 			combined = append(combined, '\n')
@@ -370,9 +406,9 @@ func StreamPageMetadataWithFormDepth(
 	}
 	if len(combined) == 0 {
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			return 0, false, err
 		}
-		return 0, nil
+		return 0, false, nil
 	}
 
 	it := &interpreter{
@@ -383,7 +419,7 @@ func StreamPageMetadataWithFormDepth(
 		budget:            budget,
 		metadataOnly:      true,
 		streamMetadata:    true,
-		onMetadataRun:     onRun,
+		onMetadataRun:     onGlyph,
 		maxMetadataImages: maxImages,
 		hasMaxFormDepth:   maxFormDepth >= 0,
 		maxFormDepth:      maxFormDepth,
@@ -391,12 +427,12 @@ func StreamPageMetadataWithFormDepth(
 		fontCache:         make(map[string]*font.Font),
 	}
 	if _, err := it.runStream(streamObj, combined, resources, defaultGraphicsState(), 0); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return it.metadataImages, nil
+	return it.metadataImages, it.drewForm, nil
 }
 
 type operand struct {
@@ -675,7 +711,7 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				"m", "l", "c", "v", "y", "h", "re", "W", "W*",
 				"n", "f", "F", "f*", "S", "s", "B", "B*", "b", "b*",
 				"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "scn", "SC", "SCN",
-				"sh", "gs":
+				"sh":
 				curPath = displaylist.Path{}
 				hasCurPt = false
 				pendingClip = false
@@ -845,8 +881,10 @@ func (it *interpreter) runStream(streamObj int, src []byte, resources cos.Dict, 
 				return nil
 
 			case "gs":
-				if err := it.requireFeature(native.FeatureExtGState); err != nil {
-					return err
+				if !it.metadataOnly {
+					if err := it.requireFeature(native.FeatureExtGState); err != nil {
+						return err
+					}
 				}
 				if len(ops) >= 1 && ops[len(ops)-1].tok.Kind == cos.TokName {
 					return it.applyExtGState(ops[len(ops)-1].tok.Str, resources, &gs)
@@ -1312,6 +1350,30 @@ func (it *interpreter) applyExtGState(name string, resources cos.Dict, gs *graph
 		return nil
 	}
 
+	if v, ok := d.Get("Font"); ok {
+		value, err := it.file.Resolve(it.ctx, v)
+		if err != nil {
+			return err
+		}
+		arr, ok := value.(cos.Array)
+		if !ok || len(arr) != 2 {
+			return errors.New("native/content: invalid ExtGState Font array")
+		}
+		size, ok := it.resolveFloat(arr[1])
+		if !ok {
+			return errors.New("native/content: invalid ExtGState font size")
+		}
+		fn, err := it.loadFont(arr[0], "")
+		if err != nil {
+			return err
+		}
+		gs.text.font = fn
+		gs.text.fontSize = size
+	}
+	if it.metadataOnly {
+		return nil
+	}
+
 	if v, ok := d.Get("LW"); ok {
 		if fv, ok := it.resolveFloat(v); ok && fv >= 0 {
 			gs.stroke.Width = fv
@@ -1451,6 +1513,7 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 		if it.hasMaxFormDepth && depth+1 > it.maxFormDepth {
 			return nil, nil
 		}
+		it.drewForm = true
 		if err := it.requireFeature(native.FeatureFormXObject); err != nil {
 			return nil, err
 		}

@@ -79,13 +79,16 @@ func (it *interpreter) resolveFont(name string, resources cos.Dict) (*font.Font,
 		return nil, fmt.Errorf("native/content: font %q not found in /Font resources", name)
 	}
 
-	cacheKey := name
+	return it.loadFont(entryVal, name)
+}
+
+func (it *interpreter) loadFont(entryVal cos.Value, cacheKey string) (*font.Font, error) {
 	var refObj int
 	if ref, isRef := entryVal.(cos.Ref); isRef && ref.Obj > 0 {
 		refObj = ref.Obj
 		cacheKey = fmt.Sprintf("obj:%d", ref.Obj)
 	}
-	if cached, ok := it.fontCache[cacheKey]; ok {
+	if cached, ok := it.fontCache[cacheKey]; ok && cacheKey != "" {
 		return cached, nil
 	}
 	mask := fontProfileMask(it.profile)
@@ -101,7 +104,9 @@ func (it *interpreter) resolveFont(name string, resources cos.Dict) (*font.Font,
 	if err != nil {
 		return nil, err
 	}
-	it.fontCache[cacheKey] = loaded
+	if cacheKey != "" {
+		it.fontCache[cacheKey] = loaded
+	}
 	if refObj > 0 && it.doc != nil {
 		it.doc.StoreCachedFont(refObj, mask, loaded)
 	}
@@ -407,13 +412,11 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 					return nil
 				}
 				pageAfter := gs.ctm.Mul(gs.text.tm).Transform(displaylist.Point{X: 0, Y: ts})
-				advX := pageAfter.X - pageBefore.X
-				advY := pageAfter.Y - pageBefore.Y
-				w := advX
-				if w < 0 {
-					w = math.Hypot(advX, advY)
+				glyph := TextGlyph{
+					Font: fontName, FontSize: em, Text: dg.Unicode, Origin: pageBefore,
+					Advance: displaylist.Point{X: pageAfter.X - pageBefore.X, Y: pageAfter.Y - pageBefore.Y},
 				}
-				if err := it.onMetadataRun(fontName, em, pageBefore.X, pageBefore.Y, w, dg.Unicode); err != nil {
+				if err := it.onMetadataRun(glyph); err != nil {
 					return err
 				}
 				if it.ctx != nil {

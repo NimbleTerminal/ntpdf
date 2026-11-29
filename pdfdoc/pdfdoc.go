@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
 	"nimbleterminal.dev/ntpdf/native"
@@ -399,30 +400,26 @@ func (d *Document) ensureNativeDoc() (*ndoc.Document, error) {
 	return nd, nil
 }
 
-func (d *Document) nativePageTextRuns(page int) ([]pdf.Text, error) {
+func (d *Document) streamPageText(page int, onGlyph func(content.TextGlyph) error) (bool, error) {
 	nd, err := d.ensureNativeDoc()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	prof := nativeProfileForLimits(d.limits)
 	ctx, cancel := context.WithDeadline(context.Background(), d.limits.opDeadline())
 	defer cancel()
+	return content.StreamPageText(ctx, nd, page, nativeProfileForLimits(d.limits), onGlyph)
+}
+
+func (d *Document) nativePageTextRuns(page int) ([]pdf.Text, bool, error) {
 	var runs []pdf.Text
-	_, serr := content.StreamPageMetadata(ctx, nd, page, prof, 0, func(fontName string, fontSize, x, y, w float64, u string) error {
-		runs = append(runs, pdf.Text{
-			Font:     fontName,
-			FontSize: fontSize,
-			X:        x,
-			Y:        y,
-			W:        w,
-			S:        u,
-		})
+	drewForm, err := d.streamPageText(page, func(g content.TextGlyph) error {
+		runs = append(runs, pdf.Text{Font: g.Font, FontSize: g.FontSize, X: g.Origin.X, Y: g.Origin.Y, W: g.Width(), S: g.Text})
 		return nil
 	})
-	if serr != nil {
-		return nil, serr
+	if err != nil {
+		return nil, false, err
 	}
-	return runs, nil
+	return runs, drewForm, nil
 }
 
 func (d *Document) nativePageImages(page int) (int, error) {
@@ -441,42 +438,39 @@ func (d *Document) nativePageImages(page int) (int, error) {
 	return content.StreamPageMetadataWithFormDepth(ctx, nd, page, prof, maxDraws, maxFormDepth, nil)
 }
 
-func (d *Document) nativePageText(page int) (string, error) {
-	runs, err := d.nativePageTextRuns(page)
-	if err != nil {
-		return "", err
-	}
+func (d *Document) nativePageText(page int) (string, bool, error) {
 	var sb strings.Builder
-	prevY := math.NaN()
-	prevEndX := math.NaN()
-	prevWasSpace := true
-	prevWasNewline := true
-	for _, r := range runs {
-		if r.S == "" {
-			continue
-		}
-		if !math.IsNaN(prevY) {
-			if math.Abs(r.Y-prevY) > max(1.0, r.FontSize*0.5) {
-				if !prevWasNewline {
+	var prev content.TextGlyph
+	dirX, dirY := 1.0, 0.0
+	var last rune
+	drewForm, err := d.streamPageText(page, func(g content.TextGlyph) error {
+		if sb.Len() > 0 {
+			// Measure the gap from the previous glyph's end in its writing
+			// direction. Rotation in page space does not change the baseline.
+			dx := g.Origin.X - (prev.Origin.X + prev.Advance.X)
+			dy := g.Origin.Y - (prev.Origin.Y + prev.Advance.Y)
+			across := math.Abs(dx*dirY - dy*dirX)
+			along := dx*dirX + dy*dirY
+			if across > max(1.0, g.FontSize*0.5) {
+				if last != '\n' && last != '\r' {
 					sb.WriteByte('\n')
-					prevWasSpace = true
-					prevWasNewline = true
 				}
-			} else if !prevWasSpace && !strings.HasPrefix(r.S, " ") && !math.IsNaN(prevEndX) && r.X-prevEndX > max(1.0, r.FontSize*0.25) {
+			} else if along > max(1.0, g.FontSize*0.25) && !unicode.IsSpace(last) && !strings.HasPrefix(g.Text, " ") {
 				sb.WriteByte(' ')
 			}
 		}
-		sb.WriteString(r.S)
-		lastRune := ' '
-		for _, ch := range r.S {
-			lastRune = ch
+		sb.WriteString(g.Text)
+		last, _ = utf8.DecodeLastRuneInString(g.Text)
+		if length := math.Hypot(g.Advance.X, g.Advance.Y); length > 0 {
+			dirX, dirY = g.Advance.X/length, g.Advance.Y/length
 		}
-		prevWasSpace = unicode.IsSpace(lastRune)
-		prevWasNewline = lastRune == '\n' || lastRune == '\r'
-		prevY = r.Y
-		prevEndX = r.X + r.W
+		prev = g
+		return nil
+	})
+	if err != nil {
+		return "", false, err
 	}
-	return sb.String(), nil
+	return sb.String(), drewForm, nil
 }
 
 func (d *Document) nativeInfo() Info {
@@ -679,99 +673,62 @@ func (d *Document) PageSize(page int) (widthPt, heightPt float64, ok bool, err e
 	return box.Width(), box.Height(), true, nil
 }
 
-func (d *Document) pageDrawsForm(page int) bool {
-	if d.reader == nil || page < 1 || page > d.pages {
-		return false
+// readPageText uses the native interpreter for Form XObjects and LZW. The
+// same pass that extracts glyphs identifies actual form draws and skips inline
+// image payloads. Pages without form draws keep the legacy reader's layout.
+func readPageText[T string | []pdf.Text](d *Document, page int, readNative func(int) (T, bool, error), readLegacy func(pdf.Page) (T, error)) (T, error) {
+	var value T
+	if page < 1 || page > d.pages {
+		return value, fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
 	}
-	const maxOps = 2_000_000
-	found, err := recoverParse("checking PDF page Form XObjects", func() (bool, error) {
-		p := d.reader.Page(page)
-		if p.V.IsNull() {
-			return false, nil
-		}
-		xobjects := p.Resources().Key("XObject")
-		if xobjects.IsNull() {
-			return false, nil
-		}
-		hasForm := false
-		ops := 0
-		pdf.Interpret(p.V.Key("Contents"), func(stk *pdf.Stack, op string) {
-			var operand pdf.Value
-			for stk.Len() > 0 {
-				operand = stk.Pop()
-			}
-			ops++
-			if hasForm || ops > maxOps {
-				return
-			}
-			if op == "Do" && xobjects.Key(operand.Name()).Key("Subtype").Name() == "Form" {
-				hasForm = true
-			}
-		})
-		return hasForm, nil
+	if d.reader == nil || d.hasLZW {
+		value, _, err := readNative(page)
+		return value, err
+	}
+
+	hasXObjects, _ := recoverParse("checking PDF page resources", func() (bool, error) {
+		return !d.reader.Page(page).Resources().Key("XObject").IsNull(), nil
 	})
-	return err == nil && found
+	var nativeErr error
+	if hasXObjects {
+		var drewForm bool
+		value, drewForm, nativeErr = readNative(page)
+		if nativeErr == nil && drewForm {
+			return value, nil
+		}
+	}
+
+	legacy, err := recoverParse("reading PDF page text", func() (T, error) {
+		return readLegacy(d.reader.Page(page))
+	})
+	if err == nil && len(legacy) > 0 {
+		return legacy, nil
+	}
+	if !hasXObjects {
+		value, _, nativeErr = readNative(page)
+	}
+	if nativeErr == nil && (len(value) > 0 || err != nil) {
+		return value, nil
+	}
+	return legacy, err
 }
 
 // PageText extracts the plain text of the 1-indexed page.
 func (d *Document) PageText(page int) (string, error) {
-	if page < 1 || page > d.pages {
-		return "", fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
-	}
-	if d.reader == nil || d.hasLZW {
-		return d.nativePageText(page)
-	}
-	triedNative := false
-	if d.pageDrawsForm(page) {
-		triedNative = true
-		if ntxt, nerr := d.nativePageText(page); nerr == nil {
-			return ntxt, nil
-		}
-	}
-	txt, err := recoverParse("reading PDF page text", func() (string, error) {
-		return d.reader.Page(page).GetPlainText(nil)
+	return readPageText(d, page, d.nativePageText, func(p pdf.Page) (string, error) {
+		return p.GetPlainText(nil)
 	})
-	if !triedNative && (err != nil || txt == "") {
-		if ntxt, nerr := d.nativePageText(page); nerr == nil {
-			if ntxt != "" || err != nil {
-				return ntxt, nil
-			}
-		}
-	}
-	return txt, err
 }
 
 // PageTextRuns extracts the positioned text runs of the 1-indexed page for
 // spatial terminal layout.
 func (d *Document) PageTextRuns(page int) ([]pdf.Text, error) {
-	if page < 1 || page > d.pages {
-		return nil, fmt.Errorf("PDF page %d out of range 1..%d", page, d.pages)
-	}
-	if d.reader == nil || d.hasLZW {
-		return d.nativePageTextRuns(page)
-	}
-	triedNative := false
-	if d.pageDrawsForm(page) {
-		triedNative = true
-		if nruns, nerr := d.nativePageTextRuns(page); nerr == nil {
-			return nruns, nil
-		}
-	}
-	runs, err := recoverParse("reading PDF page text runs", func() ([]pdf.Text, error) {
-		p := d.reader.Page(page)
+	return readPageText(d, page, d.nativePageTextRuns, func(p pdf.Page) ([]pdf.Text, error) {
 		if p.V.IsNull() {
 			return nil, nil
 		}
 		return p.Content().Text, nil
 	})
-	if !triedNative && (err != nil || len(runs) == 0) {
-		if nruns, nerr := d.nativePageTextRuns(page); nerr == nil {
-			if len(nruns) > 0 || err != nil {
-				return nruns, nil
-			}
-		}
-	}
-	return runs, err
 }
 
 // PageImages counts the images a 1-indexed page draws: image XObjects painted
@@ -880,7 +837,7 @@ func FormatDate(s string) string {
 		if len(s) < 6+2*i {
 			return out
 		}
-		out += sep + s[4+2*i : 6+2*i]
+		out += sep + s[4+2*i:6+2*i]
 	}
 	switch {
 	case strings.HasPrefix(zone, "Z"):
