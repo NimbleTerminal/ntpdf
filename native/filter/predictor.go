@@ -7,53 +7,95 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 )
 
-// applyPredictor reverses TIFF Predictor 2 or PNG Predictors 10..15 per
-// ISO 32000-2 §7.4.5.4.
-func applyPredictor(src []byte, parms Params, maxStream int64) ([]byte, error) {
+func predictorRowBytes(parms Params, maxStream int64) (int64, error) {
 	p := parms.Effective()
 	if p.Predictor <= 1 {
-		return src, nil
+		return 0, nil
 	}
 	if p.Columns <= 0 || p.Colors <= 0 || p.Columns > 1_000_000 || p.Colors > 64 {
-		return nil, fmt.Errorf("native/filter predictor: invalid Columns=%d Colors=%d", p.Columns, p.Colors)
+		return 0, fmt.Errorf("native/filter predictor: invalid Columns=%d Colors=%d", p.Columns, p.Colors)
 	}
 	switch p.BitsPerComponent {
 	case 1, 2, 4, 8, 16:
 	default:
-		return nil, fmt.Errorf("native/filter predictor: invalid BitsPerComponent=%d", p.BitsPerComponent)
+		return 0, fmt.Errorf("native/filter predictor: invalid BitsPerComponent=%d", p.BitsPerComponent)
 	}
-
+	if !(p.Predictor == 2 || (p.Predictor >= 10 && p.Predictor <= 15)) {
+		return 0, fmt.Errorf("native/filter predictor: unsupported Predictor=%d", p.Predictor)
+	}
 	bitsPerPixel := int64(p.Colors) * int64(p.BitsPerComponent)
 	bitsPerRow := int64(p.Columns) * bitsPerPixel
 	rowBytes64 := (bitsPerRow + 7) / 8
 	if rowBytes64 <= 0 || rowBytes64 > maxStream {
-		return nil, fmt.Errorf("native/filter predictor: invalid row byte width %d", rowBytes64)
+		return 0, fmt.Errorf("native/filter predictor: invalid row byte width %d", rowBytes64)
+	}
+	return rowBytes64, nil
+}
+
+// predictorInputAllowance computes the maximum pre-predictor stream byte length
+// that can produce at most outAllowance post-predictor output bytes, accounting
+// for the 1-byte per-row filter tag on PNG Predictors 10..15.
+func predictorInputAllowance(parms Params, rowBytes, outAllowance int64) int64 {
+	p := parms.Effective()
+	if outAllowance <= 0 {
+		return 0
+	}
+	if p.Predictor >= 10 && p.Predictor <= 15 && rowBytes > 0 {
+		tags := outAllowance / rowBytes
+		if outAllowance%rowBytes != 0 {
+			tags++
+		}
+		if outAllowance > math.MaxInt64-tags {
+			return math.MaxInt64
+		}
+		return outAllowance + tags
+	}
+	return outAllowance
+}
+
+// applyPredictor reverses TIFF Predictor 2 or PNG Predictors 10..15 per
+// ISO 32000-2 §7.4.5.4.
+func applyPredictor(src []byte, parms Params, maxOut int64, maxStream int64) ([]byte, error) {
+	p := parms.Effective()
+	if p.Predictor <= 1 {
+		return src, nil
+	}
+	rowBytes64, err := predictorRowBytes(p, maxStream)
+	if err != nil {
+		return nil, err
 	}
 	rowBytes := int(rowBytes64)
+	bitsPerPixel := int64(p.Colors) * int64(p.BitsPerComponent)
 	bpp := max(1, int((bitsPerPixel+7)/8))
 
 	switch {
 	case p.Predictor == 2:
-		return applyTIFFPredictor2(src, p.Columns, p.Colors, p.BitsPerComponent, rowBytes)
+		return applyTIFFPredictor2(src, p.Columns, p.Colors, p.BitsPerComponent, rowBytes, maxOut)
 	case p.Predictor >= 10 && p.Predictor <= 15:
-		return applyPNGPredictor(src, rowBytes, bpp, maxStream)
+		return applyPNGPredictor(src, rowBytes, bpp, maxOut)
 	default:
 		return nil, fmt.Errorf("native/filter predictor: unsupported Predictor=%d", p.Predictor)
 	}
 }
 
-func applyPNGPredictor(src []byte, rowBytes, bpp int, maxStream int64) ([]byte, error) {
+func applyPNGPredictor(src []byte, rowBytes, bpp int, maxOut int64) ([]byte, error) {
 	if len(src) == 0 {
 		return []byte{}, nil
 	}
 	stride := rowBytes + 1
-	rows := (len(src) + stride - 1) / stride
-	if int64(rows)*int64(rowBytes) > maxStream {
-		return nil, fmt.Errorf("%w: PNG predictor output exceeds MaxStreamBytes=%d", ErrBudgetExceeded, maxStream)
+	fullRows := len(src) / stride
+	remBytes := len(src) % stride
+	outLen := int64(fullRows) * int64(rowBytes)
+	if remBytes > 1 {
+		outLen += int64(remBytes - 1)
 	}
-	out := make([]byte, 0, rows*rowBytes)
+	if outLen > maxOut {
+		return nil, fmt.Errorf("%w: PNG predictor output %d bytes exceeds limit %d", ErrBudgetExceeded, outLen, maxOut)
+	}
+	out := make([]byte, 0, int(outLen))
 	prev := make([]byte, rowBytes)
 	cur := make([]byte, rowBytes)
 
@@ -132,7 +174,10 @@ func absInt(x int) int {
 	return x
 }
 
-func applyTIFFPredictor2(src []byte, columns, colors, bpc, rowBytes int) ([]byte, error) {
+func applyTIFFPredictor2(src []byte, columns, colors, bpc, rowBytes int, maxOut int64) ([]byte, error) {
+	if int64(len(src)) > maxOut {
+		return nil, fmt.Errorf("%w: TIFF predictor output %d bytes exceeds limit %d", ErrBudgetExceeded, len(src), maxOut)
+	}
 	if len(src)%rowBytes != 0 {
 		return nil, errors.New("native/filter TIFF predictor 2: stream length is not a multiple of row width")
 	}

@@ -226,9 +226,19 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 		parms := st.Params.Effective()
 		switch st.Name {
 		case "FlateDecode", "Fl":
+			if parms.Predictor > 1 {
+				if _, err := predictorRowBytes(parms, maxStream); err != nil {
+					return nil, err
+				}
+			}
 		case "LZWDecode", "LZW":
 			if parms.EarlyChange != 0 && parms.EarlyChange != 1 {
 				return nil, fmt.Errorf("native/filter LZWDecode: invalid EarlyChange=%d", parms.EarlyChange)
+			}
+			if parms.Predictor > 1 {
+				if _, err := predictorRowBytes(parms, maxStream); err != nil {
+					return nil, err
+				}
 			}
 		case "ASCII85Decode", "A85", "ASCIIHexDecode", "AHx", "RunLengthDecode", "RL":
 			if parms.Predictor > 1 {
@@ -266,16 +276,30 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 		}
 		parms := st.Params.Effective()
 		// Bound each intermediate stage independently by maxStream so acceptance
-		// never depends on stream order; bound the final stage by remaining
-		// tracker budget as well, then charge the final output once at the end.
+		// never depends on stream order; bound the final stage (including when a
+		// TIFF or PNG predictor is active) by the remaining tracker allowance,
+		// then charge the final output once at the end.
 		stepMax := maxStream
-		if i == len(steps)-1 && tracker != nil && parms.Predictor <= 1 {
+		outMax := maxStream
+		if i == len(steps)-1 && tracker != nil {
 			rem := tracker.maxInflated - tracker.inflated.Load()
 			if rem < 0 {
 				return nil, fmt.Errorf("%w: cumulative %d bytes > MaxInflatedBytes=%d", ErrBudgetExceeded, tracker.inflated.Load(), tracker.maxInflated)
 			}
-			if rem < stepMax {
-				stepMax = rem
+			if rem < outMax {
+				outMax = rem
+			}
+			if parms.Predictor > 1 {
+				rb, rerr := predictorRowBytes(parms, maxStream)
+				if rerr != nil {
+					return nil, rerr
+				}
+				rawAllow := predictorInputAllowance(parms, rb, outMax)
+				if rawAllow < stepMax {
+					stepMax = rawAllow
+				}
+			} else {
+				stepMax = outMax
 			}
 		}
 		var (
@@ -286,12 +310,12 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 		case "FlateDecode", "Fl":
 			next, err = decodeFlate(ctx, cur, stepMax, nil)
 			if err == nil && parms.Predictor > 1 {
-				next, err = applyPredictor(next, parms, maxStream)
+				next, err = applyPredictor(next, parms, outMax, maxStream)
 			}
 		case "LZWDecode", "LZW":
 			next, err = decodeLZW(ctx, cur, parms.EarlyChange, stepMax, nil)
 			if err == nil && parms.Predictor > 1 {
-				next, err = applyPredictor(next, parms, maxStream)
+				next, err = applyPredictor(next, parms, outMax, maxStream)
 			}
 		case "ASCII85Decode", "A85":
 			next, err = decodeASCII85(ctx, cur, stepMax, nil)
@@ -341,7 +365,13 @@ func readBounded(ctx context.Context, r io.Reader, maxStream int64, tracker *Tra
 				return nil, err
 			}
 		}
-		n, err := r.Read(scratch[:])
+		buf := scratch[:]
+		if rem := maxStream - total; rem < 0 {
+			return nil, fmt.Errorf("%w: %s exceeded MaxStreamBytes=%d", ErrBudgetExceeded, label, maxStream)
+		} else if rem < int64(len(buf))-1 {
+			buf = buf[:rem+1]
+		}
+		n, err := r.Read(buf)
 		if n > 0 {
 			total += int64(n)
 			if total > maxStream {

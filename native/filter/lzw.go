@@ -178,6 +178,11 @@ func (lr *lzwReader) Read(p []byte) (int, error) {
 			return total, err
 		}
 		if code == lzwEODCode {
+			if lr.readErr != nil && lr.readErr != io.EOF {
+				lr.err = lr.readErr
+				lr.readErr = nil
+				return total, lr.err
+			}
 			lr.done = true
 			if total > 0 {
 				return total, nil

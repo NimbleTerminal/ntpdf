@@ -309,16 +309,26 @@ type pdfStreamBudget struct {
 	total, maxStream, maxTotal, maxPixels int64
 	until                                 time.Time
 	integers                              map[pdfRef]int64
+	hasLZW                                bool
 }
 
 func checkPDFStreams(data []byte, limits Limits) error {
-	_, err := recoverParse("PDF stream preflight", func() (bool, error) { return true, checkPDFStreamSyntax(data, limits) })
+	_, err := checkPDFStreamsDetailed(data, limits)
 	return err
 }
 
+func checkPDFStreamsDetailed(data []byte, limits Limits) (bool, error) {
+	return recoverParse("PDF stream preflight", func() (bool, error) { return checkPDFStreamSyntaxDetailed(data, limits) })
+}
+
 func checkPDFStreamSyntax(data []byte, limits Limits) error {
+	_, err := checkPDFStreamSyntaxDetailed(data, limits)
+	return err
+}
+
+func checkPDFStreamSyntaxDetailed(data []byte, limits Limits) (bool, error) {
 	if !bytes.HasPrefix(data, []byte("%PDF-")) && bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-")) {
-		return errors.New("PDF header is not at byte 0")
+		return false, errors.New("PDF header is not at byte 0")
 	}
 	b := &pdfStreamBudget{
 		maxStream: limits.maxStreamBytes(),
@@ -329,31 +339,34 @@ func checkPDFStreamSyntax(data []byte, limits Limits) error {
 	}
 	matches, err := scanIndirectIntegers(data, 65536)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, m := range matches {
 		id, e1 := strconv.ParseInt(string(m[0]), 10, 64)
 		gen, e2 := strconv.ParseInt(string(m[1]), 10, 64)
 		n, e3 := strconv.ParseInt(string(m[2]), 10, 64)
 		if e1 != nil || e2 != nil || e3 != nil {
-			return errors.New("invalid PDF integer")
+			return false, errors.New("invalid PDF integer")
 		}
 		key := pdfRef{id, gen}
 		if old, ok := b.integers[key]; ok && old != n {
-			return errors.New("ambiguous PDF stream length")
+			return false, errors.New("ambiguous PDF stream length")
 		}
 		b.integers[key] = n
 	}
 	if err := b.scan(data, 0); err != nil {
-		return err
+		return false, err
 	}
 	if bytes.HasPrefix(data, []byte("%PDF-")) {
 		match := pdfFinalXref.FindIndex(data)
 		if match == nil || match[0] != b.lastStartXref {
-			return errors.New("PDF final cross-reference is not at a validated boundary")
+			return false, errors.New("PDF final cross-reference is not at a validated boundary")
 		}
 	}
-	return b.checkReferences()
+	if err := b.checkReferences(); err != nil {
+		return false, err
+	}
+	return b.hasLZW, nil
 }
 
 func (b *pdfStreamBudget) integer(v any) (int64, bool) {
@@ -594,6 +607,7 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			closers = append(closers, z)
 			r = z
 		case "LZWDecode", "LZW":
+			b.hasLZW = true
 			lr, err := filter.NewLZWReaderContext(ctx, r, earlyChange)
 			if err != nil {
 				return fmt.Errorf("PDF LZW stream: %w", err)

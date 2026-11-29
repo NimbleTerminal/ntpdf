@@ -325,6 +325,159 @@ func FuzzPDFStreamPreflight(f *testing.F) {
 	})
 }
 
+func TestLZWPostOpenDeadlineObjStmCommentFormsAndTrailingSpaceNewline(t *testing.T) {
+	lzwCompress := func(plain string) string {
+		var b bytes.Buffer
+		lw := lzw.NewWriter(&b, lzw.MSB, 8)
+		_, _ = lw.Write([]byte(plain))
+		_ = lw.Close()
+		raw := b.Bytes()
+		return fmt.Sprintf("<< /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> /Length %d >>\nstream\n%s\nendstream", len(raw), raw)
+	}
+
+	// 1 & 8: Post-Open operation deadlines remain fresh after Limits.Deadline passes,
+	// and a trailing space on line 1 preserves the '\n' line break before line 2.
+	twoLineLZW := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Resources << /Font << /F1 4 0 R >> /XObject << /Im1 5 0 R >> >> /Contents 6 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
+		lzwCompress("BT /F1 12 Tf 20 100 Td (First ) Tj 0 -20 Td (Second) Tj ET q /Im1 Do Q"),
+	)
+	doc, err := Open(twoLineLZW, Limits{Deadline: time.Now().Add(80 * time.Millisecond)})
+	if err != nil {
+		t.Fatalf("Open(twoLineLZW): %v", err)
+	}
+	time.Sleep(100 * time.Millisecond) // Let Open's preflight Deadline expire.
+
+	txt, err := doc.PageText(1)
+	if err != nil {
+		t.Fatalf("PageText(1) after Deadline expired: %v", err)
+	}
+	if txt != "First \nSecond" {
+		t.Fatalf("PageText(1) = %q, want %q", txt, "First \nSecond")
+	}
+	runs, err := doc.PageTextRuns(1)
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("PageTextRuns(1) after Deadline expired: %v, len=%d", err, len(runs))
+	}
+	if imgs := doc.PageImages(1); imgs != 1 {
+		t.Fatalf("PageImages(1) after Deadline expired = %d, want 1", imgs)
+	}
+
+	// 2: Ordinary catalog & page tree with page dictionary inside an LZW ObjStm.
+	obj3Body := "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] >>"
+	objStmHeader := "3 0\n"
+	var objStmLZW bytes.Buffer
+	olw := lzw.NewWriter(&objStmLZW, lzw.MSB, 8)
+	_, _ = olw.Write([]byte(objStmHeader + obj3Body))
+	_ = olw.Close()
+	objStmRaw := objStmLZW.Bytes()
+
+	var xpdf bytes.Buffer
+	xpdf.WriteString("%PDF-1.5\n")
+	off1 := xpdf.Len()
+	xpdf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	off2 := xpdf.Len()
+	xpdf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+	off4 := xpdf.Len()
+	fmt.Fprintf(&xpdf, "4 0 obj\n<< /Type /ObjStm /N 1 /First %d /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> /Length %d >>\nstream\n%s\nendstream\nendobj\n", len(objStmHeader), len(objStmRaw), objStmRaw)
+	off5 := xpdf.Len()
+	// XRef stream entries (W [1 4 1]): 0 free, 1->off1, 2->off2, 3->compressed in obj 4 idx 0, 4->off4, 5->off5
+	var xrRaw [6 * 6]byte
+	putXR := func(idx int, typ byte, f2 uint32, f3 byte) {
+		base := idx * 6
+		xrRaw[base] = typ
+		binary.BigEndian.PutUint32(xrRaw[base+1:base+5], f2)
+		xrRaw[base+5] = f3
+	}
+	putXR(0, 0, 0, 255)
+	putXR(1, 1, uint32(off1), 0)
+	putXR(2, 1, uint32(off2), 0)
+	putXR(3, 2, 4, 0) // object 3 in ObjStm 4 at index 0
+	putXR(4, 1, uint32(off4), 0)
+	putXR(5, 1, uint32(off5), 0)
+	fmt.Fprintf(&xpdf, "5 0 obj\n<< /Type /XRef /Size 6 /Root 1 0 R /W [1 4 1] /Length %d >>\nstream\n", len(xrRaw))
+	xpdf.Write(xrRaw[:])
+	fmt.Fprintf(&xpdf, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", off5)
+
+	objStmDoc, err := Open(xpdf.Bytes(), Limits{})
+	if err != nil {
+		t.Fatalf("Open(LZW ObjStm PDF): %v", err)
+	}
+	wPt, hPt, ok, err := objStmDoc.PageSize(1)
+	if err != nil || !ok || wPt != 200 || hPt != 150 {
+		t.Fatalf("LZW ObjStm PageSize(1) = (%v, %v, %v, %v), want (200, 150, true, nil)", wPt, hPt, ok, err)
+	}
+
+	// 3 & 4: "% /LZW" comment and PostScript XObject on an image-only Flate page
+	// must neither switch readers nor replace empty text runs with an error.
+	flateImgPS := deflateForTest(t, []byte("q /Im1 Do /Ps1 Do Q"))
+	commentAndPSPDF := pdfFile("1.4\n% /LZW comment only", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R /Ps1 5 0 R >> >> /Contents 6 0 R >>",
+		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
+		"<< /Type /XObject /Subtype /PS /Length 2 >>\nstream\n{}\nendstream",
+		fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(flateImgPS), flateImgPS),
+	)
+	psDoc, err := Open(commentAndPSPDF, Limits{})
+	if err != nil {
+		t.Fatalf("Open(commentAndPSPDF): %v", err)
+	}
+	if imgs := psDoc.PageImages(1); imgs != 1 {
+		t.Fatalf("commentAndPSPDF PageImages(1) = %d, want 1", imgs)
+	}
+	if emptyRuns, rerr := psDoc.PageTextRuns(1); rerr != nil || len(emptyRuns) != 0 {
+		t.Fatalf("commentAndPSPDF PageTextRuns(1) = (%v, %v), want (empty, nil)", emptyRuns, rerr)
+	}
+
+	// 5: MaxFormDepth enforced identically on Flate and LZW nested Form XObjects.
+	buildNestedFormPDF := func(useLZW bool) []byte {
+		encode := func(s string) string {
+			if useLZW {
+				return lzwCompress(s)
+			}
+			comp := deflateForTest(t, []byte(s))
+			return fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(comp), comp)
+		}
+		return pdfFile("1.4", "",
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 7 0 R >>",
+			"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
+			"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm2 6 0 R >> >> "+strings.TrimPrefix(encode("q /Fm2 Do Q"), "<< "),
+			"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R >> >> "+strings.TrimPrefix(encode("q /Im1 Do Q"), "<< "),
+			encode("q /Fm1 Do Q"),
+		)
+	}
+	flateForms := buildNestedFormPDF(false)
+	lzwForms := buildNestedFormPDF(true)
+
+	for _, tc := range []struct {
+		maxDepth int
+		wantImgs int
+	}{
+		{1, 0},
+		{2, 1},
+	} {
+		fDoc, err := Open(flateForms, Limits{MaxFormDepth: tc.maxDepth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lDoc, err := Open(lzwForms, Limits{MaxFormDepth: tc.maxDepth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fGot := fDoc.PageImages(1)
+		lGot := lDoc.PageImages(1)
+		if fGot != tc.wantImgs || lGot != tc.wantImgs {
+			t.Fatalf("MaxFormDepth=%d: Flate=%d LZW=%d, want %d", tc.maxDepth, fGot, lGot, tc.wantImgs)
+		}
+	}
+}
+
 func TestPDFHiddenObjectReferenceRejected(t *testing.T) {
 	spoofObj := "4 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj"
 	for _, tc := range []struct {

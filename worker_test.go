@@ -534,6 +534,46 @@ func TestCustomWorkerFactorySupportsLZWAndEnforcesLZWBudget(t *testing.T) {
 			}
 		})
 	}
+
+	// Image-only Flate page with a "% /LZW" comment and a PostScript XObject
+	// must preserve PageImageCount(1) == 1 in local TextMode.
+	var flatePS bytes.Buffer
+	fzw := zlib.NewWriter(&flatePS)
+	_, _ = fzw.Write([]byte("q /Im1 Do /Ps1 Do Q"))
+	_ = fzw.Close()
+	flatePSBytes := flatePS.Bytes()
+	var psBuf bytes.Buffer
+	psBuf.WriteString("%PDF-1.4\n% /LZW comment\n")
+	psObjs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R /Ps1 5 0 R >> >> /Contents 6 0 R >>",
+		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
+		"<< /Type /XObject /Subtype /PS /Length 2 >>\nstream\n{}\nendstream",
+		fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(flatePSBytes), flatePSBytes),
+	}
+	psOffs := make([]int, len(psObjs))
+	for i, obj := range psObjs {
+		psOffs[i] = psBuf.Len()
+		fmt.Fprintf(&psBuf, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	psXref := psBuf.Len()
+	fmt.Fprintf(&psBuf, "xref\n0 %d\n0000000000 65535 f \n", len(psObjs)+1)
+	for _, off := range psOffs {
+		fmt.Fprintf(&psBuf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&psBuf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(psObjs)+1, psXref)
+
+	mPS := NewWithConfig(Config{Cols: 80, Rows: 24})
+	defer mPS.Close()
+	msgPS := mPS.SetPDFData("flate-ps.pdf", psBuf.Bytes())()
+	mPS, _ = mPS.Update(msgPS)
+	if mPS.Err() != nil {
+		t.Fatalf("SetPDFData(flate-ps.pdf): %v", mPS.Err())
+	}
+	if gotImgs := mPS.PageImageCount(1); gotImgs != 1 {
+		t.Fatalf("flate-ps.pdf PageImageCount(1) = %d, want 1", gotImgs)
+	}
 }
 
 type closeTrackingStubRenderer struct {

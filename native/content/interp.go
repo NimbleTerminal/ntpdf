@@ -109,6 +109,8 @@ type interpreter struct {
 	onMetadataRun     func(fontName string, fontSize, x, y, w float64, unicode string) error
 	metadataImages    int
 	maxMetadataImages int
+	hasMaxFormDepth   bool
+	maxFormDepth      int
 	activeForms       map[int]bool
 	xobjectStack      []string
 	fontCache         map[string]*font.Font
@@ -315,6 +317,20 @@ func StreamPageMetadata(
 	maxImages int,
 	onRun func(fontName string, fontSize, x, y, w float64, unicode string) error,
 ) (int, error) {
+	return StreamPageMetadataWithFormDepth(ctx, d, pageNum, profile, maxImages, -1, onRun)
+}
+
+// StreamPageMetadataWithFormDepth behaves like StreamPageMetadata, additionally
+// skipping nested Form XObjects deeper than maxFormDepth when maxFormDepth >= 0.
+func StreamPageMetadataWithFormDepth(
+	ctx context.Context,
+	d *doc.Document,
+	pageNum int,
+	profile native.Profile,
+	maxImages int,
+	maxFormDepth int,
+	onRun func(fontName string, fontSize, x, y, w float64, unicode string) error,
+) (int, error) {
 	if d == nil {
 		return 0, errors.New("native/content: nil doc.Document")
 	}
@@ -369,6 +385,8 @@ func StreamPageMetadata(
 		streamMetadata:    true,
 		onMetadataRun:     onRun,
 		maxMetadataImages: maxImages,
+		hasMaxFormDepth:   maxFormDepth >= 0,
+		maxFormDepth:      maxFormDepth,
 		activeForms:       make(map[int]bool),
 		fontCache:         make(map[string]*font.Font),
 	}
@@ -1430,6 +1448,9 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 	subtype := st.Dict.NameValue("Subtype")
 	switch subtype {
 	case "Form":
+		if it.hasMaxFormDepth && depth+1 > it.maxFormDepth {
+			return nil, nil
+		}
 		if err := it.requireFeature(native.FeatureFormXObject); err != nil {
 			return nil, err
 		}
@@ -1539,6 +1560,9 @@ func (it *interpreter) invokeXObject(name string, resources cos.Dict, parentGS g
 		return []displaylist.Item{*imgItem}, nil
 
 	default:
+		if it.metadataOnly {
+			return nil, nil
+		}
 		return nil, native.Decline(fmt.Sprintf("XObject subtype %q", subtype), native.FeatureUnknownOperator)
 	}
 }

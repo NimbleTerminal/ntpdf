@@ -258,6 +258,73 @@ func TestLZWReaderPeriodicCancellationAndPreservesUnderlyingIOError(t *testing.T
 	if string(got) != "AB" {
 		t.Fatalf("expected decoded prefix 'AB' before error, got %q", got)
 	}
+
+	// 3. Preserve non-EOF source error even when returned alongside complete
+	//    encoded output + EOD (257), so upstream checksum failures are never lost.
+	completeHello := packMSB9([]int{256, 'H', 'e', 'l', 'l', 'o', 257})
+	lrCompleteErr, err := filter.NewLZWReader(&partialErrorReader{data: completeHello, err: sentinel}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotComplete, err := io.ReadAll(lrCompleteErr)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel error on complete LZW stream, got %v (decoded=%q)", err, gotComplete)
+	}
+	if string(gotComplete) != "Hello" {
+		t.Fatalf("expected decoded 'Hello' alongside sentinel error, got %q", gotComplete)
+	}
+}
+
+func TestPredictorHonorsRemainingInflationBudgetBeforeAllocatingOutput(t *testing.T) {
+	ctx := context.Background()
+	prof := native.StrictProfile()
+	prof.Budget.MaxStreamBytes = 4 << 20 // 4 MiB per stream
+	prof.Budget.MaxInflatedBytes = 24    // 24 bytes total across document
+
+	// Pre-charge 16 bytes so only 8 bytes remain in tracker.
+	tr := filter.NewTracker(prof.Budget)
+	if _, err := filter.DecodePipeline(ctx, make([]byte, 16), nil, prof, tr); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2 rows of 4 bytes with PNG None tag (0): 10 raw bytes -> 8 output bytes (exact fit!).
+	var okPNG bytes.Buffer
+	okPNG.Write([]byte{0, 1, 2, 3, 4, 0, 5, 6, 7, 8})
+	var okZ bytes.Buffer
+	zw := zlib.NewWriter(&okZ)
+	_, _ = zw.Write(okPNG.Bytes())
+	_ = zw.Close()
+
+	out, err := filter.DecodePipeline(ctx, okZ.Bytes(), []filter.Step{{
+		Name:   "FlateDecode",
+		Params: filter.Params{Predictor: 12, Columns: 4, Colors: 1, BitsPerComponent: 8},
+	}}, prof, tr)
+	if err != nil {
+		t.Fatalf("expected 8-byte PNG-predicted output to fit remaining 8-byte budget: %v", err)
+	}
+	if len(out) != 8 || tr.InflatedBytes() != 24 {
+		t.Fatalf("len(out)=%d inflated=%d, want 8 and 24", len(out), tr.InflatedBytes())
+	}
+
+	// Now build a 512 KiB PNG-predicted Flate bomb under a fresh tracker with 8 bytes remaining:
+	// must abort immediately at ~11 raw bytes without inflating 512 KiB.
+	var bigPNG bytes.Buffer
+	for i := 0; i < 100_000; i++ {
+		bigPNG.Write([]byte{0, 1, 2, 3, 4})
+	}
+	var bigZ bytes.Buffer
+	bzw := zlib.NewWriter(&bigZ)
+	_, _ = bzw.Write(bigPNG.Bytes())
+	_ = bzw.Close()
+
+	tr2 := filter.NewTracker(prof.Budget)
+	_, _ = filter.DecodePipeline(ctx, make([]byte, 16), nil, prof, tr2) // 8 bytes remaining
+	if _, err := filter.DecodePipeline(ctx, bigZ.Bytes(), []filter.Step{{
+		Name:   "FlateDecode",
+		Params: filter.Params{Predictor: 12, Columns: 4, Colors: 1, BitsPerComponent: 8},
+	}}, prof, tr2); !errors.Is(err, filter.ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded on PNG-predicted bomb, got %v", err)
+	}
 }
 
 func FuzzLosslessFilters(f *testing.F) {
