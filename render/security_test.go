@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"nimbleterminal.dev/ntmediabox"
 	"nimbleterminal.dev/ntpdf"
@@ -613,6 +614,14 @@ func TestValidateAndCountPagesHonorsCancelledContext(t *testing.T) {
 	pdfBytes := buildSharedPageTextBombPDF(1, 4)
 	if _, err := render.ValidateAndCountPages(ctx, pdfBytes, native.StrictProfile()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from ValidateAndCountPages, got %v", err)
+	}
+
+	// Non-nil context.Background() must still apply prof.Budget.Timeout so the
+	// earlier deadline wins.
+	tightProf := native.StrictProfile()
+	tightProf.Budget.Timeout = time.Nanosecond
+	if _, err := render.ValidateAndCountPages(context.Background(), pdfBytes, tightProf); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded from 1ns profile timeout with context.Background(), got %v", err)
 	}
 }
 

@@ -488,6 +488,15 @@ func ValidateAndCountPages(ctx context.Context, data []byte, prof native.Profile
 }
 
 func openValidatedForWorker(ctx context.Context, name string, data []byte, prof native.Profile) (Renderer, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	budget := prof.Budget.Effective()
+	if budget.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget.Timeout)
+		defer cancel()
+	}
 	nr, err := openWithContext(ctx, name, data, prof)
 	if err != nil {
 		return nil, 0, err

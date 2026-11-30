@@ -10,6 +10,7 @@ import (
 	"encoding/ascii85"
 	"errors"
 	"io"
+	"math"
 	"runtime"
 	"testing"
 	"time"
@@ -404,7 +405,11 @@ func FuzzLosslessFilters(f *testing.F) {
 
 func TestCCITTRowsOverflowAndBudgetErrorsPreserved(t *testing.T) {
 	prof := native.DefaultProfile()
-	for _, badRows := range []int{-1, 1_000_001, 1 << 55, 1 << 56} {
+	for _, badRows64 := range []int64{-1, 1_000_001, 1<<30 + 1, 1 << 55, 1 << 56} {
+		if badRows64 > int64(math.MaxInt) {
+			continue
+		}
+		badRows := int(badRows64)
 		_, err := filter.DecodePipeline(context.Background(), []byte{0xff, 0xff}, []filter.Step{{
 			Name:   "CCITTFaxDecode",
 			Params: filter.Params{K: -1, Columns: 2048, HasColumns: true, Rows: badRows},

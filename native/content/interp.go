@@ -305,12 +305,13 @@ func InterpretPageMetadata(ctx context.Context, d *doc.Document, pageNum int, pr
 	return out, nil
 }
 
-// TextGlyph describes a Unicode glyph and its displacement in page space.
+// TextGlyph describes a Unicode glyph, its baseline writing unit vector Dir,
+// and its displacement Advance in page space.
 type TextGlyph struct {
-	Font            string
-	FontSize        float64
-	Text            string
-	Origin, Advance displaylist.Point
+	Font                 string
+	FontSize             float64
+	Text                 string
+	Origin, Advance, Dir displaylist.Point
 }
 
 // Width returns the glyph advance magnitude in page space used by positioned

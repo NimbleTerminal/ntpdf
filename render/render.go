@@ -131,12 +131,13 @@ func openWithContext(ctx context.Context, name string, data []byte, profile nati
 
 	if ctx == nil {
 		ctx = context.Background()
-		if budget.Timeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, budget.Timeout)
-			defer cancel()
-		}
-	} else if err := ctx.Err(); err != nil {
+	}
+	if budget.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget.Timeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 

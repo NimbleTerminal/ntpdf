@@ -366,6 +366,7 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 	startTM := gs.text.tm
 
 	if it.streamMetadata {
+		m := gs.ctm.Mul(startTM)
 		effSizePt := math.Hypot(gs.ctm[0], gs.ctm[1]) * math.Hypot(startTM[0], startTM[1]) * math.Abs(tfs)
 		if effSizePt == 0 {
 			effSizePt = math.Abs(tfs)
@@ -373,6 +374,31 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 		em := max(1.0, effSizePt)
 		fontName := fn.Ref.BaseFont
 		hidden := it.ocHiddenDepth > 0
+
+		var runDir displaylist.Point
+		if fn.Vertical {
+			sy := -1.0
+			if tfs < 0 {
+				sy = 1.0
+			}
+			dx, dy := m[2]*sy, m[3]*sy
+			if norm := math.Hypot(dx, dy); norm > 0 {
+				runDir = displaylist.Point{X: dx / norm, Y: dy / norm}
+			} else {
+				runDir = displaylist.Point{X: 0, Y: -1}
+			}
+		} else {
+			sx := 1.0
+			if tfs*th < 0 {
+				sx = -1.0
+			}
+			dx, dy := m[0]*sx, m[1]*sx
+			if norm := math.Hypot(dx, dy); norm > 0 {
+				runDir = displaylist.Point{X: dx / norm, Y: dy / norm}
+			} else {
+				runDir = displaylist.Point{X: 1, Y: 0}
+			}
+		}
 
 		for _, seg := range segs {
 			if it.ctx != nil {
@@ -415,6 +441,7 @@ func (it *interpreter) showTextRun(segs []tjSegment, gs *graphicsState, span dis
 				glyph := TextGlyph{
 					Font: fontName, FontSize: em, Text: dg.Unicode, Origin: pageBefore,
 					Advance: displaylist.Point{X: pageAfter.X - pageBefore.X, Y: pageAfter.Y - pageBefore.Y},
+					Dir:     runDir,
 				}
 				if err := it.onMetadataRun(glyph); err != nil {
 					return err

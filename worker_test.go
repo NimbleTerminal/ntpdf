@@ -7,6 +7,10 @@ import (
 	"compress/lzw"
 	"compress/zlib"
 	"context"
+	"crypto/md5"
+	"crypto/rc4"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -786,5 +790,265 @@ func TestDefaultServeWorkerEnforcesStreamAndXRefBoundariesAndPreservesLazyDeclin
 	}
 	if w, h, ok := m.PagePointSize(1); !ok || w != 200 || h != 150 {
 		t.Fatalf("sym-lzw PagePointSize(1) = (%v, %v, %v), want (200, 150, true)", w, h, ok)
+	}
+}
+
+func buildRC4CompressedTestPDF(t *testing.T, contentPlain string) []byte {
+	t.Helper()
+	padBytes := [32]byte{
+		0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41,
+		0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+		0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80,
+		0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
+	}
+	id0 := []byte("0123456789abcdef")
+	perms := int32(-4)
+
+	sum := md5.Sum(padBytes[:])
+	for i := 0; i < 50; i++ {
+		sum = md5.Sum(sum[:])
+	}
+	oHash := padBytes
+	c0, _ := rc4.NewCipher(sum[:])
+	c0.XORKeyStream(oHash[:], oHash[:])
+	var xk [16]byte
+	for step := 1; step <= 19; step++ {
+		for j := 0; j < 16; j++ {
+			xk[j] = sum[j] ^ byte(step)
+		}
+		cs, _ := rc4.NewCipher(xk[:])
+		cs.XORKeyStream(oHash[:], oHash[:])
+	}
+
+	kh := md5.New()
+	kh.Write(padBytes[:])
+	kh.Write(oHash[:])
+	var pBuf [4]byte
+	binary.LittleEndian.PutUint32(pBuf[:], uint32(perms))
+	kh.Write(pBuf[:])
+	kh.Write(id0)
+	var ek [16]byte
+	copy(ek[:], kh.Sum(nil))
+	for i := 0; i < 50; i++ {
+		ek = md5.Sum(ek[:])
+	}
+
+	uh := md5.New()
+	uh.Write(padBytes[:])
+	uh.Write(id0)
+	var uBlock [16]byte
+	copy(uBlock[:], uh.Sum(nil))
+	cu, _ := rc4.NewCipher(ek[:])
+	cu.XORKeyStream(uBlock[:], uBlock[:])
+	for step := 1; step <= 19; step++ {
+		for j := 0; j < 16; j++ {
+			xk[j] = ek[j] ^ byte(step)
+		}
+		cs, _ := rc4.NewCipher(xk[:])
+		cs.XORKeyStream(uBlock[:], uBlock[:])
+	}
+	var uHash [32]byte
+	copy(uHash[:16], uBlock[:])
+
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	_, _ = zw.Write([]byte(contentPlain))
+	_ = zw.Close()
+	comp := zbuf.Bytes()
+
+	// Encrypt object 4 generation 0 stream bytes with RC4(MD5(ek || objLE3 || genLE2)).
+	oh := md5.New()
+	oh.Write(ek[:])
+	oh.Write([]byte{4, 0, 0, 0, 0})
+	objKey := oh.Sum(nil)
+	encComp := make([]byte, len(comp))
+	co, _ := rc4.NewCipher(objKey)
+	co.XORKeyStream(encComp, comp)
+
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(encComp), encComp),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Filter /Standard /V 2 /R 3 /Length 128 /P %d /O <%s> /U <%s> >>",
+			perms, hex.EncodeToString(oHash[:]), hex.EncodeToString(uHash[:])),
+	}
+
+	var pdfBuf bytes.Buffer
+	pdfBuf.WriteString("%PDF-1.4\n")
+	offs := make([]int, len(objs))
+	for i, body := range objs {
+		offs[i] = pdfBuf.Len()
+		fmt.Fprintf(&pdfBuf, "%d 0 obj\n%s\nendobj\n", i+1, body)
+	}
+	xr := pdfBuf.Len()
+	fmt.Fprintf(&pdfBuf, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for _, off := range offs {
+		fmt.Fprintf(&pdfBuf, "%010d 00000 n \n", off)
+	}
+	idHex := hex.EncodeToString(id0)
+	fmt.Fprintf(&pdfBuf, "trailer\n<< /Size %d /Root 1 0 R /Encrypt 6 0 R /ID [<%s> <%s>] >>\nstartxref\n%d\n%%%%EOF\n",
+		len(objs)+1, idHex, idHex, xr)
+	return pdfBuf.Bytes()
+}
+
+func TestWorkerEncryptedCompressedIndirectStreamEntriesAndGroup3Fax(t *testing.T) {
+	newPipeWorker := func(lim Limits, customFactory RendererFactory) RendererFactory {
+		return WorkerRendererFactory(WorkerConfig{
+			Limits: lim,
+			Start: func(cfg WorkerConfig) (io.ReadWriteCloser, func() error, error) {
+				a, b := net.Pipe()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					defer b.Close()
+					if customFactory == nil {
+						_ = ServeWorker(b, cfg.Limits)
+					} else {
+						_ = ServeWorkerWithFactory(b, cfg.Limits, customFactory)
+					}
+				}()
+				return a, func() error {
+					_ = a.Close()
+					<-done
+					return nil
+				}, nil
+			},
+		})
+	}
+
+	// 1. Default ServeWorker and explicit DefaultRendererFactory open a 1-page
+	//    empty-password RC4 document with /FlateDecode content stream, render it,
+	//    and enforce MaxStreamBytes on the decrypted inflated bytes.
+	rc4Flate := buildRC4CompressedTestPDF(t, "BT /F1 12 Tf 20 50 Td (Encrypted Flate!) Tj ET")
+	for _, mode := range []struct {
+		name    string
+		factory RendererFactory
+	}{
+		{"default-worker", nil},
+		{"explicit-default-factory", DefaultRendererFactory()},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			wf := newPipeWorker(Limits{}, mode.factory)
+			m := NewWithConfig(Config{Cols: 80, Rows: 24, DefaultMode: TextMode, RendererFactory: wf})
+			defer m.Close()
+			msg := m.SetPDFData("rc4-flate.pdf", rc4Flate)()
+			m, _ = m.Update(msg)
+			if m.Err() != nil {
+				t.Fatalf("SetPDFData(rc4-flate.pdf): %v", m.Err())
+			}
+			if tv := m.TextView(80, 24); !strings.Contains(tv, "Encrypted Flate!") {
+				t.Fatalf("TextView missing decrypted text:\n%s", tv)
+			}
+			r, err := wf("rc4-flate.pdf", rc4Flate)
+			if err != nil {
+				t.Fatalf("worker open rc4-flate.pdf: %v", err)
+			}
+			defer r.Close()
+			if _, err := r.RenderPage(1, 72); err != nil {
+				t.Fatalf("worker RenderPage rc4-flate.pdf: %v", err)
+			}
+		})
+	}
+	if _, err := newPipeWorker(Limits{MaxStreamBytes: 16}, nil)("rc4-flate.pdf", rc4Flate); err == nil {
+		t.Fatal("worker accepted encrypted Flate stream exceeding MaxStreamBytes=16")
+	}
+	for _, fixture := range []string{"07-crypt-rc4-empty.pdf", "08-crypt-aes128-empty.pdf", "09-crypt-aes256-empty.pdf"} {
+		raw, err := os.ReadFile(filepath.Join("conformance", "testdata", "micro", fixture))
+		if err != nil {
+			t.Fatalf("read %s: %v", fixture, err)
+		}
+		r, err := newPipeWorker(Limits{}, nil)(fixture, raw)
+		if err != nil {
+			t.Fatalf("default ServeWorker rejected %s: %v", fixture, err)
+		}
+		_, rerr := r.RenderPage(1, 72)
+		_ = r.Close()
+		if rerr != nil {
+			t.Fatalf("RenderPage(%s): %v", fixture, rerr)
+		}
+	}
+
+	// 2. Indirect /Filter -> /FlateDecode, indirect /DecodeParms, and indirect /F -> null
+	//    open in default ServeWorker, while indirect /F -> (external.bin) is rejected.
+	var zInd bytes.Buffer
+	zw := zlib.NewWriter(&zInd)
+	_, _ = zw.Write([]byte("BT /F1 12 Tf 15 40 Td (Indirect Filter) Tj ET"))
+	_ = zw.Close()
+	buildIndirectStreamPDF := func(fTarget string) []byte {
+		objs := []string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+			fmt.Sprintf("<< /Filter 6 0 R /DecodeParms 7 0 R /F 8 0 R /Length %d >>\nstream\n%s\nendstream", zInd.Len(), zInd.Bytes()),
+			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+			"/FlateDecode",
+			"<< /Predictor 1 >>",
+			fTarget,
+		}
+		var b bytes.Buffer
+		b.WriteString("%PDF-1.4\n")
+		offs := make([]int, len(objs))
+		for i, o := range objs {
+			offs[i] = b.Len()
+			fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
+		}
+		xr := b.Len()
+		fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+		for _, off := range offs {
+			fmt.Fprintf(&b, "%010d 00000 n \n", off)
+		}
+		fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xr)
+		return b.Bytes()
+	}
+	rInd, err := newPipeWorker(Limits{}, nil)("indirect-filter.pdf", buildIndirectStreamPDF("null"))
+	if err != nil {
+		t.Fatalf("default ServeWorker rejected indirect /Filter + null /F: %v", err)
+	}
+	_, err = rInd.RenderPage(1, 72)
+	_ = rInd.Close()
+	if err != nil {
+		t.Fatalf("RenderPage(indirect-filter.pdf): %v", err)
+	}
+	if _, err := newPipeWorker(Limits{}, nil)("ext-f.pdf", buildIndirectStreamPDF("(external.bin)")); err == nil {
+		t.Fatal("default ServeWorker accepted indirect non-null /F external stream")
+	}
+
+	// 3. 8x1 Group 3 fax image (/K 0, /EndOfLine false, 0x98 white row) opens and
+	//    renders the expected white row onto a black backdrop in default ServeWorker.
+	g3Objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 8] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+		"<< /Length 49 >>\nstream\n0 0 0 rg 0 0 8 8 re f q 8 0 0 8 0 0 cm /Im1 Do Q\n\nendstream",
+		"<< /Type /XObject /Subtype /Image /Width 8 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EndOfLine false /Columns 8 /Rows 1 >> /Length 1 >>\nstream\n\x98\nendstream",
+	}
+	var g3Buf bytes.Buffer
+	g3Buf.WriteString("%PDF-1.4\n")
+	g3Offs := make([]int, len(g3Objs))
+	for i, o := range g3Objs {
+		g3Offs[i] = g3Buf.Len()
+		fmt.Fprintf(&g3Buf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	g3XR := g3Buf.Len()
+	fmt.Fprintf(&g3Buf, "xref\n0 %d\n0000000000 65535 f \n", len(g3Objs)+1)
+	for _, off := range g3Offs {
+		fmt.Fprintf(&g3Buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&g3Buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(g3Objs)+1, g3XR)
+
+	rG3, err := newPipeWorker(Limits{}, nil)("g3-no-eol.pdf", g3Buf.Bytes())
+	if err != nil {
+		t.Fatalf("default ServeWorker rejected 8x1 K=0 EndOfLine=false CCITT PDF: %v", err)
+	}
+	imgG3, err := rG3.RenderPage(1, 72)
+	_ = rG3.Close()
+	if err != nil {
+		t.Fatalf("RenderPage(g3-no-eol.pdf): %v", err)
+	}
+	r, g, b, _ := imgG3.At(4, 4).RGBA()
+	if r>>8 < 250 || g>>8 < 250 || b>>8 < 250 {
+		t.Fatalf("expected rendered 8x1 CCITT white row pixel at (4,4), got RGB=(%d,%d,%d)", r>>8, g>>8, b>>8)
 	}
 }

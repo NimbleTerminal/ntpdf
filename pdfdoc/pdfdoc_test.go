@@ -5,8 +5,11 @@ import (
 	"compress/lzw"
 	"compress/zlib"
 	"context"
+	"crypto/md5"
+	"crypto/rc4"
 	"encoding/ascii85"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1489,5 +1492,198 @@ func TestPDFDuplicateDictionaryKeys(t *testing.T) {
 		if err := checkPDFStreams(data, Limits{}); err == nil || !strings.Contains(err.Error(), "ambiguous duplicate PDF dictionary key") {
 			t.Fatalf("expected ambiguous duplicate PDF dictionary key error for %q, got %v", badDict, err)
 		}
+	}
+}
+
+func TestEncryptedFlateIndirectStreamEntriesGroup3NoEOLAndNegativeTc(t *testing.T) {
+	// 1. Empty-password RC4 document with /FlateDecode content stream passes
+	//    ValidateStreams and Open, while still enforcing MaxStreamBytes.
+	pad := [32]byte{
+		0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41,
+		0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+		0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80,
+		0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
+	}
+	id0 := []byte("fedcba9876543210")
+	perms := int32(-4)
+	sum := md5.Sum(pad[:])
+	for i := 0; i < 50; i++ {
+		sum = md5.Sum(sum[:])
+	}
+	oHash := pad
+	c0, _ := rc4.NewCipher(sum[:])
+	c0.XORKeyStream(oHash[:], oHash[:])
+	var xk [16]byte
+	for step := 1; step <= 19; step++ {
+		for j := 0; j < 16; j++ {
+			xk[j] = sum[j] ^ byte(step)
+		}
+		cs, _ := rc4.NewCipher(xk[:])
+		cs.XORKeyStream(oHash[:], oHash[:])
+	}
+	kh := md5.New()
+	kh.Write(pad[:])
+	kh.Write(oHash[:])
+	var pBuf [4]byte
+	binary.LittleEndian.PutUint32(pBuf[:], uint32(perms))
+	kh.Write(pBuf[:])
+	kh.Write(id0)
+	var ek [16]byte
+	copy(ek[:], kh.Sum(nil))
+	for i := 0; i < 50; i++ {
+		ek = md5.Sum(ek[:])
+	}
+	uh := md5.New()
+	uh.Write(pad[:])
+	uh.Write(id0)
+	var uBlock [16]byte
+	copy(uBlock[:], uh.Sum(nil))
+	cu, _ := rc4.NewCipher(ek[:])
+	cu.XORKeyStream(uBlock[:], uBlock[:])
+	for step := 1; step <= 19; step++ {
+		for j := 0; j < 16; j++ {
+			xk[j] = ek[j] ^ byte(step)
+		}
+		cs, _ := rc4.NewCipher(xk[:])
+		cs.XORKeyStream(uBlock[:], uBlock[:])
+	}
+	var uHash [32]byte
+	copy(uHash[:16], uBlock[:])
+
+	comp := deflateForTest(t, []byte("BT /F1 12 Tf 20 60 Td (RC4 Flate OK) Tj ET"))
+	oh := md5.New()
+	oh.Write(ek[:])
+	oh.Write([]byte{4, 0, 0, 0, 0})
+	encComp := make([]byte, len(comp))
+	co, _ := rc4.NewCipher(oh.Sum(nil))
+	co.XORKeyStream(encComp, comp)
+
+	idHex := hex.EncodeToString(id0)
+	rc4PDF := pdfFile("1.4",
+		fmt.Sprintf("/Encrypt 6 0 R /ID [<%s> <%s>]", idHex, idHex),
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(encComp), encComp),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Filter /Standard /V 2 /R 3 /Length 128 /P %d /O <%s> /U <%s> >>",
+			perms, hex.EncodeToString(oHash[:]), hex.EncodeToString(uHash[:])),
+	)
+	rc4Doc, err := Open(rc4PDF, Limits{})
+	if err != nil {
+		t.Fatalf("Open(rc4PDF): %v", err)
+	}
+	if txt, err := rc4Doc.PageText(1); err != nil || txt != "RC4 Flate OK" {
+		t.Fatalf("rc4Doc.PageText(1) = %q, %v; want %q", txt, err, "RC4 Flate OK")
+	}
+	if err := ValidateStreams(rc4PDF, Limits{MaxStreamBytes: 10}); err == nil {
+		t.Fatal("ValidateStreams accepted RC4 Flate stream exceeding MaxStreamBytes=10")
+	}
+
+	// 2. Indirect /Filter -> /FlateDecode and indirect /F -> null open cleanly;
+	//    indirect /F -> (external.dat) still fails closed as external file stream.
+	indComp := deflateForTest(t, []byte("BT /F1 12 Tf 20 60 Td (Indirect OK) Tj ET"))
+	indPDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter 6 0 R /DecodeParms 7 0 R /F 8 0 R /Length %d >>\nstream\n%s\nendstream", len(indComp), indComp),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		"/FlateDecode",
+		"<< /Predictor 1 >>",
+		"null",
+	)
+	indDoc, err := Open(indPDF, Limits{})
+	if err != nil {
+		t.Fatalf("Open(indPDF) with indirect /Filter and null /F failed: %v", err)
+	}
+	if txt, err := indDoc.PageText(1); err != nil || txt != "Indirect OK" {
+		t.Fatalf("indDoc.PageText(1) = %q, %v; want %q", txt, err, "Indirect OK")
+	}
+	badFPDF := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Filter 5 0 R /F 6 0 R /Length %d >>\nstream\n%s\nendstream", len(indComp), indComp),
+		"/FlateDecode",
+		"(external.dat)",
+	)
+	if _, err := Open(badFPDF, Limits{}); err == nil || !strings.Contains(err.Error(), "external PDF file streams") {
+		t.Fatalf("expected external PDF file streams error for indirect non-null /F, got %v", err)
+	}
+
+	// 3. 8x1 Group 3 CCITT image with /K 0 and /EndOfLine false passes Open.
+	g3NoEOL := pdfFile("1.4", "",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /XObject /Subtype /Image /Width 8 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EndOfLine false /Columns 8 /Rows 1 >> /Length 1 >>\nstream\n\x98\nendstream",
+		"<< /Length 11 >>\nstream\nq /Im1 Do Q\nendstream",
+	)
+	g3Doc, err := Open(g3NoEOL, Limits{})
+	if err != nil {
+		t.Fatalf("Open(g3NoEOL) rejected valid 8x1 K=0 EndOfLine=false CCITT image: %v", err)
+	}
+	if got := g3Doc.PageImages(1); got != 1 {
+		t.Fatalf("g3Doc.PageImages(1) = %d, want 1", got)
+	}
+
+	// 4. Negative character spacing (-3 Tc at 12 pt) keeps horizontal "WiW" on one
+	//    line instead of splitting at narrow 'i', while still splitting genuine
+	//    orientation changes onto a new line.
+	negTcPDF := pagesPDF(
+		"BT /F1 12 Tf -3 Tc 20 100 Td (WiW) Tj ET",
+		"BT /F1 12 Tf -3 Tc 1 0 0 1 20 100 Tm (WiW) Tj 0 Tc 0 1 -1 0 140 40 Tm (Axis) Tj ET",
+	)
+	negDoc, err := Open(negTcPDF, Limits{})
+	if err != nil {
+		t.Fatalf("Open(negTcPDF): %v", err)
+	}
+	got1, err := negDoc.PageText(1)
+	if err != nil || got1 != "WiW" {
+		t.Fatalf("PageText(1) with -3 Tc = %q, %v; want %q", got1, err, "WiW")
+	}
+	got2, err := negDoc.PageText(2)
+	if err != nil || got2 != "WiW\nAxis" {
+		t.Fatalf("PageText(2) with -3 Tc + rotated Axis = %q, %v; want %q", got2, err, "WiW\nAxis")
+	}
+}
+
+func TestCompressedValueFollowsActiveXref(t *testing.T) {
+	b := pdfStreamBudget{
+		until:     time.Now().Add(time.Second),
+		xrefBuilt: true,
+		activeXref: map[int64]pdfSectionEntry{7: {entry: pdfXrefEntry{
+			ref: pdfRef{7, 0}, offset: 20, compressed: true,
+		}}},
+		objStmValues:  make(map[pdfRef]any),
+		objectStreams: make(map[int64][]int64),
+	}
+	// A full rewrite may place an obsolete container after the active one.
+	dict := pdfDict{"N": int64(1), "First": int64(4)}
+	if err := b.objectStream(pdfRef{20, 0}, dict, []byte("7 0 /FlateDecode")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.objectStream(pdfRef{10, 0}, dict, []byte("7 0 /ASCII85Decode")); err != nil {
+		t.Fatal(err)
+	}
+	if value, ok := b.resolve(pdfRef{7, 0}); !ok || value != pdfName("FlateDecode") {
+		t.Fatalf("active compressed filter = %v, resolved = %v", value, ok)
+	}
+}
+
+func TestCCITTPreflightRequiresCompleteRows(t *testing.T) {
+	imageDict := "/Type /XObject /Subtype /Image /Width 8 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns 8 /Rows 2 /EndOfBlock false /EncodedByteAlign true >>"
+	makePDF := func(rows []byte) []byte {
+		return pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 2] /Resources << /XObject << /I 4 0 R >> >> >>",
+			string(budgetStream(imageDict, rows)))
+	}
+	if err := ValidateStreams(makePDF([]byte{0x98, 0x98}), Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateStreams(makePDF([]byte{0x98}), Limits{}); err == nil {
+		t.Fatal("preflight accepted only one of the two declared rows")
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/image/ccitt"
+	"nimbleterminal.dev/ntpdf/native/crypt"
 	"nimbleterminal.dev/ntpdf/native/filter"
 )
 
@@ -30,9 +30,24 @@ var (
 )
 
 type pdfName string
-type pdfString struct{}
+type pdfString struct {
+	raw []byte
+	hex bool
+}
 type pdfRef struct{ id, gen int64 }
 type pdfDict map[string]any
+type pdfStreamObject struct{}
+type pdfObjDef struct {
+	offset int64
+	val    any
+}
+type pdfPendingStream struct {
+	ref    pdfRef
+	offset int64
+	hasObj bool
+	dict   pdfDict
+	raw    []byte
+}
 type pdfSyntax struct {
 	data        []byte
 	pos, tokens int
@@ -70,6 +85,7 @@ func (p *pdfSyntax) value(depth int) (any, error) {
 	p.pos++
 	switch c {
 	case '(':
+		contentStart := p.pos
 		level := 1
 		for p.pos < len(p.data) && level > 0 {
 			c = p.data[p.pos]
@@ -91,7 +107,7 @@ func (p *pdfSyntax) value(depth int) (any, error) {
 		if level != 0 {
 			return nil, io.ErrUnexpectedEOF
 		}
-		return pdfString{}, nil
+		return pdfString{raw: p.data[contentStart : p.pos-1]}, nil
 	case '<':
 		if p.pos < len(p.data) && p.data[p.pos] == '<' {
 			p.pos++
@@ -123,6 +139,7 @@ func (p *pdfSyntax) value(depth int) (any, error) {
 				d[string(key)] = v
 			}
 		}
+		contentStart := p.pos
 		for p.pos < len(p.data) && p.data[p.pos] != '>' {
 			p.pos++
 		}
@@ -130,7 +147,7 @@ func (p *pdfSyntax) value(depth int) (any, error) {
 			return nil, io.ErrUnexpectedEOF
 		}
 		p.pos++
-		return pdfString{}, nil
+		return pdfString{raw: p.data[contentStart : p.pos-1], hex: true}, nil
 	case '[':
 		var a []any
 		for {
@@ -301,17 +318,27 @@ func scanIndirectIntegers(data []byte, limit int) ([][3][]byte, error) {
 }
 
 type pdfStreamBudget struct {
-	objects        map[int64]pdfRef
-	references     []pdfXrefEntry
-	objectStreams  map[int64][]int64
-	current        pdfRef
-	currentOffset  int64
+	objects             map[int64]pdfRef
+	objectDefsByOffset  map[int64]any
+	objectDefs          map[pdfRef][]pdfObjDef
+	pendingStreams      []pdfPendingStream
+	xrefSections        map[int64]*pdfXrefSection
+	activeXref          map[int64]pdfSectionEntry
+	mergedTrailer       pdfDict
+	xrefBuilt           bool
+	objStmValues        map[pdfRef]any
+	references          []pdfXrefEntry
+	objectStreams       map[int64][]int64
+	current             pdfRef
+	currentOffset       int64
 	xrefOffsets         map[int64]bool
 	xrefTargets         []pdfXrefTarget
 	lastStartXref       int
 	lastStartXrefTarget pdfXrefTarget
 	actualIntegers      map[pdfRef]int64
-	usedIntegers   map[pdfRef]bool
+	usedIntegers        map[pdfRef]bool
+	cryptHandler        *crypt.Handler
+	encryptObjID        int
 
 	total, maxStream, maxTotal, maxPixels int64
 	until                                 time.Time
@@ -364,16 +391,55 @@ func checkPDFStreamSyntaxDetailed(data []byte, limits Limits) (bool, error) {
 	if err := b.scan(data, 0); err != nil {
 		return false, err
 	}
+	return b.hasLZW || b.cryptHandler != nil, nil
+}
+
+func (b *pdfStreamBudget) finish(data []byte) error {
 	if bytes.HasPrefix(data, []byte("%PDF-")) {
 		match := pdfFinalXref.FindIndex(data)
 		if match == nil || match[0] != b.lastStartXref {
-			return false, errors.New("PDF final cross-reference is not at a validated boundary")
+			return errors.New("PDF final cross-reference is not at a validated boundary")
+		}
+	}
+	inflated := make([]bool, len(b.pendingStreams))
+	for i, ps := range b.pendingStreams {
+		if pdfHasName(ps.dict["Type"], "XRef") {
+			if err := b.stream(ps, 0); err != nil {
+				return err
+			}
+			inflated[i] = true
+		}
+	}
+	if err := b.checkXrefTargets(); err != nil {
+		return err
+	}
+	b.buildActiveXref()
+	if err := b.initCrypt(); err != nil {
+		return err
+	}
+	for i, ps := range b.pendingStreams {
+		if inflated[i] {
+			continue
+		}
+		if tVal, ok := b.resolve(ps.dict["Type"]); ok && pdfHasName(tVal, "ObjStm") {
+			if err := b.stream(ps, 0); err != nil {
+				return err
+			}
+			inflated[i] = true
 		}
 	}
 	if err := b.checkReferences(); err != nil {
-		return false, err
+		return err
 	}
-	return b.hasLZW, nil
+	for i, ps := range b.pendingStreams {
+		if inflated[i] {
+			continue
+		}
+		if err := b.stream(ps, 0); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *pdfStreamBudget) integer(v any) (int64, bool) {
@@ -389,12 +455,40 @@ func (b *pdfStreamBudget) integer(v any) (int64, bool) {
 	return n, ok
 }
 
+func (b *pdfStreamBudget) resolvedInt(v any) (int64, bool) {
+	rv, ok := b.resolve(v)
+	if !ok {
+		return 0, false
+	}
+	n, isInt := rv.(int64)
+	return n, isInt
+}
+
+func (b *pdfStreamBudget) resolvedBool(v any) (bool, bool) {
+	rv, ok := b.resolve(v)
+	if !ok {
+		return false, false
+	}
+	switch rv {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 	if depth > 8 {
 		return errors.New("PDF object streams nest too deeply")
 	}
 	if b.objects == nil {
 		b.objects = map[int64]pdfRef{}
+		b.objectDefsByOffset = map[int64]any{}
+		b.objectDefs = map[pdfRef][]pdfObjDef{}
+		b.xrefSections = map[int64]*pdfXrefSection{}
+		b.objStmValues = map[pdfRef]any{}
 		b.objectStreams = map[int64][]int64{}
 		b.actualIntegers = map[pdfRef]int64{}
 		b.xrefOffsets = map[int64]bool{}
@@ -405,6 +499,8 @@ func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 	}
 	p := &pdfSyntax{data: data, until: b.until}
 	var previous any
+	var currentObjValue any
+	var lastClassicSection *pdfXrefSection
 	expectValue := false
 	activeObject := false
 	strict := bytes.HasPrefix(data, []byte("%PDF-"))
@@ -419,6 +515,9 @@ func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 			if strict && activeObject {
 				return errors.New("unterminated PDF object")
 			}
+			if depth == 0 {
+				return b.finish(data)
+			}
 			return nil
 		}
 		if err != nil {
@@ -429,12 +528,24 @@ func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 			return errors.New("PDF object has trailing syntax")
 		}
 		if pdfWord(v, "endobj") {
+			if activeObject {
+				b.objectDefsByOffset[b.currentOffset] = currentObjValue
+				b.objectDefs[b.current] = append(b.objectDefs[b.current], pdfObjDef{
+					offset: b.currentOffset,
+					val:    currentObjValue,
+				})
+				currentObjValue = nil
+			}
 			activeObject = false
 		}
 		if expectTrailer {
 			d, ok := v.(pdfDict)
 			if !ok {
 				return errors.New("invalid PDF trailer")
+			}
+			if lastClassicSection != nil {
+				lastClassicSection.trailer = d
+				lastClassicSection = nil
 			}
 			if err := b.xrefPointers(d); err != nil {
 				return err
@@ -460,6 +571,7 @@ func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 			if err := b.recordInteger(b.current, v); err != nil {
 				return err
 			}
+			currentObjValue = v
 			expectValue = false
 		}
 		if keyword, ok := v.(string); ok && keyword == "obj" {
@@ -479,9 +591,11 @@ func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 		if keyword, ok := v.(string); ok && keyword == "xref" {
 			b.xrefOffsets[int64(start)] = true
 			expectTrailer = true
-			if err := p.xref(b); err != nil {
+			sec, err := p.xref(b, int64(start))
+			if err != nil {
 				return err
 			}
+			lastClassicSection = sec
 			previous = nil
 			continue
 		}
@@ -525,19 +639,35 @@ func (b *pdfStreamBudget) scan(data []byte, depth int) error {
 				return err
 			}
 		}
-		if err := b.stream(d, raw, depth); err != nil {
-			return err
+		if activeObject {
+			currentObjValue = pdfStreamObject{}
 		}
+		b.pendingStreams = append(b.pendingStreams, pdfPendingStream{
+			ref:    b.current,
+			offset: b.currentOffset,
+			hasObj: activeObject,
+			dict:   d,
+			raw:    raw,
+		})
 		previous = nil
 	}
 }
 
-func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
-	if !pdfNull(d["F"]) || !pdfNull(d["FFilter"]) || !pdfNull(d["FDecodeParms"]) {
-		return errors.New("external PDF file streams cannot be safely budgeted")
+func (b *pdfStreamBudget) stream(ps pdfPendingStream, _ int) error {
+	d := ps.dict
+	raw := ps.raw
+	for _, extKey := range []string{"F", "FFilter", "FDecodeParms"} {
+		extVal, ok := b.resolve(d[extKey])
+		if !ok || !pdfNull(extVal) {
+			return errors.New("external PDF file streams cannot be safely budgeted")
+		}
+	}
+	fResolved, fok := b.resolve(d["Filter"])
+	if !fok {
+		return errors.New("indirect PDF filters cannot be safely budgeted")
 	}
 	var filters []any
-	switch f := d["Filter"].(type) {
+	switch f := fResolved.(type) {
 	case nil:
 	case string:
 		if f != "null" {
@@ -553,10 +683,77 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 	if len(filters) > 8 {
 		return errors.New("too many PDF stream filters")
 	}
-	params := []any{d["DecodeParms"]}
-	if a, ok := d["DecodeParms"].([]any); ok {
+	dpResolved, dpok := b.resolve(d["DecodeParms"])
+	if !dpok {
+		return errors.New("indirect PDF decode parameters cannot be safely budgeted")
+	}
+	params := []any{dpResolved}
+	if a, ok := dpResolved.([]any); ok {
 		params = a
 	}
+
+	filterNames := make([]pdfName, len(filters))
+	paramDicts := make([]pdfDict, len(filters))
+	for i, f := range filters {
+		fr, ok := b.resolve(f)
+		if !ok {
+			return errors.New("indirect PDF filters cannot be safely budgeted")
+		}
+		name, ok := fr.(pdfName)
+		if !ok {
+			return errors.New("invalid PDF filter")
+		}
+		filterNames[i] = name
+		if i < len(params) {
+			pr, pok := b.resolve(params[i])
+			if !pok {
+				return errors.New("indirect PDF decode parameters cannot be safely budgeted")
+			}
+			if !pdfNull(pr) {
+				pd, isDict := pr.(pdfDict)
+				if !isDict {
+					return errors.New("indirect PDF decode parameters cannot be safely budgeted")
+				}
+				paramDicts[i] = pd
+			}
+		}
+	}
+
+	resolvedType, _ := b.resolve(d["Type"])
+	isXRef := pdfHasName(d["Type"], "XRef")
+	isObjStm := pdfHasName(resolvedType, "ObjStm")
+	isMeta := pdfHasName(resolvedType, "Metadata")
+	hasIdentityCrypt := false
+	if len(filterNames) > 0 && filterNames[0] == "Crypt" {
+		cryptName := pdfName("Identity")
+		if paramDicts[0] != nil {
+			if nv, exists := paramDicts[0]["Name"]; exists {
+				nr, nok := b.resolve(nv)
+				if !nok {
+					return errors.New("invalid PDF Crypt filter Name")
+				}
+				if !pdfNull(nr) {
+					nm, isName := nr.(pdfName)
+					if !isName {
+						return errors.New("invalid PDF Crypt filter Name")
+					}
+					cryptName = nm
+				}
+			}
+		}
+		if cryptName == "Identity" {
+			hasIdentityCrypt = true
+		}
+	}
+
+	if b.cryptHandler != nil && ps.hasObj && !isXRef && int(ps.ref.id) != b.encryptObjID {
+		var derr error
+		raw, derr = b.cryptHandler.DecryptStream(int(ps.ref.id), int(ps.ref.gen), raw, isMeta, hasIdentityCrypt)
+		if derr != nil {
+			return derr
+		}
+	}
+
 	ctx, cancel := context.WithDeadline(context.Background(), b.until)
 	defer cancel()
 	var r io.Reader = &pdfDeadlineReader{r: bytes.NewReader(raw), until: b.until}
@@ -567,35 +764,26 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 		}
 	}()
 	var finalPNGStride int64
-	for i, f := range filters {
-		name, ok := f.(pdfName)
-		if !ok {
-			return errors.New("invalid PDF filter")
-		}
+	for i, name := range filterNames {
 		earlyChange := 1
 		var predMode int64 = 1
 		columns, colors, bits := int64(1), int64(1), int64(8)
 		hasColumns := false
-		var param pdfDict
-		if i < len(params) && !pdfNull(params[i]) {
-			var ok bool
-			param, ok = params[i].(pdfDict)
-			if !ok {
-				return errors.New("indirect PDF decode parameters cannot be safely budgeted")
-			}
+		param := paramDicts[i]
+		if param != nil {
 			if ec, exists := param["EarlyChange"]; exists {
-				n, ok := b.integer(ec)
+				n, ok := b.resolvedInt(ec)
 				if !ok || (n != 0 && n != 1) {
 					return errors.New("invalid PDF LZW EarlyChange")
 				}
 				earlyChange = int(n)
 			}
 			if pred, exists := param["Predictor"]; exists {
-				n, ok := b.integer(pred)
+				n, ok := b.resolvedInt(pred)
 				if !ok || !(n == 1 || n == 2 || n >= 10 && n <= 15) {
 					return errors.New("unsupported PDF predictor")
 				}
-				if n != 1 && (i != len(filters)-1 || pdfHasName(d["Type"], "ObjStm")) {
+				if n != 1 && (i != len(filterNames)-1 || isObjStm) {
 					return errors.New("PDF predictor combination cannot be safely budgeted")
 				}
 				predMode = n
@@ -603,7 +791,7 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			// Predictors do not expand beyond their row buffer plus the decoded bytes.
 			for key, dest := range map[string]*int64{"Columns": &columns, "Colors": &colors, "BitsPerComponent": &bits} {
 				if v, exists := param[key]; exists {
-					n, ok := b.integer(v)
+					n, ok := b.resolvedInt(v)
 					if !ok || n <= 0 || n > b.maxPixels {
 						return errors.New("PDF predictor exceeds limits")
 					}
@@ -635,6 +823,10 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			return errors.New("PDF predictor combination cannot be safely budgeted")
 		}
 		switch name {
+		case "Crypt":
+			if i != 0 || !hasIdentityCrypt {
+				return errors.New("PDF Crypt filter cannot be safely budgeted")
+			}
 		case "FlateDecode", "Fl":
 			z, err := zlib.NewReader(r)
 			if err != nil {
@@ -656,9 +848,9 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 		case "RunLengthDecode", "RL":
 			r = &pdfRunLengthReader{r: r}
 		case "CCITTFaxDecode", "CCF":
-			w, wok := b.integer(d["Width"])
-			h, hok := b.integer(d["Height"])
-			if i != len(filters)-1 || predMode != 1 || !wok || !hok || w <= 0 || h <= 0 || w > b.maxPixels/h {
+			w, wok := b.resolvedInt(d["Width"])
+			h, hok := b.resolvedInt(d["Height"])
+			if i != len(filterNames)-1 || predMode != 1 || !wok || !hok || w <= 0 || h <= 0 || w > b.maxPixels/h {
 				return errors.New("PDF encoded image exceeds pixel limit")
 			}
 			ccittCols := w
@@ -666,18 +858,22 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 				ccittCols = columns
 			}
 			ccittRows := h
-			var ccittK int64
-			var align, blackIs1 bool
+			fax := filter.Params{HasColumns: true}
 			if param != nil {
 				if kv, exists := param["K"]; exists {
-					n, ok := b.integer(kv)
+					k, ok := b.resolvedInt(kv)
 					if !ok {
 						return errors.New("invalid PDF CCITT K")
 					}
-					ccittK = n
+					// Only the sign selects the coding scheme.
+					if k < 0 {
+						fax.K = -1
+					} else if k > 0 {
+						fax.K = 1
+					}
 				}
 				if rv, exists := param["Rows"]; exists {
-					n, ok := b.integer(rv)
+					n, ok := b.resolvedInt(rv)
 					if !ok || n < 0 || n > 1_000_000 {
 						return errors.New("PDF CCITT image exceeds pixel limit")
 					}
@@ -685,22 +881,21 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 						ccittRows = n
 					}
 				}
-				if av, exists := param["EncodedByteAlign"]; exists {
-					switch av {
-					case "true":
-						align = true
-					case "false":
-					default:
-						return errors.New("invalid PDF CCITT EncodedByteAlign")
+				for bkey, dest := range map[string]*bool{"EndOfLine": &fax.EndOfLine, "EncodedByteAlign": &fax.EncodedByteAlign, "EndOfBlock": &fax.EndOfBlock, "BlackIs1": &fax.BlackIs1} {
+					if bv, exists := param[bkey]; exists {
+						value, ok := b.resolvedBool(bv)
+						if !ok {
+							return fmt.Errorf("invalid PDF CCITT %s", bkey)
+						}
+						*dest = value
+						if bkey == "EndOfBlock" {
+							fax.HasEndOfBlock = true
+						}
 					}
 				}
-				if bv, exists := param["BlackIs1"]; exists {
-					switch bv {
-					case "true":
-						blackIs1 = true
-					case "false":
-					default:
-						return errors.New("invalid PDF CCITT BlackIs1")
+				if dv, exists := param["DamagedRowsBeforeError"]; exists {
+					if n, ok := b.resolvedInt(dv); !ok || n < 0 {
+						return errors.New("invalid PDF CCITT DamagedRowsBeforeError")
 					}
 				}
 			}
@@ -711,24 +906,20 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 			if wantBytes > b.maxStream || b.total > b.maxTotal-wantBytes {
 				return errPDFStreamLimit
 			}
-			subFmt := ccitt.Group3
-			if ccittK < 0 {
-				subFmt = ccitt.Group4
+			fax.Columns, fax.Rows = int(ccittCols), int(ccittRows)
+			if err := filter.DecodeCCITTTo(ctx, io.Discard, r, fax, min(b.maxStream, b.maxTotal-b.total), b.maxPixels); err != nil {
+				return err
 			}
-			cr := ccitt.NewReader(r, ccitt.MSB, subFmt, int(ccittCols), int(ccittRows), &ccitt.Options{
-				Align:  align,
-				Invert: blackIs1,
-			})
-			limited := &pdfBudgetReader{r: cr, b: b}
-			_, err := io.Copy(io.Discard, limited)
-			if err != nil && limited.rawN >= wantBytes && !errors.Is(err, errPDFStreamLimit) && !errors.Is(err, errPDFStreamTimeout) && !time.Now().After(b.until) {
-				return nil
+			// Finish the preceding filter even if the image rows ended early.
+			if _, err := io.Copy(io.Discard, r); err != nil {
+				return err
 			}
-			return err
+			b.total += wantBytes
+			return nil
 		case "DCTDecode", "DCT", "JPXDecode", "JBIG2Decode":
-			w, wok := b.integer(d["Width"])
-			h, hok := b.integer(d["Height"])
-			if i != len(filters)-1 || !wok || !hok || w <= 0 || h <= 0 || w > b.maxPixels/h {
+			w, wok := b.resolvedInt(d["Width"])
+			h, hok := b.resolvedInt(d["Height"])
+			if i != len(filterNames)-1 || !wok || !hok || w <= 0 || h <= 0 || w > b.maxPixels/h {
 				return errors.New("PDF encoded image exceeds pixel limit")
 			}
 			br := &pdfBudgetReader{r: r, b: b}
@@ -755,7 +946,7 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 		default:
 			return fmt.Errorf("PDF filter %s cannot be safely budgeted", name)
 		}
-		if i < len(filters)-1 {
+		if i < len(filterNames)-1 {
 			// Bound each intermediate stage independently by MaxStreamBytes so
 			// acceptance never depends on stream order, while charging b.total
 			// only on the final output.
@@ -768,15 +959,15 @@ func (b *pdfStreamBudget) stream(d pdfDict, raw []byte, depth int) error {
 		}
 	}
 	limited := &pdfBudgetReader{r: r, b: b, pngStride: finalPNGStride}
-	if pdfHasName(d["Type"], "ObjStm") || pdfHasName(d["Type"], "XRef") {
+	if isObjStm || isXRef {
 		decoded, err := io.ReadAll(limited)
 		if err != nil {
 			return err
 		}
-		if pdfHasName(d["Type"], "XRef") {
-			return b.xrefStream(d, decoded)
+		if isXRef {
+			return b.xrefStream(ps.offset, d, decoded)
 		}
-		return b.objectStream(d, decoded)
+		return b.objectStream(ps.ref, d, decoded)
 	}
 	_, err := io.Copy(io.Discard, limited)
 	return err
@@ -1033,51 +1224,145 @@ func pdfDictionaryBudget(d pdfDict) error {
 	return nil
 }
 
-func (p *pdfSyntax) xref(b *pdfStreamBudget) error {
+func (s pdfString) decode() ([]byte, error) {
+	if s.hex {
+		out := make([]byte, 0, (len(s.raw)+1)/2)
+		high := -1
+		for i := 0; i < len(s.raw); i++ {
+			c := s.raw[i]
+			if pdfSpace(c) {
+				continue
+			}
+			var nib int
+			switch {
+			case c >= '0' && c <= '9':
+				nib = int(c - '0')
+			case c >= 'A' && c <= 'F':
+				nib = int(c - 'A' + 10)
+			case c >= 'a' && c <= 'f':
+				nib = int(c - 'a' + 10)
+			default:
+				return nil, errors.New("invalid PDF hex string")
+			}
+			if high < 0 {
+				high = nib
+			} else {
+				out = append(out, byte((high<<4)|nib))
+				high = -1
+			}
+		}
+		if high >= 0 {
+			out = append(out, byte(high<<4))
+		}
+		return out, nil
+	}
+	out := make([]byte, 0, len(s.raw))
+	for i := 0; i < len(s.raw); i++ {
+		b := s.raw[i]
+		switch b {
+		case '\r':
+			if i+1 < len(s.raw) && s.raw[i+1] == '\n' {
+				i++
+			}
+			out = append(out, '\n')
+		case '\\':
+			if i+1 >= len(s.raw) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			i++
+			esc := s.raw[i]
+			switch esc {
+			case 'n':
+				out = append(out, '\n')
+			case 'r':
+				out = append(out, '\r')
+			case 't':
+				out = append(out, '\t')
+			case 'b':
+				out = append(out, '\b')
+			case 'f':
+				out = append(out, '\f')
+			case '(', ')', '\\':
+				out = append(out, esc)
+			case '\r':
+				if i+1 < len(s.raw) && s.raw[i+1] == '\n' {
+					i++
+				}
+			case '\n':
+			default:
+				if esc >= '0' && esc <= '7' {
+					val := int(esc - '0')
+					for k := 0; k < 2 && i+1 < len(s.raw); k++ {
+						c := s.raw[i+1]
+						if c < '0' || c > '7' {
+							break
+						}
+						val = (val << 3) | int(c-'0')
+						i++
+					}
+					out = append(out, byte(val))
+				} else {
+					out = append(out, esc)
+				}
+			}
+		default:
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func (p *pdfSyntax) xref(b *pdfStreamBudget, xrefOffset int64) (*pdfXrefSection, error) {
+	sec := &pdfXrefSection{}
 	for {
 		v, err := p.value(0)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if v == "trailer" {
-			return nil
+			b.xrefSections[xrefOffset] = sec
+			return sec, nil
 		}
 		start, ok := v.(int64)
 		if !ok || start < 0 || start > 1<<20 {
-			return errors.New("invalid PDF xref start")
+			return nil, errors.New("invalid PDF xref start")
 		}
 		v, err = p.value(0)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		count, ok := v.(int64)
 		if !ok || count < 0 || count > (1<<20)-start {
-			return errors.New("PDF xref exceeds entry limit")
+			return nil, errors.New("PDF xref exceeds entry limit")
 		}
 		for i := int64(0); i < count; i++ {
 			off, err := p.value(0)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			gen, err := p.value(0)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			state, err := p.value(0)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			offset, ok1 := off.(int64)
 			generation, ok2 := gen.(int64)
 			if !ok1 || !ok2 || offset < 0 || generation < 0 || generation > 65535 {
-				return errors.New("invalid PDF xref entry")
+				return nil, errors.New("invalid PDF xref entry")
 			}
+			ent := pdfXrefEntry{ref: pdfRef{start + i, generation}, offset: offset}
 			if state == "n" {
-				if err := b.addReference(pdfXrefEntry{ref: pdfRef{start + i, generation}, offset: offset}); err != nil {
-					return err
+				if err := b.addReference(ent); err != nil {
+					return nil, err
 				}
-			} else if state != "f" {
-				return errors.New("invalid PDF xref entry")
+				sec.entries = append(sec.entries, pdfSectionEntry{entry: ent})
+			} else if state == "f" {
+				sec.entries = append(sec.entries, pdfSectionEntry{entry: ent, free: true})
+			} else {
+				return nil, errors.New("invalid PDF xref entry")
 			}
 		}
 	}

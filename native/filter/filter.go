@@ -12,6 +12,7 @@
 package filter
 
 import (
+	"bufio"
 	"bytes"
 	"compress/zlib"
 	"context"
@@ -324,7 +325,9 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 		case "RunLengthDecode", "RL":
 			next, err = decodeRunLength(ctx, cur, stepMax, nil)
 		case "CCITTFaxDecode", "CCF":
-			next, err = decodeCCITT(ctx, cur, st.Params, stepMax, profile.Budget.Effective().MaxImagePixels, nil)
+			var decoded bytes.Buffer
+			err = DecodeCCITTTo(ctx, &decoded, bytes.NewReader(cur), st.Params, stepMax, profile.Budget.Effective().MaxImagePixels)
+			next = decoded.Bytes()
 		case "Crypt":
 			if int64(len(cur)) > stepMax {
 				return nil, fmt.Errorf("%w: Crypt stream %d bytes > budget %d", ErrBudgetExceeded, len(cur), stepMax)
@@ -605,49 +608,69 @@ func decodeRunLength(ctx context.Context, src []byte, maxStream int64, tracker *
 	return nil, errors.New("native/filter RunLengthDecode: missing EOD (128) byte")
 }
 
-func decodeCCITT(ctx context.Context, src []byte, rawParms Params, maxStream, maxPixels int64, tracker *Tracker) ([]byte, error) {
-	p := rawParms.Effective()
-	cols := 1728
-	if rawParms.HasColumns && rawParms.Columns > 0 {
-		cols = rawParms.Columns
-	} else if rawParms.Columns > 1 {
-		cols = rawParms.Columns
+// DecodeCCITTTo writes complete packed scanlines, bounded by the decoded byte
+// and pixel limits. Passing io.Discard validates the same rows without storing
+// the image. A positive Rows value requires exactly that many rows of data.
+func DecodeCCITTTo(ctx context.Context, dst io.Writer, src io.Reader, parms Params, maxStream, maxPixels int64) error {
+	p := parms.Effective()
+	if !parms.HasColumns && parms.Columns <= 1 {
+		p.Columns = 1728
 	}
-	if cols <= 0 || cols > 65536 {
-		return nil, fmt.Errorf("native/filter CCITTFaxDecode: invalid /Columns=%d", cols)
+	if p.Columns <= 0 || p.Columns > 65536 || p.Rows < 0 || p.Rows > 1_000_000 {
+		return fmt.Errorf("native/filter CCITTFaxDecode: invalid dimensions %dx%d", p.Columns, p.Rows)
 	}
-	if p.Rows < 0 || p.Rows > 1_000_000 {
-		return nil, fmt.Errorf("native/filter CCITTFaxDecode: invalid /Rows=%d", p.Rows)
+	rowBytes := (p.Columns + 7) / 8
+	limit := min(maxStream/int64(rowBytes), int64(1_000_000))
+	if maxPixels > 0 {
+		limit = min(limit, maxPixels/int64(p.Columns))
 	}
-	if p.Rows > 0 && maxPixels > 0 && int64(cols) > maxPixels/int64(p.Rows) {
-		return nil, fmt.Errorf("%w: CCITTFaxDecode %dx%d exceeds MaxImagePixels=%d", ErrBudgetExceeded, cols, p.Rows, maxPixels)
+	if int64(p.Rows) > limit {
+		return fmt.Errorf("%w: CCITTFaxDecode %dx%d exceeds decode limits", ErrBudgetExceeded, p.Columns, p.Rows)
 	}
-	wantBytes64 := int64(p.Rows) * int64((cols+7)/8)
-	if p.Rows > 0 && wantBytes64 > maxStream {
-		return nil, fmt.Errorf("%w: CCITTFaxDecode %d bytes > budget %d", ErrBudgetExceeded, wantBytes64, maxStream)
+
+	var readRow func([]byte) error
+	if p.K == 0 && !p.EndOfLine {
+		initCCITTTables()
+		br := ccittBitReader{src: bufio.NewReader(src)}
+		readRow = func(row []byte) error { return br.readRow(ctx, row, p) }
+	} else {
+		format := ccitt.Group3
+		if p.K < 0 {
+			format = ccitt.Group4
+		}
+		height := p.Rows
+		if height == 0 {
+			height = ccitt.AutoDetectHeight
+		}
+		fax := ccitt.NewReader(src, ccitt.MSB, format, p.Columns, height, &ccitt.Options{Align: p.EncodedByteAlign, Invert: p.BlackIs1})
+		readRow = func(row []byte) error { _, err := io.ReadFull(fax, row); return err }
 	}
-	subFmt := ccitt.Group3
-	if p.K < 0 {
-		subFmt = ccitt.Group4
-	}
-	height := ccitt.AutoDetectHeight
-	if p.Rows > 0 {
-		height = p.Rows
-	}
-	r := ccitt.NewReader(bytes.NewReader(src), ccitt.MSB, subFmt, cols, height, &ccitt.Options{
-		Align:  p.EncodedByteAlign,
-		Invert: p.BlackIs1,
-	})
-	out, err := readBounded(ctx, r, maxStream, tracker, "CCITTFaxDecode")
-	if err != nil && p.Rows > 0 &&
-		!errors.Is(err, ErrBudgetExceeded) &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded) &&
-		(ctx == nil || ctx.Err() == nil) {
-		wantBytes := int(wantBytes64)
-		if int64(wantBytes) == wantBytes64 && len(out) >= wantBytes {
-			return out[:wantBytes], nil
+	row := make([]byte, rowBytes)
+	for y := 0; p.Rows == 0 || y < p.Rows; y++ {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if err := readRow(row); err != nil {
+			if err == io.EOF {
+				if p.Rows == 0 {
+					return nil
+				}
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+		if int64(y) >= limit {
+			return fmt.Errorf("%w: CCITTFaxDecode exceeds decode limits", ErrBudgetExceeded)
+		}
+		n, err := dst.Write(row)
+		if err != nil {
+			return err
+		}
+		if n != len(row) {
+			return io.ErrShortWrite
 		}
 	}
-	return out, err
+	return nil
 }

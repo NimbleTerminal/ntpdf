@@ -450,13 +450,16 @@ func (d *Document) nativePageText(page int) (string, error) {
 		}
 		curDirX, curDirY := dirX, dirY
 		curHasDir := false
-		if length := math.Hypot(g.Advance.X, g.Advance.Y); length > 0 {
+		if length := math.Hypot(g.Dir.X, g.Dir.Y); length > 0 {
+			curDirX, curDirY = g.Dir.X/length, g.Dir.Y/length
+			curHasDir = true
+		} else if length := math.Hypot(g.Advance.X, g.Advance.Y); length > 0 {
 			curDirX, curDirY = g.Advance.X/length, g.Advance.Y/length
 			curHasDir = true
-			if !hasDir {
-				dirX, dirY = curDirX, curDirY
-				hasDir = true
-			}
+		}
+		if curHasDir && !hasDir {
+			dirX, dirY = curDirX, curDirY
+			hasDir = true
 		}
 		if sb.Len() > 0 {
 			// Measure the gap from the previous glyph's end in its writing
