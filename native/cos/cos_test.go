@@ -254,3 +254,13 @@ func TestJBIG2GlobalsCycleDepthAndErrorsRejected(t *testing.T) {
 		t.Fatal("expected corrupt JBIG2Globals Flate stream error to propagate")
 	}
 }
+
+func TestFaxKPreservesCodingScheme(t *testing.T) {
+	for _, k := range []int64{1 << 32, -(1 << 32), 4, 0} {
+		d := cos.Dict{Entries: []cos.DictEntry{{Key: "K", Val: cos.Int(k)}}}
+		got := cos.ExtractSingleFilterParams(d).K
+		if (got > 0) != (k > 0) || (got < 0) != (k < 0) {
+			t.Fatalf("K=%d selected the coding scheme for %d", k, got)
+		}
+	}
+}

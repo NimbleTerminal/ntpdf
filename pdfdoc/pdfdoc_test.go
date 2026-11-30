@@ -836,7 +836,7 @@ func TestPredictorRowByteLimit(t *testing.T) {
 		t.Fatal("external /F stream key was accepted by ValidateStreams")
 	}
 
-	g4TwoRows := []byte{0xC0, 0x04, 0x01, 0x00} // 8x2 white Group 4 = 2 decoded bytes
+	g4TwoRows := []byte{0xC0, 0x04, 0x00, 0x40} // 8x2 white Group 4 = 2 decoded bytes
 	ccittPDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /XObject << /Im 4 0 R >> >> >>",
 		string(budgetStream("/Type /XObject /Subtype /Image /Width 8 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 /Rows 2 >>", g4TwoRows)))
 	if err := ValidateStreams(ccittPDF, Limits{MaxStreamBytes: 2, MaxInflatedBytes: 2, MaxImagePixels: 16}); err != nil {
@@ -1685,5 +1685,265 @@ func TestCCITTPreflightRequiresCompleteRows(t *testing.T) {
 	}
 	if err := ValidateStreams(makePDF([]byte{0x98}), Limits{}); err == nil {
 		t.Fatal("preflight accepted only one of the two declared rows")
+	}
+
+	// Mixed-mode Group 3 (/K > 0) with a 1D row ("1" + "10011" = 8 white) followed
+	// by a 2D V(0) row ("0" + "1" = 8 white -> single byte 0xCD) passes preflight,
+	// while declaring 3 rows on that 2-row stream fails preflight.
+	mixed2RowDict := "/Type /XObject /Subtype /Image /Width 8 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 2 /EndOfLine false /EndOfBlock false /Columns 8 /Rows 2 >>"
+	mixed2RowPDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 2] /Resources << /XObject << /I 4 0 R >> >> >>",
+		string(budgetStream(mixed2RowDict, []byte{0xCD})))
+	if err := ValidateStreams(mixed2RowPDF, Limits{}); err != nil {
+		t.Fatalf("valid mixed-mode Group 3 (/K 2) stream rejected: %v", err)
+	}
+	mixedTruncDict := "/Type /XObject /Subtype /Image /Width 8 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 2 /EndOfLine false /EndOfBlock false /Columns 8 /Rows 3 >>"
+	mixedTruncPDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 3] /Resources << /XObject << /I 4 0 R >> >> >>",
+		string(budgetStream(mixedTruncDict, []byte{0xCD})))
+	if err := ValidateStreams(mixedTruncPDF, Limits{}); err == nil {
+		t.Fatal("preflight accepted truncated mixed-mode Group 3 (/K 2) stream")
+	}
+}
+
+func TestCCITTPreflightCountsRowsThroughRTC(t *testing.T) {
+	// Two white rows and a tagged RTC, with different optional Rows hints.
+	data := []byte{0xcd, 0x00, 0x18, 0x00, 0xc0, 0x06, 0x00, 0x30, 0x01, 0x80, 0x0c}
+	imageStream := func(rows int) string {
+		dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width 8 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 2 /Columns 8 /Rows %d >>", rows)
+		return string(budgetStream(dict, data))
+	}
+	document := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 2] /Resources << /XObject << /A 4 0 R /B 5 0 R >> >> >>",
+		imageStream(1), imageStream(5))
+	if err := ValidateStreams(document, Limits{MaxStreamBytes: 2, MaxInflatedBytes: 4, MaxImagePixels: 16}); err != nil {
+		t.Fatalf("two complete two-byte images: %v", err)
+	}
+	if err := ValidateStreams(document, Limits{MaxStreamBytes: 2, MaxInflatedBytes: 3, MaxImagePixels: 16}); err == nil {
+		t.Fatal("preflight failed to charge all four decoded bytes")
+	}
+
+	// Group 4 (/K -1, /EndOfBlock true) 8x2 images with /Rows 1 and /Rows 5
+	// decode both rows through the 24-bit EOFB marker and charge all 4 bytes.
+	g4Data := []byte{0xC0, 0x04, 0x00, 0x40}
+	g4Stream := func(rows int) string {
+		dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width 8 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /EndOfBlock true /Columns 8 /Rows %d >>", rows)
+		return string(budgetStream(dict, g4Data))
+	}
+	g4DocBytes := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 2] /Resources << /XObject << /A 4 0 R /B 5 0 R >> >> >>",
+		g4Stream(1), g4Stream(5))
+	if _, err := Open(g4DocBytes, Limits{MaxStreamBytes: 2, MaxInflatedBytes: 4, MaxImagePixels: 16}); err != nil {
+		t.Fatalf("Open rejected valid 8x2 Group 4 images with Rows=1 and Rows=5: %v", err)
+	}
+	if err := ValidateStreams(g4DocBytes, Limits{MaxStreamBytes: 2, MaxInflatedBytes: 3, MaxImagePixels: 16}); err == nil {
+		t.Fatal("preflight failed to charge all four Group 4 decoded bytes")
+	}
+
+	// 37x1 mixed-mode (/K 2, /EncodedByteAlign true) image with unaligned RTC
+	// immediately after the 9-bit row passes Open under a 5-byte stream budget.
+	packBits := func(bits string) []byte {
+		out := make([]byte, (len(bits)+7)/8)
+		for i := 0; i < len(bits); i++ {
+			if bits[i] == '1' {
+				out[i>>3] |= 1 << uint(7-(i&7))
+			}
+		}
+		return out
+	}
+	unaligned37 := packBits("1" + "00010110" + strings.Repeat("0000000000011", 6))
+	unaligned37PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 37 1] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 37 /Height 1 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 2 /EncodedByteAlign true /Columns 37 /Rows 1 >>", unaligned37)))
+	if _, err := Open(unaligned37PDF, Limits{MaxStreamBytes: 5, MaxInflatedBytes: 5, MaxImagePixels: 37}); err != nil {
+		t.Fatalf("Open rejected 37x1 aligned mixed-mode Group 3 image with unaligned RTC: %v", err)
+	}
+
+	// 29x2 byte-aligned Group 3 image whose final white row ("00000010") starts
+	// after 6 zero padding bits and is followed by a 6-EOL RTC must decode all
+	// 8 bytes (both scanlines) instead of dropping the second row.
+	var aligned29x2 bytes.Buffer
+	aligned29x2.Write(packBits("000111" + "00011" + "0010111")) // 1W + 7B + 21W = 18 bits (+ 6 pad zeros)
+	aligned29x2.Write(packBits("00000010"))                     // Row 1: 29W = 8 bits
+	aligned29x2.Write(packBits(strings.Repeat("000000000001", 6)))
+	aligned29x2PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 29 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 29 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /Columns 29 /Rows 2 >>", aligned29x2.Bytes())))
+	if _, err := Open(aligned29x2PDF, Limits{MaxStreamBytes: 8, MaxInflatedBytes: 8, MaxImagePixels: 58}); err != nil {
+		t.Fatalf("Open rejected valid 29x2 byte-aligned Group 3 image: %v", err)
+	}
+	if err := ValidateStreams(aligned29x2PDF, Limits{MaxStreamBytes: 8, MaxInflatedBytes: 7, MaxImagePixels: 58}); err == nil {
+		t.Fatal("preflight failed to charge all 8 bytes of 29x2 Group 3 image")
+	}
+
+	// Same 29x2 byte-aligned Group 3 layout when row 0 has an optional EOL
+	// marker ("000000000001") and row 1 omits the optional EOL must still decode
+	// all 8 bytes and pass ValidateStreams.
+	var optEOL29x2 bytes.Buffer
+	optEOL29x2.Write(packBits("000000000001" + "1011" + "011" + "0010111")) // EOL + 4W + 4B + 21W = 26 bits (+ 6 pad zeros)
+	optEOL29x2.Write(packBits("00000010"))                                  // Row 1 unmarked: 29W = 8 bits
+	optEOL29x2.Write(packBits(strings.Repeat("000000000001", 6)))
+	optEOL29x2PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 29 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 29 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /Columns 29 /Rows 2 >>", optEOL29x2.Bytes())))
+	if _, err := Open(optEOL29x2PDF, Limits{MaxStreamBytes: 8, MaxInflatedBytes: 8, MaxImagePixels: 58}); err != nil {
+		t.Fatalf("Open rejected 29x2 byte-aligned Group 3 image with optional first-row EOL: %v", err)
+	}
+	if err := ValidateStreams(optEOL29x2PDF, Limits{MaxStreamBytes: 8, MaxInflatedBytes: 7, MaxImagePixels: 58}); err == nil {
+		t.Fatal("preflight failed to charge all 8 bytes of optional-EOL 29x2 Group 3 image")
+	}
+
+	// 16,000x1 striped Group 3 scanline (9,000 encoded bytes -> 2,000 decoded bytes)
+	// must not trip the speculative lookahead cap during ValidateStreams or Open.
+	striped16000 := packBits(strings.Repeat("000111"+"010", 8000) + strings.Repeat("000000000001", 6))
+	striped16000PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16000 1] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 16000 /Height 1 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /Columns 16000 /Rows 1 >>", striped16000)))
+	if _, err := Open(striped16000PDF, Limits{MaxStreamBytes: 2000, MaxInflatedBytes: 2000, MaxImagePixels: 16000}); err != nil {
+		t.Fatalf("Open rejected valid 16000x1 striped Group 3 image: %v", err)
+	}
+	if err := ValidateStreams(striped16000PDF, Limits{MaxStreamBytes: 2000, MaxInflatedBytes: 1999, MaxImagePixels: 16000}); err == nil {
+		t.Fatal("preflight failed to charge all 2000 decoded bytes of 16000x1 striped image")
+	}
+
+	// 3x1 all-black mixed-mode (/K 2, /EncodedByteAlign true) Group 3 image
+	// with 6-marker tagged RTC passes Open and ValidateStreams under a 1-byte budget
+	// for both /Rows 1 and overstated /Rows 2.
+	black3x1 := packBits("1" + "00110101" + "10" + strings.Repeat("0000000000011", 6))
+	for _, rows := range []int{1, 2} {
+		dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width 3 /Height 1 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 2 /EncodedByteAlign true /EndOfBlock true /Columns 3 /Rows %d >>", rows)
+		black3x1PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 1] /Resources << /XObject << /Im 4 0 R >> >> >>",
+			string(budgetStream(dict, black3x1)))
+		if _, err := Open(black3x1PDF, Limits{MaxStreamBytes: 1, MaxInflatedBytes: 1, MaxImagePixels: 3}); err != nil {
+			t.Fatalf("Open rejected valid 3x1 all-black mixed-mode Group 3 image (Rows=%d): %v", rows, err)
+		}
+	}
+
+	// 32x2 mixed-mode (/K 2, /EncodedByteAlign true, /EndOfBlock true) images with
+	// both pad=5 and pad=7 before a VR(3) second row and complete 6-marker RTC pass
+	// Open and ValidateStreams for /Rows 0, 1, and 2, charging all 8 decoded bytes.
+	for _, tc := range []struct {
+		name string
+		row0 string
+	}{
+		{"pad5", "1" + "00000010" + "10"},            // 29W + 3B = 11 bits (+ 5 pad zeros)
+		{"pad7", "1" + "00000010" + "11" + "000111"}, // 29W + 2B + 1W = 17 bits (+ 7 pad zeros)
+	} {
+		var mix32x2 bytes.Buffer
+		mix32x2.Write(packBits(tc.row0))
+		mix32x2.Write(packBits("0" + "0000011")) // Row 1: VR(3) = 8 bits
+		mix32x2.Write(packBits(strings.Repeat("0000000000011", 6)))
+		for _, rows := range []int{0, 1, 2} {
+			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width 32 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 2 /EncodedByteAlign true /EndOfBlock true /Columns 32 /Rows %d >>", rows)
+			mix32x2PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+				string(budgetStream(dict, mix32x2.Bytes())))
+			if _, err := Open(mix32x2PDF, Limits{MaxStreamBytes: 8, MaxInflatedBytes: 8, MaxImagePixels: 64}); err != nil {
+				t.Fatalf("Open rejected valid 32x2 (%s) mixed-mode Group 3 image (Rows=%d): %v", tc.name, rows, err)
+			}
+			if err := ValidateStreams(mix32x2PDF, Limits{MaxStreamBytes: 8, MaxInflatedBytes: 7, MaxImagePixels: 64}); err == nil {
+				t.Fatalf("preflight failed to charge all 8 bytes of 32x2 (%s) mixed-mode image (Rows=%d)", tc.name, rows)
+			}
+		}
+	}
+
+	// 1792x2 byte-aligned Group 3 image whose row 0 has an optional EOL and whose
+	// unmarked all-white row 1 begins with 0x01 ("00000001000" + "00110101") must
+	// decode all 448 bytes and pass ValidateStreams.
+	var optEOL1792x2 bytes.Buffer
+	optEOL1792x2.Write(packBits("0000000000000001" + "00000001000" + "00110101")) // 16-bit EOL + 1792W = 35 bits (+ 5 pad zeros)
+	optEOL1792x2.Write(packBits("00000001000" + "00110101"))                      // Unmarked 1792W starting with 0x01
+	optEOL1792x2.Write(packBits(strings.Repeat("000000000001", 6)))
+	optEOL1792x2PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1792 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 1792 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /Columns 1792 /Rows 2 >>", optEOL1792x2.Bytes())))
+	if _, err := Open(optEOL1792x2PDF, Limits{MaxStreamBytes: 448, MaxInflatedBytes: 448, MaxImagePixels: 3584}); err != nil {
+		t.Fatalf("Open rejected valid 1792x2 byte-aligned Group 3 image with optional first-row EOL: %v", err)
+	}
+	if err := ValidateStreams(optEOL1792x2PDF, Limits{MaxStreamBytes: 448, MaxInflatedBytes: 447, MaxImagePixels: 3584}); err == nil {
+		t.Fatal("preflight failed to charge all 448 bytes of 1792x2 Group 3 image")
+	}
+
+	// 1856x2 byte-aligned Group 3 image with a genuine 0x01-ending filled EOL
+	// on row 1 and /EndOfBlock false passes Open and ValidateStreams (464 bytes).
+	fixed1856x2 := packBits(
+		"0000000000000001" + "00000001100" + "00110101" +
+			"00000" + "00000001" +
+			"0000011" + "00000001000" + "000011011010",
+	)
+	fixed1856x2PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1856 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 1856 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /EndOfBlock false /Columns 1856 /Rows 2 >>", fixed1856x2)))
+	if _, err := Open(fixed1856x2PDF, Limits{MaxStreamBytes: 464, MaxInflatedBytes: 464, MaxImagePixels: 3712}); err != nil {
+		t.Fatalf("Open rejected valid 1856x2 fixed-row Group 3 image: %v", err)
+	}
+	if err := ValidateStreams(fixed1856x2PDF, Limits{MaxStreamBytes: 464, MaxInflatedBytes: 463, MaxImagePixels: 3712}); err == nil {
+		t.Fatal("preflight failed to charge all 464 bytes of 1856x2 Group 3 image")
+	}
+
+	// 2304x2 Group 3 image with a 0x00 fill byte before its 6-EOL RTC and a
+	// 2304x3 Group 3 image with an unmarked third row both pass Open and ValidateStreams.
+	rows2304x2Base := packBits(
+		"0000000000000001" + "000000010111" + "00110101" +
+			"0000" + "00000001" +
+			"01100100" + "00010110" + "00000001000" + "000011001011",
+	)
+	var filled2304x2 bytes.Buffer
+	filled2304x2.Write(rows2304x2Base)
+	filled2304x2.WriteByte(0x00)
+	filled2304x2.Write(packBits(strings.Repeat("000000000001", 6)))
+	filled2304x2PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2304 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 2304 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /Columns 2304 /Rows 2 >>", filled2304x2.Bytes())))
+	if _, err := Open(filled2304x2PDF, Limits{MaxStreamBytes: 576, MaxInflatedBytes: 576, MaxImagePixels: 4608}); err != nil {
+		t.Fatalf("Open rejected valid 2304x2 Group 3 image with RTC fill: %v", err)
+	}
+	if err := ValidateStreams(filled2304x2PDF, Limits{MaxStreamBytes: 576, MaxInflatedBytes: 575, MaxImagePixels: 4608}); err == nil {
+		t.Fatal("preflight failed to charge all 576 bytes of 2304x2 Group 3 image")
+	}
+
+	var unmarkedRow3_2304x3 bytes.Buffer
+	unmarkedRow3_2304x3.Write(packBits("0000000000000001" + "000000010111" + "00110101"))
+	unmarkedRow3_2304x3.Write(packBits("00000001000" + "00001011" + "000100" + "1000" + "0010" + "00111" + "0010" + "0100111" + "000000110100" + "000011001100"))
+	unmarkedRow3_2304x3.Write(packBits("00000001000" + "01100101" + "00110101"))
+	unmarkedRow3_2304x3.Write(packBits(strings.Repeat("000000000001", 6)))
+	unmarked2304x3PDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2304 3] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 2304 /Height 3 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /Columns 2304 /Rows 3 >>", unmarkedRow3_2304x3.Bytes())))
+	if _, err := Open(unmarked2304x3PDF, Limits{MaxStreamBytes: 864, MaxInflatedBytes: 864, MaxImagePixels: 6912}); err != nil {
+		t.Fatalf("Open rejected valid 2304x3 Group 3 image with unmarked third row: %v", err)
+	}
+	if err := ValidateStreams(unmarked2304x3PDF, Limits{MaxStreamBytes: 864, MaxInflatedBytes: 863, MaxImagePixels: 6912}); err == nil {
+		t.Fatal("preflight failed to charge all 864 bytes of 2304x3 Group 3 image")
+	}
+
+	// Bounded 2304x2 fixed-row (/EndOfBlock false, /Rows 2) image whose 49-bit final
+	// scanline ends in the first bit of a 0x00 byte passes Open and ValidateStreams.
+	var fixed49Bit2304x2 bytes.Buffer
+	fixed49Bit2304x2.Write(rows2304x2Base)
+	fixed49Bit2304x2.WriteByte(0x00)
+	fixed49BitPDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2304 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 2304 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /EndOfBlock false /Columns 2304 /Rows 2 >>", fixed49Bit2304x2.Bytes())))
+	if _, err := Open(fixed49BitPDF, Limits{MaxStreamBytes: 576, MaxInflatedBytes: 576, MaxImagePixels: 4608}); err != nil {
+		t.Fatalf("Open rejected valid bounded 49-bit 2304x2 fixed-row Group 3 image: %v", err)
+	}
+	if err := ValidateStreams(fixed49BitPDF, Limits{MaxStreamBytes: 576, MaxInflatedBytes: 575, MaxImagePixels: 4608}); err == nil {
+		t.Fatal("preflight failed to charge all 576 bytes of bounded 49-bit 2304x2 image")
+	}
+
+	// Same 49-bit 2304x2 frame with /EndOfBlock true, /Rows 2, and the RTC marker
+	// omitted passes Open and ValidateStreams (charging all 576 decoded bytes).
+	missingRTC49BitPDF := pdfFile("1.4", "", "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2304 2] /Resources << /XObject << /Im 4 0 R >> >> >>",
+		string(budgetStream("/Type /XObject /Subtype /Image /Width 2304 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EncodedByteAlign true /EndOfBlock true /Columns 2304 /Rows 2 >>", fixed49Bit2304x2.Bytes())))
+	if _, err := Open(missingRTC49BitPDF, Limits{MaxStreamBytes: 576, MaxInflatedBytes: 576, MaxImagePixels: 4608}); err != nil {
+		t.Fatalf("Open rejected valid 2304x2 Group 3 image with omitted RTC: %v", err)
+	}
+	if err := ValidateStreams(missingRTC49BitPDF, Limits{MaxStreamBytes: 576, MaxInflatedBytes: 575, MaxImagePixels: 4608}); err == nil {
+		t.Fatal("preflight failed to charge all 576 bytes of omitted-RTC 2304x2 image")
 	}
 }

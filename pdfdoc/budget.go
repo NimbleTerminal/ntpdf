@@ -858,7 +858,7 @@ func (b *pdfStreamBudget) stream(ps pdfPendingStream, _ int) error {
 				ccittCols = columns
 			}
 			ccittRows := h
-			fax := filter.Params{HasColumns: true}
+			fax := filter.Params{HasColumns: true, BoundedStream: true}
 			if param != nil {
 				if kv, exists := param["K"]; exists {
 					k, ok := b.resolvedInt(kv)
@@ -899,22 +899,22 @@ func (b *pdfStreamBudget) stream(ps pdfPendingStream, _ int) error {
 					}
 				}
 			}
-			if ccittCols <= 0 || ccittCols > 65536 || ccittRows <= 0 || ccittRows > 1_000_000 || ccittCols > b.maxPixels/ccittRows {
+			if ccittCols <= 0 || ccittCols > 65536 || ccittRows <= 0 || ccittRows > 1_000_000 {
 				return errors.New("PDF CCITT image exceeds pixel limit")
 			}
-			wantBytes := ccittRows * ((ccittCols + 7) / 8)
-			if wantBytes > b.maxStream || b.total > b.maxTotal-wantBytes {
-				return errPDFStreamLimit
-			}
 			fax.Columns, fax.Rows = int(ccittCols), int(ccittRows)
-			if err := filter.DecodeCCITTTo(ctx, io.Discard, r, fax, min(b.maxStream, b.maxTotal-b.total), b.maxPixels); err != nil {
+			var decoded pdfByteCount
+			if err := filter.DecodeCCITTTo(ctx, &decoded, r, fax, min(b.maxStream, b.maxTotal-b.total), b.maxPixels); err != nil {
 				return err
+			}
+			if int64(decoded)/((ccittCols+7)/8) < h {
+				return errors.New("PDF CCITT stream contains fewer rows than the image height")
 			}
 			// Finish the preceding filter even if the image rows ended early.
 			if _, err := io.Copy(io.Discard, r); err != nil {
 				return err
 			}
-			b.total += wantBytes
+			b.total += int64(decoded)
 			return nil
 		case "DCTDecode", "DCT", "JPXDecode", "JBIG2Decode":
 			w, wok := b.resolvedInt(d["Width"])
@@ -971,6 +971,14 @@ func (b *pdfStreamBudget) stream(ps pdfPendingStream, _ int) error {
 	}
 	_, err := io.Copy(io.Discard, limited)
 	return err
+}
+
+// pdfByteCount counts decoder output without retaining the scanlines.
+type pdfByteCount int64
+
+func (n *pdfByteCount) Write(p []byte) (int, error) {
+	*n += pdfByteCount(len(p))
+	return len(p), nil
 }
 
 type pdfBudgetReader struct {

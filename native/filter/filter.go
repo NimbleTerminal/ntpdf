@@ -12,7 +12,6 @@
 package filter
 
 import (
-	"bufio"
 	"bytes"
 	"compress/zlib"
 	"context"
@@ -20,8 +19,6 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
-
-	"golang.org/x/image/ccitt"
 
 	"nimbleterminal.dev/ntpdf/native"
 )
@@ -50,6 +47,11 @@ type Params struct {
 	BlackIs1               bool
 	Rows                   int
 	DamagedRowsBeforeError int
+	// BoundedStream reports that the input reader contains only this single
+	// CCITT stream (such as a PDF stream object bounded by /Length), allowing
+	// EOF lookahead to resolve prefix-overlapping end-of-block markers without
+	// consuming bytes from a subsequent frame.
+	BoundedStream bool
 
 	// DCTDecode parameters (ISO 32000-2 Table 12)
 	ColorTransform    int
@@ -326,7 +328,9 @@ func DecodePipeline(ctx context.Context, raw []byte, steps []Step, profile nativ
 			next, err = decodeRunLength(ctx, cur, stepMax, nil)
 		case "CCITTFaxDecode", "CCF":
 			var decoded bytes.Buffer
-			err = DecodeCCITTTo(ctx, &decoded, bytes.NewReader(cur), st.Params, stepMax, profile.Budget.Effective().MaxImagePixels)
+			ccittParms := st.Params
+			ccittParms.BoundedStream = true
+			err = DecodeCCITTTo(ctx, &decoded, bytes.NewReader(cur), ccittParms, stepMax, profile.Budget.Effective().MaxImagePixels)
 			next = decoded.Bytes()
 		case "Crypt":
 			if int64(len(cur)) > stepMax {
@@ -610,7 +614,8 @@ func decodeRunLength(ctx context.Context, src []byte, maxStream int64, tracker *
 
 // DecodeCCITTTo writes complete packed scanlines, bounded by the decoded byte
 // and pixel limits. Passing io.Discard validates the same rows without storing
-// the image. A positive Rows value requires exactly that many rows of data.
+// the image. Streams with EndOfBlock set run to the Group 3 RTC or Group 4
+// EOFB marker. A stream omitting that marker must still supply its declared rows.
 func DecodeCCITTTo(ctx context.Context, dst io.Writer, src io.Reader, parms Params, maxStream, maxPixels int64) error {
 	p := parms.Effective()
 	if !parms.HasColumns && parms.Columns <= 1 {
@@ -624,40 +629,41 @@ func DecodeCCITTTo(ctx context.Context, dst io.Writer, src io.Reader, parms Para
 	if maxPixels > 0 {
 		limit = min(limit, maxPixels/int64(p.Columns))
 	}
-	if int64(p.Rows) > limit {
+	readToEOB := p.EndOfBlock
+	if !readToEOB && int64(p.Rows) > limit {
 		return fmt.Errorf("%w: CCITTFaxDecode %dx%d exceeds decode limits", ErrBudgetExceeded, p.Columns, p.Rows)
 	}
 
-	var readRow func([]byte) error
-	if p.K == 0 && !p.EndOfLine {
-		initCCITTTables()
-		br := ccittBitReader{src: bufio.NewReader(src)}
-		readRow = func(row []byte) error { return br.readRow(ctx, row, p) }
-	} else {
-		format := ccitt.Group3
-		if p.K < 0 {
-			format = ccitt.Group4
-		}
-		height := p.Rows
-		if height == 0 {
-			height = ccitt.AutoDetectHeight
-		}
-		fax := ccitt.NewReader(src, ccitt.MSB, format, p.Columns, height, &ccitt.Options{Align: p.EncodedByteAlign, Invert: p.BlackIs1})
-		readRow = func(row []byte) error { _, err := io.ReadFull(fax, row); return err }
-	}
+	dec := newCCITTDecoder(src, p)
 	row := make([]byte, rowBytes)
-	for y := 0; p.Rows == 0 || y < p.Rows; y++ {
+	for y := 0; readToEOB || p.Rows == 0 || y < p.Rows; y++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
-		if err := readRow(row); err != nil {
-			if err == io.EOF {
-				if p.Rows == 0 {
-					return nil
+		if err := dec.readRow(ctx, row); err != nil {
+			if err == errFaxRTC && readToEOB {
+				return dec.finishErr()
+			}
+			if err == io.EOF || err == errFaxRTC {
+				if y >= p.Rows {
+					if err == io.EOF {
+						return dec.eofErr()
+					}
+					return dec.finishErr()
+				}
+				if err == io.EOF {
+					if srcErr := dec.eofErr(); srcErr != nil {
+						return srcErr
+					}
 				}
 				return io.ErrUnexpectedEOF
+			}
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				if srcErr := dec.eofErr(); srcErr != nil {
+					return srcErr
+				}
 			}
 			return err
 		}
@@ -672,5 +678,5 @@ func DecodeCCITTTo(ctx context.Context, dst io.Writer, src io.Reader, parms Para
 			return io.ErrShortWrite
 		}
 	}
-	return nil
+	return dec.finishErr()
 }

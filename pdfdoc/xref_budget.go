@@ -420,8 +420,8 @@ func (b *pdfStreamBudget) objectStream(ref pdfRef, d pdfDict, data []byte) error
 		// Incremental revisions can store different values for the same
 		// object ID. Only the container and index selected by the active
 		// cross-reference entry supply the value used for decoding.
-		active := b.activeXref[objRef.id].entry
-		if active.compressed && active.offset == ref.id && active.index == int64(i) {
+		active := b.activeXref[objRef.id]
+		if !active.free && active.entry.compressed && active.entry.offset == ref.id && active.entry.index == int64(i) {
 			b.objStmValues[objRef] = value
 		}
 	}

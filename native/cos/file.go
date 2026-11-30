@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -1043,7 +1044,10 @@ func (f *File) extractFilterStepsMode(ctx context.Context, d Dict, inline bool) 
 		if i < len(parmsList) {
 			pd = parmsList[i]
 		}
-		fp := ExtractSingleFilterParams(pd)
+		fp, perr := f.extractSingleFilterParamsNoLock(ctx, pd)
+		if perr != nil {
+			return nil, nil, perr
+		}
 		if (nm == "JBIG2Decode") && pd.Has("JBIG2Globals") {
 			if gv, ok := pd.Get("JBIG2Globals"); ok {
 				gRes, gerr := f.resolveNoLock(ctx, gv, 0)
@@ -1098,7 +1102,9 @@ func ExtractSingleFilterParams(d Dict) filter.Params {
 		p.CryptName = nm
 	}
 	if v, ok := d.IntValue("K"); ok {
-		p.K = int(v)
+		// A fax decoder selects the coding scheme by sign, even when the
+		// PDF integer is wider than the host int.
+		p.K = int(max(int64(math.MinInt), min(int64(math.MaxInt), v)))
 	}
 	if b, ok := d.BoolValue("EndOfLine"); ok {
 		p.EndOfLine = b
@@ -1124,6 +1130,34 @@ func ExtractSingleFilterParams(d Dict) filter.Params {
 		p.HasColorTransform = true
 	}
 	return p
+}
+
+func (f *File) extractSingleFilterParamsNoLock(ctx context.Context, d Dict) (filter.Params, error) {
+	if len(d.Entries) == 0 {
+		return filter.Params{}, nil
+	}
+	resolved := Dict{Entries: make([]DictEntry, 0, len(d.Entries))}
+	for _, e := range d.Entries {
+		rv, err := f.resolveNoLock(ctx, e.Val, 0)
+		if err != nil {
+			return filter.Params{}, err
+		}
+		resolved.Entries = append(resolved.Entries, DictEntry{Key: e.Key, Val: rv})
+	}
+	return ExtractSingleFilterParams(resolved), nil
+}
+
+func (f *File) resolvedDictInt(ctx context.Context, d Dict, key string) (int64, bool) {
+	v, ok := d.Get(key)
+	if !ok {
+		return 0, false
+	}
+	rv, err := f.Resolve(ctx, v)
+	if err != nil {
+		return 0, false
+	}
+	iv, ok := rv.(Int)
+	return int64(iv), ok
 }
 
 func (f *File) beginStreamDecodeNoLock(objID int) error {
@@ -1167,8 +1201,8 @@ func (f *File) DecodeImageStream(ctx context.Context, st *Stream, profile native
 	}
 
 	// If CCITT omits /Columns or /Rows in /DecodeParms, inherit Image /Width and /Height
-	imgW, _ := st.Dict.IntValue("Width")
-	imgH, _ := st.Dict.IntValue("Height")
+	imgW, _ := f.resolvedDictInt(ctx, st.Dict, "Width")
+	imgH, _ := f.resolvedDictInt(ctx, st.Dict, "Height")
 	for i := range steps {
 		if steps[i].Name == "CCITTFaxDecode" || steps[i].Name == "CCF" {
 			if !steps[i].Params.HasColumns && imgW > 0 {

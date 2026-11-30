@@ -421,7 +421,7 @@ func TestCCITTRowsOverflowAndBudgetErrorsPreserved(t *testing.T) {
 
 	// Valid 2-row 8-col all-white Group 4 stream (2 decoded bytes) must fail
 	// with ErrBudgetExceeded when MaxStreamBytes=1 even when Rows=2 is set.
-	g4TwoRows := []byte{0xC0, 0x04, 0x01, 0x00}
+	g4TwoRows := []byte{0xC0, 0x04, 0x00, 0x40}
 	tight := native.DefaultProfile()
 	tight.Budget.MaxStreamBytes = 1
 	if _, err := filter.DecodePipeline(context.Background(), g4TwoRows, []filter.Step{{

@@ -1051,4 +1051,207 @@ func TestWorkerEncryptedCompressedIndirectStreamEntriesAndGroup3Fax(t *testing.T
 	if r>>8 < 250 || g>>8 < 250 || b>>8 < 250 {
 		t.Fatalf("expected rendered 8x1 CCITT white row pixel at (4,4), got RGB=(%d,%d,%d)", r>>8, g>>8, b>>8)
 	}
+
+	// 4. Mixed-mode Group 3 (/K 2, /EndOfLine false) 8x2 image with indirect /Width
+	//    and /Height (Row 0: 1D 8 white = "1"+"10011"; Row 1: 2D V(0) 8 white = "0"+"1" -> 0xCD)
+	//    opens and renders white pixels over a black backdrop in default ServeWorker.
+	g3MixedObjs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 8] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+		"<< /Length 49 >>\nstream\n0 0 0 rg 0 0 8 8 re f q 8 0 0 8 0 0 cm /Im1 Do Q\n\nendstream",
+		"<< /Type /XObject /Subtype /Image /Width 6 0 R /Height 7 0 R /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 2 /EndOfLine false >> /Length 1 >>\nstream\n\xcd\nendstream",
+		"8",
+		"2",
+	}
+	var g3MixedBuf bytes.Buffer
+	g3MixedBuf.WriteString("%PDF-1.4\n")
+	g3MixedOffs := make([]int, len(g3MixedObjs))
+	for i, o := range g3MixedObjs {
+		g3MixedOffs[i] = g3MixedBuf.Len()
+		fmt.Fprintf(&g3MixedBuf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	g3MixedXR := g3MixedBuf.Len()
+	fmt.Fprintf(&g3MixedBuf, "xref\n0 %d\n0000000000 65535 f \n", len(g3MixedObjs)+1)
+	for _, off := range g3MixedOffs {
+		fmt.Fprintf(&g3MixedBuf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&g3MixedBuf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(g3MixedObjs)+1, g3MixedXR)
+
+	rMixed, err := newPipeWorker(Limits{}, nil)("g3-mixed-k2.pdf", g3MixedBuf.Bytes())
+	if err != nil {
+		t.Fatalf("default ServeWorker rejected 8x2 K=2 mixed Group 3 CCITT PDF: %v", err)
+	}
+	imgMixed, err := rMixed.RenderPage(1, 72)
+	_ = rMixed.Close()
+	if err != nil {
+		t.Fatalf("RenderPage(g3-mixed-k2.pdf): %v", err)
+	}
+	for _, y := range []int{1, 6} {
+		mr, mg, mb, _ := imgMixed.At(4, y).RGBA()
+		if mr>>8 < 250 || mg>>8 < 250 || mb>>8 < 250 {
+			t.Fatalf("expected rendered K=2 mixed CCITT white pixel at (4,%d), got RGB=(%d,%d,%d)", y, mr>>8, mg>>8, mb>>8)
+		}
+	}
+
+	// 5. Group 4 (/K -1, /EndOfBlock true, understated /Rows 1) 8x2 image opens
+	//    and renders both white rows over a black backdrop in default ServeWorker.
+	g4UnderstatedObjs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 8] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+		"<< /Length 49 >>\nstream\n0 0 0 rg 0 0 8 8 re f q 8 0 0 8 0 0 cm /Im1 Do Q\n\nendstream",
+		"<< /Type /XObject /Subtype /Image /Width 8 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /EndOfBlock true /Columns 8 /Rows 1 >> /Length 4 >>\nstream\n\xc0\x04\x00\x40\nendstream",
+	}
+	var g4UnderBuf bytes.Buffer
+	g4UnderBuf.WriteString("%PDF-1.4\n")
+	g4UnderOffs := make([]int, len(g4UnderstatedObjs))
+	for i, o := range g4UnderstatedObjs {
+		g4UnderOffs[i] = g4UnderBuf.Len()
+		fmt.Fprintf(&g4UnderBuf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	g4UnderXR := g4UnderBuf.Len()
+	fmt.Fprintf(&g4UnderBuf, "xref\n0 %d\n0000000000 65535 f \n", len(g4UnderstatedObjs)+1)
+	for _, off := range g4UnderOffs {
+		fmt.Fprintf(&g4UnderBuf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&g4UnderBuf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(g4UnderstatedObjs)+1, g4UnderXR)
+
+	rG4Under, err := newPipeWorker(Limits{}, nil)("g4-rows1-eob.pdf", g4UnderBuf.Bytes())
+	if err != nil {
+		t.Fatalf("default ServeWorker rejected 8x2 Group 4 PDF with /Rows 1 and /EndOfBlock true: %v", err)
+	}
+	imgG4Under, err := rG4Under.RenderPage(1, 72)
+	_ = rG4Under.Close()
+	if err != nil {
+		t.Fatalf("RenderPage(g4-rows1-eob.pdf): %v", err)
+	}
+	for _, y := range []int{1, 6} {
+		gr, gg, gb, _ := imgG4Under.At(4, y).RGBA()
+		if gr>>8 < 250 || gg>>8 < 250 || gb>>8 < 250 {
+			t.Fatalf("expected rendered Group 4 white pixel in both rows at (4,%d), got RGB=(%d,%d,%d)", y, gr>>8, gg>>8, gb>>8)
+		}
+	}
+
+	// 6. 2304x2 Group 3 image with 0 vs 1 zero fill byte before RTC renders 485
+	//    white pixels on Row 1 in both versions, and 2304x3 Group 3 image with an
+	//    unmarked third row renders 1,871 white pixels on Row 1 and 2,304 on Row 2.
+	packBits := func(bits string) []byte {
+		out := make([]byte, (len(bits)+7)/8)
+		for i := 0; i < len(bits); i++ {
+			if bits[i] == '1' {
+				out[i>>3] |= 1 << uint(7-(i&7))
+			}
+		}
+		return out
+	}
+	renderCCITTPDFParms := func(name string, w, h int, parms string, stream []byte) image.Image {
+		content := fmt.Sprintf("q %d 0 0 %d 0 0 cm /Im1 Do Q\n", w, h)
+		objs := []string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>", w, h),
+			fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(content), content),
+			fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << %s >> /Length %d >>\nstream\n%s\nendstream", w, h, parms, len(stream), string(stream)),
+		}
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.4\n")
+		offs := make([]int, len(objs))
+		for i, o := range objs {
+			offs[i] = buf.Len()
+			fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+		}
+		xr := buf.Len()
+		fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+		for _, off := range offs {
+			fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+		}
+		fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xr)
+		rd, err := newPipeWorker(Limits{}, nil)(name, buf.Bytes())
+		if err != nil {
+			t.Fatalf("ServeWorker(%s): %v", name, err)
+		}
+		img, err := rd.RenderPage(1, 72)
+		_ = rd.Close()
+		if err != nil {
+			t.Fatalf("RenderPage(%s): %v", name, err)
+		}
+		return img
+	}
+	renderCCITTPDF := func(name string, w, h int, stream []byte) image.Image {
+		return renderCCITTPDFParms(name, w, h, fmt.Sprintf("/K 0 /EncodedByteAlign true /Columns %d /Rows %d", w, h), stream)
+	}
+	countWhiteInRow := func(img image.Image, y, w int) int {
+		n := 0
+		for x := 0; x < w; x++ {
+			pr, pg, pb, _ := img.At(x, y).RGBA()
+			if pr>>8 >= 128 && pg>>8 >= 128 && pb>>8 >= 128 {
+				n++
+			}
+		}
+		return n
+	}
+
+	rtc1D := packBits(strings.Repeat("000000000001", 6))
+	base2304x2 := packBits(
+		"0000000000000001" + "000000010111" + "00110101" +
+			"0000" + "00000001" +
+			"01100100" + "00010110" + "00000001000" + "000011001011",
+	)
+	for _, fillBytes := range []int{0, 1} {
+		var raw bytes.Buffer
+		raw.Write(base2304x2)
+		raw.Write(make([]byte, fillBytes))
+		raw.Write(rtc1D)
+		img := renderCCITTPDF(fmt.Sprintf("g3-2304x2-fill%d.pdf", fillBytes), 2304, 2, raw.Bytes())
+		if got := countWhiteInRow(img, 1, 2304); got != 485 {
+			t.Fatalf("2304x2 fillBytes=%d Row 1 rendered %d white pixels, want 485", fillBytes, got)
+		}
+	}
+
+	var raw2304x3 bytes.Buffer
+	raw2304x3.Write(packBits("0000000000000001" + "000000010111" + "00110101"))
+	raw2304x3.Write(packBits("00000001000" + "00001011" + "000100" + "1000" + "0010" + "00111" + "0010" + "0100111" + "000000110100" + "000011001100"))
+	raw2304x3.Write(packBits("00000001000" + "01100101" + "00110101"))
+	raw2304x3.Write(rtc1D)
+	img2304x3 := renderCCITTPDF("g3-2304x3-unmarked-row3.pdf", 2304, 3, raw2304x3.Bytes())
+	if got := countWhiteInRow(img2304x3, 1, 2304); got != 1871 {
+		t.Fatalf("2304x3 Row 1 rendered %d white pixels, want 1871", got)
+	}
+	if got := countWhiteInRow(img2304x3, 2, 2304); got != 2304 {
+		t.Fatalf("2304x3 Row 2 rendered %d white pixels, want 2304", got)
+	}
+
+	// Bounded 2304x2 fixed-row (/EndOfBlock false) with 49-bit final row ending in 0x00
+	// renders all 2,274 white pixels on Row 1.
+	var rawFixed49Bit bytes.Buffer
+	rawFixed49Bit.Write(base2304x2)
+	rawFixed49Bit.WriteByte(0x00)
+	imgFixed49 := renderCCITTPDFParms("g3-2304x2-fixed-49bit.pdf", 2304, 2, "/K 0 /EncodedByteAlign true /EndOfBlock false /Columns 2304 /Rows 2", rawFixed49Bit.Bytes())
+	if got := countWhiteInRow(imgFixed49, 1, 2304); got != 2274 {
+		t.Fatalf("bounded 49-bit 2304x2 Row 1 rendered %d white pixels, want 2274", got)
+	}
+	imgMissingRTC49 := renderCCITTPDFParms("g3-2304x2-missing-rtc-49bit.pdf", 2304, 2, "/K 0 /EncodedByteAlign true /EndOfBlock true /Columns 2304 /Rows 2", rawFixed49Bit.Bytes())
+	if got := countWhiteInRow(imgMissingRTC49, 1, 2304); got != 2274 {
+		t.Fatalf("missing-RTC 49-bit 2304x2 Row 1 rendered %d white pixels, want 2274", got)
+	}
+
+	// 2256x2 Group 3 image with EndOfBlock=true renders identical 1,940 white pixels
+	// on Row 1 whether /Rows hint is 2 or 3.
+	var raw2256x2 bytes.Buffer
+	raw2256x2.Write(packBits("0000000000000001" + "000000010110" + "101010"))
+	raw2256x2.Write(packBits("00000001000000010100000110010010000110101100010010000000011110000011011100001011"))
+	raw2256x2.Write(packBits(strings.Repeat("0000000000000001", 6)))
+	imgRows2 := renderCCITTPDFParms("g3-2256x2-rows2.pdf", 2256, 2, "/K 0 /EncodedByteAlign true /EndOfBlock true /Columns 2256 /Rows 2", raw2256x2.Bytes())
+	imgRows3 := renderCCITTPDFParms("g3-2256x2-rows3.pdf", 2256, 2, "/K 0 /EncodedByteAlign true /EndOfBlock true /Columns 2256 /Rows 3", raw2256x2.Bytes())
+	if got := countWhiteInRow(imgRows2, 1, 2256); got != 1940 {
+		t.Fatalf("2256x2 /Rows 2 Row 1 rendered %d white pixels, want 1940", got)
+	}
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2256; x++ {
+			if imgRows2.At(x, y) != imgRows3.At(x, y) {
+				t.Fatalf("2256x2 rendered pixel (%d,%d) differs between /Rows 2 and /Rows 3", x, y)
+			}
+		}
+	}
 }
