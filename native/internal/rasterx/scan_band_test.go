@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"math/rand"
 	"testing"
 
@@ -125,7 +126,7 @@ func TestScanBandMatchesFullCanvas(t *testing.T) {
 }
 
 func TestScanBandStrokeMatchesFullCanvas(t *testing.T) {
-	for _, w := range []int{300, 800} {
+	for _, w := range []int{300, 512, 513, 799, 800, 801, 802, 803} {
 		got, want := image.NewRGBA(image.Rect(0, 0, w, 600)), image.NewRGBA(image.Rect(0, 0, w, 600))
 		for _, tc := range []struct {
 			dst     *image.RGBA
@@ -141,6 +142,182 @@ func TestScanBandStrokeMatchesFullCanvas(t *testing.T) {
 		}
 		if !bytes.Equal(got.Pix, want.Pix) {
 			t.Fatal("dashed cubic stroke differs", w)
+		}
+	}
+}
+
+// TestScanBandAMD64FloatingSIMDPhase models golang.org/x/image/vector/acc_amd64.s
+// floatingAccumulateMaskSIMD (4-lane SSE tree-sum across the flat 2D buffer) so
+// non-amd64 hosts (such as arm64 and wasm) also catch mod-4 row/top phase skew.
+func TestScanBandAMD64FloatingSIMDPhase(t *testing.T) {
+	accumulateSIMD := func(src []float32) []uint32 {
+		const almost65536 = float32(0x1.fffffcp+15)
+		dst := make([]uint32, len(src))
+		var x7 float32
+		n4 := len(src) &^ 3
+		for i := 0; i < n4; i += 4 {
+			a, b, c, d := src[i+0], src[i+1], src[i+2], src[i+3]
+			ab := float32(a + b)
+			cd := float32(c + d)
+			abc := float32(ab + c)
+			abcd := float32(ab + cd)
+			lanes := [4]float32{
+				float32(x7 + a),
+				float32(x7 + ab),
+				float32(x7 + abc),
+				float32(x7 + abcd),
+			}
+			x7 = lanes[3]
+			for k := 0; k < 4; k++ {
+				v := float32(math.Abs(float64(lanes[k])))
+				if v > 1 {
+					v = 1
+				}
+				dst[i+k] = uint32(float32(v * almost65536))
+			}
+		}
+		for i := n4; i < len(src); i++ {
+			x7 = float32(x7 + src[i])
+			v := float32(math.Abs(float64(x7)))
+			if v > 1 {
+				v = 1
+			}
+			dst[i] = uint32(float32(v * almost65536))
+		}
+		return dst
+	}
+
+	lineTo := func(bufF32 []float32, sizeX, sizeY int, ax, ay, bx, by float32) {
+		dir := float32(1)
+		if ay > by {
+			dir, ax, ay, bx, by = -1, bx, by, ax, ay
+		}
+		if by-ay <= 0.000001 {
+			return
+		}
+		dxdy := (bx - ax) / (by - ay)
+		x := ax
+		y := int32(math.Floor(float64(ay)))
+		yMax := int32(math.Ceil(float64(by)))
+		if yMax > int32(sizeY) {
+			yMax = int32(sizeY)
+		}
+		width := int32(sizeX)
+		clamp := func(i, w int32) uint {
+			if i < 0 {
+				return 0
+			}
+			if i < w {
+				return uint(i)
+			}
+			return uint(w)
+		}
+		for ; y < yMax; y++ {
+			dy := min(float32(y+1), by) - max(float32(y), ay)
+			xNext := x + float32(dy*dxdy)
+			if y < 0 {
+				x = xNext
+				continue
+			}
+			buf := bufF32[y*width:]
+			d := float32(dy * dir)
+			x0, x1 := x, xNext
+			if x > xNext {
+				x0, x1 = x1, x0
+			}
+			x0i := int32(math.Floor(float64(x0)))
+			x0Floor := float32(x0i)
+			x1i := int32(math.Ceil(float64(x1)))
+			x1Ceil := float32(x1i)
+			if x1i <= x0i+1 {
+				xmf := float32(0.5*(x+xNext)) - x0Floor
+				if i := clamp(x0i+0, width); i < uint(len(buf)) {
+					buf[i] += d - float32(d*xmf)
+				}
+				if i := clamp(x0i+1, width); i < uint(len(buf)) {
+					buf[i] += float32(d * xmf)
+				}
+			} else {
+				s := 1 / (x1 - x0)
+				x0f := x0 - x0Floor
+				oneMinusX0f := 1 - x0f
+				a0 := float32(0.5 * s * oneMinusX0f * oneMinusX0f)
+				x1f := x1 - x1Ceil + 1
+				am := float32(0.5 * s * x1f * x1f)
+				if i := clamp(x0i, width); i < uint(len(buf)) {
+					buf[i] += float32(d * a0)
+				}
+				if x1i == x0i+2 {
+					if i := clamp(x0i+1, width); i < uint(len(buf)) {
+						buf[i] += float32(d * (1 - a0 - am))
+					}
+				} else {
+					a1 := float32(s * (1.5 - x0f))
+					if i := clamp(x0i+1, width); i < uint(len(buf)) {
+						buf[i] += float32(d * (a1 - a0))
+					}
+					dTimesS := float32(d * s)
+					for xi := x0i + 2; xi < x1i-1; xi++ {
+						if i := clamp(xi, width); i < uint(len(buf)) {
+							buf[i] += dTimesS
+						}
+					}
+					a2 := a1 + float32(s*float32(x1i-x0i-3))
+					if i := clamp(x1i-1, width); i < uint(len(buf)) {
+						buf[i] += float32(d * (1 - a2 - am))
+					}
+				}
+				if i := clamp(x1i, width); i < uint(len(buf)) {
+					buf[i] += float32(d * am)
+				}
+			}
+			x = xNext
+		}
+	}
+
+	const h = 600
+	for _, w := range []int{513, 799, 800, 801, 802, 803} {
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		sc := NewScannerGV(w, h, dst, dst.Bounds())
+		d := NewDasher(w, h, sc)
+		d.SetStroke(fixed.I(7), fixed.I(4), RoundCap, RoundCap, RoundGap, Round, []float64{8, 3}, 0)
+		d.SetColor(color.NRGBA{R: 230, G: 50, B: 80, A: 180})
+		d.Start(fixed.P(20, 240))
+		d.CubeBezier(fixed.P(80, 30), fixed.P(w-30, 470), fixed.P(w-10, 260))
+		d.Stop(false)
+
+		top := max(0, int(sc.minY>>6)-1) &^ 3
+		bottom := min(h, int((int64(sc.maxY)+63)>>6)+1)
+		bandWidth := min(w, int((int64(sc.maxX)+63)>>6)+1)
+		rasterWidth := bandWidth
+		if w > 512 && rasterWidth <= 512 {
+			rasterWidth = 513
+		}
+		rasterWidth += (w - rasterWidth) & 3
+		rasterHeight := bottom - top
+
+		fullF32 := make([]float32, w*h)
+		bandF32 := make([]float32, rasterWidth*rasterHeight)
+		var fx, fy, bx, by float32
+		for _, e := range sc.edges {
+			nfx, nfy := float32(e.point.X)/64, float32(e.point.Y)/64
+			nbx, nby := nfx, float32(int64(e.point.Y)-int64(top)*64)/64
+			if !e.start {
+				lineTo(fullF32, w, h, fx, fy, nfx, nfy)
+				lineTo(bandF32, rasterWidth, rasterHeight, bx, by, nbx, nby)
+			}
+			fx, fy, bx, by = nfx, nfy, nbx, nby
+		}
+
+		fullMask := accumulateSIMD(fullF32)
+		bandMask := accumulateSIMD(bandF32)
+		for y := 0; y < rasterHeight; y++ {
+			for x := 0; x < bandWidth; x++ {
+				if bandMask[y*rasterWidth+x] != fullMask[(top+y)*w+x] {
+					t.Fatalf("w=%d row=%d col=%d: band mask %d != full mask %d",
+						w, top+y, x, bandMask[y*rasterWidth+x], fullMask[(top+y)*w+x])
+				}
+			}
 		}
 	}
 }

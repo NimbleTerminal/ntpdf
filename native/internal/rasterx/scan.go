@@ -173,6 +173,9 @@ func (s *ScannerGV) Draw() {
 	if top < 0 {
 		top = 0
 	}
+	// Align top to a 4-row multiple so (top * s.width) % 4 == 0 for every canvas
+	// width, preserving x/image/vector's 4-lane amd64 SSE accumulation phase.
+	top &^= 3
 	if bottom > s.height {
 		bottom = s.height
 	}
@@ -205,6 +208,9 @@ func (s *ScannerGV) Draw() {
 	if s.width > 512 && rasterWidth <= 512 {
 		rasterWidth = 513
 	}
+	// Match s.width mod 4 (never exceeding s.width) so row starts land on the
+	// same 4-float SSE lanes as full-canvas floatingAccumulateMaskSIMD on amd64.
+	rasterWidth += (s.width - rasterWidth) & 3
 	bandHeight := bottom - top
 	rasterHeight := bandHeight
 	// vector selects floating point arithmetic above 512 pixels on either
