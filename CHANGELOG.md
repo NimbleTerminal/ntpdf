@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## v0.7.1 (unreleased)
+## v0.7.1 (2026-12-01)
 
 - Add local PDF file opening (`o`) and drag-and-drop support in both native `pdfview` (directory/PDF modal picker and bracketed-paste path drops) and the browser WASM viewer (`Open PDF…` button, drop overlay, and cross-tab local IndexedDB handoff).
 - Initialize `ntwebterm` in parallel before starting the Go WASM runtime in `web/site.js` so `ntpicture`'s 250 ms Kitty capability probe never races cold WebGPU or WASM initialization.

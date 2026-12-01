@@ -1,6 +1,6 @@
 # `ntpdf` Native Renderer Status (`STATUS.md`)
 
-Snapshot for **`v0.7.0`** (**Stages 1–7 + Optional Content (`/OCProperties`) + Predefined Adobe CJK CMaps + Group 3/4 CCITT Fax (`K < 0`, `K = 0`, `K > 0`) + Lazy Loading + Confined Streaming Worker + 23 Fuzz Targets + Complete PDFium Removal**):
+Snapshot for **`v0.7.1`** (**Stages 1–7 + Optional Content (`/OCProperties`) + Predefined Adobe CJK CMaps + Group 3/4 CCITT Fax (`K < 0`, `K = 0`, `K > 0`) + Lazy Loading + Confined Streaming Worker + 23 Fuzz Targets + Complete PDFium Removal**):
 `ntpdf` is **100% pure Go** (`CGO_ENABLED=0`) across native OS targets, `GOOS=js GOARCH=wasm`, and `GOOS=wasip1 GOARCH=wasm` with zero `go-pdfium`, `wazero`, or `ntshim/pdfium` dependencies and zero AGPL test assets.
 
 ---
