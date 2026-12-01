@@ -14,12 +14,12 @@
       <a href="?demo=report" data-demo="report"><strong>Live report builder</strong><span>Generate multi-page vector PDF reports and charts in memory with selectable themes and datasets.</span></a>
       <a href="?demo=inspector" data-demo="inspector"><strong>Side-by-side inspector</strong><span>Split-pane viewer pairing ImageMode rasterization with synchronized TextMode extraction and telemetry.</span></a>
       <a href="?demo=pagedims" data-demo="pagedims"><strong>Aspect-matched viewport</strong><span>Dynamically size the terminal cell rectangle to 16:9, portrait, and 1:1 page aspect ratios.</span></a>
-      <a href="?demo=pdfview" data-demo="pdfview"><strong>PDF viewer</strong><span>Single-pane viewer with page navigation, zoom, pan, fit modes, and Image/Text mode toggle.</span></a>
+      <a href="?demo=pdfview" data-demo="pdfview"><strong>PDF viewer</strong><span>Drop or open your own PDF locally in the browser, with zoom, pan, fit modes, and Image/Text toggle.</span></a>
     </nav>
     <section class="demo" aria-label="Live terminal example">
-      <div class="toolbar"><h1 id="title">Document gallery</h1><a id="restart" href="?demo=gallery">Restart ↻</a></div>
+      <div class="toolbar"><h1 id="title">Document gallery</h1><div class="toolbar-actions"><button id="open-pdf" type="button">Open PDF…</button><input id="pdf-input" type="file" accept=".pdf,application/pdf" hidden><a id="restart" href="?demo=gallery">Restart ↻</a></div></div>
       <div id="controls" role="group" aria-label="Terminal controls"></div>
-      <div class="terminal-frame"><div id="terminal"></div></div>
+      <div class="terminal-frame" id="drop-zone"><div id="terminal"></div><div id="drop-overlay" hidden aria-hidden="true">Drop PDF to open locally in your browser</div></div>
       <p id="status" role="status">Starting terminal…</p>
       <p id="help">Click the terminal to focus. Press q to quit; Restart starts a fresh session.</p>
     </section>

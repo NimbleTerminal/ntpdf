@@ -10,10 +10,17 @@ nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 1
 nav a { display: block; text-decoration: none; padding: 10px 12px; border: 1px solid #333c4b; border-radius: 6px; background: #1a202a; font-size: 14px; }
 nav span { display: block; margin-top: 4px; color: #a9b5c5; font-size: 12px; line-height: 1.4; }
 nav a:hover, nav a[aria-current="page"] { border-color: #8de3b6; }
-.toolbar { display: flex; justify-content: space-between; align-items: center; }
+.toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.toolbar-actions { display: flex; align-items: center; gap: 12px; }
+#open-pdf { appearance: none; font: inherit; font-size: 13px; color: #e4e8ee; background: #1a202a; border: 1px solid #333c4b; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+#open-pdf:hover { border-color: #8de3b6; }
+#open-pdf:focus-visible { outline: 2px solid #8de3b6; outline-offset: 2px; }
 h1 { font-size: 17px; margin: 0; }
 .toolbar { margin-bottom: 10px; }
 .terminal-frame { position: relative; height: clamp(300px, 58vh, 680px); border: 1px solid #333c4b; border-radius: 10px; overflow: hidden; background: #1e1e1e; padding: 8px; }
+.terminal-frame[data-drop-active] { border-color: #8de3b6; }
+#drop-overlay { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(17, 21, 28, 0.88); color: #8de3b6; font-size: 16px; font-weight: 650; pointer-events: none; z-index: 20; }
+#drop-overlay[hidden] { display: none; }
 #terminal { height: 100%; width: 100%; }
 #status, #help, footer { color: #a9b5c5; font-size: 13px; line-height: 1.8; }
 #status[data-error] { color: #ffaaa1; }

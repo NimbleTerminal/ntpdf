@@ -37,6 +37,13 @@ func Quit(msg tea.KeyMsg) bool {
 
 // Main wraps m with bubblehelp action publishing and runs it via booba.Run.
 func Main(m Demo) {
+	MainWithProgram(m, nil)
+}
+
+// MainWithProgram wraps m with bubblehelp action publishing, invokes setup (if
+// non-nil) with the underlying *tea.Program before Run starts, and defers any
+// returned cleanup function until Run returns.
+func MainWithProgram(m Demo, setup func(*tea.Program) func()) {
 	wrapped, err := bubblehelp.NewModel(m, func(inner tea.Model) bubblehelp.Description {
 		d := inner.(Demo)
 		return bubblehelp.Description{
@@ -54,7 +61,13 @@ func Main(m Demo) {
 		},
 	})
 	if err == nil {
-		err = booba.Run(wrapped)
+		bp := booba.NewProgram(wrapped)
+		if setup != nil {
+			if cleanup := setup(bp.TeaProgram()); cleanup != nil {
+				defer cleanup()
+			}
+		}
+		_, err = bp.Run()
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

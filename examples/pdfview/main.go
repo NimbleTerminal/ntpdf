@@ -3,6 +3,7 @@
 // Loads the PDF named on the command line (defaulting to the embedded
 // testdata/Example.pdf when no path is given) and renders it. Keys:
 //
+//	o           open a PDF (file picker on native; file chooser in browser; drag-and-drop works in both)
 //	n/→/l       next page
 //	p/←/h       prev page
 //	m or t      toggle Text ↔ Image mode
@@ -64,6 +65,7 @@ func kittyBadge(cap picture.KittyCapability) string {
 // owns the page/mode bindings; this struct only exists so the bubbles/help
 // bubble has a single KeyMap to render from.
 type appKeys struct {
+	open   key.Binding
 	nav    key.Binding
 	mode   key.Binding
 	render key.Binding
@@ -78,6 +80,7 @@ type appKeys struct {
 
 func newAppKeys() appKeys {
 	return appKeys{
+		open:   key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open pdf")),
 		nav:    key.NewBinding(key.WithKeys("n", "p", "h", "l"), key.WithHelp("n/p", "page")),
 		mode:   key.NewBinding(key.WithKeys("m", "t"), key.WithHelp("m", "text/image")),
 		render: key.NewBinding(key.WithKeys("g"), key.WithHelp("g", "glyph/kitty")),
@@ -92,12 +95,12 @@ func newAppKeys() appKeys {
 }
 
 func (k appKeys) ShortHelp() []key.Binding {
-	return []key.Binding{k.nav, k.zoom, k.pan, k.mode, k.fit, k.help, k.quit}
+	return []key.Binding{k.open, k.nav, k.zoom, k.pan, k.mode, k.fit, k.help, k.quit}
 }
 
 func (k appKeys) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.nav, k.mode, k.render},
+		{k.open, k.nav, k.mode, k.render},
 		{k.zoom, k.pan, k.reset},
 		{k.fit, k.reload, k.help, k.quit},
 	}
@@ -105,6 +108,8 @@ func (k appKeys) FullHelp() [][]key.Binding {
 
 type model struct {
 	pv            ntpdf.Model
+	picker        pickerState
+	openErr       string
 	help          help.Model
 	keys          appKeys
 	width, height int
@@ -129,6 +134,7 @@ func (m model) Init() tea.Cmd { return m.pv.Init() }
 
 func (m model) Help() []key.Binding {
 	return []key.Binding{
+		demohelp.Key("Open PDF", "o"),
 		demohelp.Key("Next page", "n", "l"),
 		demohelp.Key("Prev page", "p", "h"),
 		demohelp.Key("Text / Image", "m", "t"),
@@ -157,6 +163,13 @@ func (m model) Summary() string {
 		ntpdf.SanitizeForTerminal(filepath.Base(m.pv.Name())), m.pv.Page(), m.pv.NumPages(), mode, fit, 1<<m.pv.Zoom())
 }
 
+func (m model) innerSize() (innerW, innerH int) {
+	helpH := lipgloss.Height(m.help.View(m.keys))
+	innerW = max(1, m.width-2)
+	innerH = max(1, m.height-helpH-1 /* footer */ -2 /* box borders */)
+	return innerW, innerH
+}
+
 func (m *model) resize() tea.Cmd {
 	if m.width == 0 || m.height == 0 {
 		return nil
@@ -165,15 +178,8 @@ func (m *model) resize() tea.Cmd {
 	// Help bubble height swings between 1 (short) and 3 (FullHelp) rows;
 	// measure it after toggling so the viewer shrinks instead of
 	// scrolling the top of the box off-screen.
-	helpH := lipgloss.Height(m.help.View(m.keys))
-	innerW := m.width - 2
-	innerH := m.height - helpH - 1 /* footer */ - 2 /* box borders */
-	if innerW < 1 {
-		innerW = 1
-	}
-	if innerH < 1 {
-		innerH = 1
-	}
+	innerW, innerH := m.innerSize()
+	m.resizePicker()
 	return m.pv.SetSize(innerW, innerH)
 }
 
@@ -184,10 +190,36 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, m.resize()
 
+	case openPDFDataMsg:
+		m.openErr = ""
+		return m, tea.Batch(m.pv.SetVisible(true), m.pv.SetPDFData(msg.name, msg.data))
+
+	case openPDFErrMsg:
+		if msg.err != nil {
+			m.openErr = msg.err.Error()
+		}
+		return m, nil
+
+	case tea.PasteMsg:
+		if cmd := m.handlePaste(msg); cmd != nil {
+			return m, cmd
+		}
+		return m, nil
+
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "ctrl+c", "q":
+		if msg.String() == "ctrl+c" || msg.String() == "q" {
 			return m, tea.Sequence(m.pv.Dispose(), tea.Quit)
+		}
+	}
+
+	if handled, cmd := m.updatePicker(msg); handled {
+		return m, cmd
+	}
+
+	if msg, ok := msg.(tea.KeyMsg); ok {
+		switch msg.String() {
+		case "o":
+			return m, m.startOpenPDF()
 		case "?":
 			m.help.ShowAll = !m.help.ShowAll
 			return m, m.resize()
@@ -225,7 +257,11 @@ func (m model) View() tea.View {
 	// picture.Picture embeds Kitty placement escapes directly inside View(),
 	// so wrapping the content in a lipgloss border preserves them. Glyph mode
 	// just contains styled half-block chars and composes cleanly.
-	body := boxStyle.Render(m.pv.View().Content)
+	innerContent := m.pv.View().Content
+	if pv, active := m.pickerView(); active {
+		innerContent = pv
+	}
+	body := boxStyle.Render(innerContent)
 
 	modeName := "Text"
 	if m.pv.Mode() == ntpdf.ImageMode {
@@ -267,7 +303,9 @@ func (m model) View() tea.View {
 	status := fmt.Sprintf("%s  page %d/%d%s  %s  %s  fit:%s  %s",
 		name, m.pv.Page(), m.pv.NumPages(), zoomTag, modeName, renderName, fitName,
 		kittyBadge(m.pv.KittySupported()))
-	if err := m.pv.Err(); err != nil {
+	if m.openErr != "" {
+		status = errStyle.Render(ntpdf.SanitizeForTerminal(m.openErr)) + "  " + status
+	} else if err := m.pv.Err(); err != nil {
 		status = errStyle.Render(ntpdf.SanitizeForTerminal(err.Error())) + "  " + status
 	}
 	footer := footerStyle.Width(m.width).Render(status)
@@ -284,7 +322,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	demohelp.Main(initialModel(cfg))
+	demohelp.MainWithProgram(initialModel(cfg), setupBridge)
 }
 
 // initialConfig assembles the ntpdf.Config the example launches with.

@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## v0.7.1 (unreleased)
+
+- Add local PDF file opening (`o`) and drag-and-drop support in both native `pdfview` (directory/PDF modal picker and bracketed-paste path drops) and the browser WASM viewer (`Open PDF…` button, drop overlay, and cross-tab local IndexedDB handoff).
+- Initialize `ntwebterm` in parallel before starting the Go WASM runtime in `web/site.js` so `ntpicture`'s 250 ms Kitty capability probe never races cold WebGPU or WASM initialization.
+- Upgrade `nimbleterminal.dev/booba` to v0.13.1 (`ntwebterm` v0.6.1), `nimbleterminal.dev/ntpicture` to v0.2.0 (`NT_KITTY`), `nimbleterminal.dev/ntmediabox` & `ntconfine` to v0.2.0, `charm.land/bubbletea/v2` to v2.2.0 (`nm-wasm-js`), `charm.land/bubbles/v2` to v2.2.2, `charm.land/lipgloss/v2` to v2.1.1, and `golang.org/x/image` to v0.48.0.
+
 ## v0.7.0 (2026-12-01)
 
 `v0.7.0` replaces the PDFium/WASI/JS-shim stack with `ntpdf/native`, a 100% pure-Go (`CGO_ENABLED=0`) PDF parsing, text extraction, and display-list rasterization engine with capability-gated security profiles across native OS targets, browser WebAssembly, and WASI.

@@ -15,7 +15,7 @@ func TestBrowserSharedMemoryLifecycle(t *testing.T) {
 	registry := js.Global().Get("Map").New()
 	js.Global().Set("ghosttyKittySharedMemory", registry)
 	t.Cleanup(func() { js.Global().Set("ghosttyKittySharedMemory", old) })
-	t.Setenv("NTPICTURE_KITTY", "1")
+	t.Setenv("NT_KITTY", "1")
 
 	m := NewWithConfig(Config{
 		Cols:        2,

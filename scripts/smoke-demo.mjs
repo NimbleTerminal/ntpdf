@@ -84,11 +84,32 @@ try {
     await send('n', 'Viewer: name=Example.pdf page=2/3 mode=image fit=contain zoom=1x');
     await send('f', 'Viewer: name=Example.pdf page=2/3 mode=image fit=fill zoom=1x');
     await send('p', 'Viewer: name=Example.pdf page=1/3 mode=image fit=fill zoom=1x');
+
+    assert.equal(typeof globalThis.ntpdf_open_pdf, 'function', 'pdfview exposes ntpdf_open_pdf bridge');
+    const droppedBytes = new Uint8Array(await readFile('conformance/testdata/micro/01-blank.pdf'));
+    assert.equal(globalThis.ntpdf_open_pdf('dropped-smoke.pdf', droppedBytes), true, 'ntpdf_open_pdf accepts PDF bytes');
+    let loaded = false;
+    for (let n = 0; n < 100 && !loaded; n++) {
+      await delay(25);
+      bubbletea_write('\x1b]7501;?\x1b\\');
+      const chunk = bubbletea_read();
+      for (const match of chunk.matchAll(/\x1b\]7501;state=idle:[^\x1b]*:msg=([A-Za-z0-9+/=]+)\x1b\\/g)) {
+        const message = Buffer.from(match[1], 'base64').toString('utf8');
+        if (message.split(' | booba-actions/v1 ')[0] === 'Viewer: name=dropped-smoke.pdf page=1/1 mode=image fit=fill zoom=1x') {
+          loaded = true;
+          break;
+        }
+      }
+    }
+    assert.ok(loaded, 'dropped PDF loaded into WASM pdfview');
   }
 
   bubbletea_write(quit.keys[quit.preferred].key);
   await running;
   assert.equal(exitCode, 0);
+  if (demo === 'pdfview') {
+    assert.equal(typeof globalThis.ntpdf_open_pdf, 'undefined', 'pdfview releases ntpdf_open_pdf on exit');
+  }
   assert.equal(globalThis.bubbletea_exited, true, 'exit published to adapter');
   console.log(`${demo}: startup, actions, resize, exact demo state transitions, and clean exit passed`);
 } finally {
