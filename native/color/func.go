@@ -199,15 +199,16 @@ func unpackNormalizedSamples(raw []byte, bps, count int) []float64 {
 	if maxVal <= 0 {
 		maxVal = 1
 	}
-	bitPos := 0
-	totalBits := len(raw) * 8
+	var bitPos int64
+	bps64 := int64(bps)
+	totalBits := int64(len(raw)) * 8
 	for i := 0; i < count; i++ {
-		if bitPos+bps > totalBits {
+		if bitPos+bps64 > totalBits {
 			break
 		}
 		var v uint64
-		for b := 0; b < bps; b++ {
-			byteIdx := (bitPos + b) >> 3
+		for b := int64(0); b < bps64; b++ {
+			byteIdx := int((bitPos + b) >> 3)
 			bitIdx := 7 - ((bitPos + b) & 7)
 			if (raw[byteIdx]>>bitIdx)&1 != 0 {
 				v = (v << 1) | 1
@@ -215,7 +216,7 @@ func unpackNormalizedSamples(raw []byte, bps, count int) []float64 {
 				v <<= 1
 			}
 		}
-		bitPos += bps
+		bitPos += bps64
 		out[i] = float64(v) / maxVal
 	}
 	return out

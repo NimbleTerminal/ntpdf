@@ -503,11 +503,11 @@ func (it *interpreter) parseOptionalShadingFunctions(d cos.Dict) (color.Function
 
 type meshBitReader struct {
 	data   []byte
-	bitPos int
+	bitPos int64
 }
 
 func (br *meshBitReader) hasBits(n int) bool {
-	return br.bitPos+n <= len(br.data)*8
+	return br.bitPos+int64(n) <= int64(len(br.data))*8
 }
 
 func (br *meshBitReader) alignByte() {
@@ -521,12 +521,12 @@ func (br *meshBitReader) readBits(n int) (uint64, bool) {
 		return 0, false
 	}
 	var v uint64
-	for i := 0; i < n; i++ {
-		bi := (br.bitPos + i) >> 3
+	for i := int64(0); i < int64(n); i++ {
+		bi := int((br.bitPos + i) >> 3)
 		shift := 7 - ((br.bitPos + i) & 7)
 		v = (v << 1) | uint64((br.data[bi]>>shift)&1)
 	}
-	br.bitPos += n
+	br.bitPos += int64(n)
 	return v, true
 }
 

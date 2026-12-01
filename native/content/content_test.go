@@ -202,6 +202,32 @@ func TestStreamPageMetadataWithFormDepthBoundsCallbacks(t *testing.T) {
 	}
 }
 
+func TestImage64BitBPCRejectedBeforeIntTruncation(t *testing.T) {
+	// (1<<32)+8 would truncate to 8 on 32-bit platforms if cast to int before checking bpc64 > 16.
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	o1 := buf.Len()
+	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	o2 := buf.Len()
+	buf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+	o3 := buf.Len()
+	buf.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n")
+	o4 := buf.Len()
+	buf.WriteString("4 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 4294967304 /Length 1 >>\nstream\n\xff\nendstream\nendobj\n")
+	o5 := buf.Len()
+	buf.WriteString("5 0 obj\n<< /Length 8 >>\nstream\n/Im1 Do\n\nendstream\nendobj\n")
+	xr := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 6\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", o1, o2, o3, o4, o5, xr)
+
+	d, err := doc.Open(context.Background(), buf.Bytes(), native.StrictProfile())
+	if err != nil {
+		t.Fatalf("doc.Open: %v", err)
+	}
+	if _, err := content.InterpretPage(context.Background(), d, 1, native.StrictProfile()); err == nil {
+		t.Fatal("expected /BitsPerComponent 4294967304 to be rejected")
+	}
+}
+
 func FuzzContentInterpret(f *testing.F) {
 	microDir := filepath.Join("..", "..", "conformance", "testdata", "micro")
 	if entries, err := os.ReadDir(microDir); err == nil {

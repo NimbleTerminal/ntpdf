@@ -110,7 +110,10 @@ func (it *interpreter) buildImageDraw(
 
 	if isMask {
 		dec := it.parseDecodePairs(d, [][2]float64{{0, 1}})
-		maskImg := unpackStencilMask(id, w, h, interp, payload, dec[0])
+		maskImg, err := unpackStencilMask(id, w, h, interp, payload, dec[0])
+		if err != nil {
+			return nil, err
+		}
 		return &displaylist.ImageDraw{
 			Image:       maskImg,
 			GStateSMask: gs.softMask,
@@ -133,6 +136,9 @@ func (it *interpreter) buildImageDraw(
 		} else {
 			bpc64 = 8
 		}
+	}
+	if bpc64 > 16 {
+		return nil, fmt.Errorf("native/content: unsupported image BitsPerComponent=%d", bpc64)
 	}
 	bpc := int(bpc64)
 
@@ -214,7 +220,7 @@ func (it *interpreter) buildImageDraw(
 		if err != nil {
 			return nil, err
 		}
-		if smInData, ok := d.IntValue("SMaskInData"); ok && smInData > 0 && len(jpxDecoded.Alpha) == w*h {
+		if smInData, ok := d.IntValue("SMaskInData"); ok && smInData > 0 && int64(len(jpxDecoded.Alpha)) == int64(w)*int64(h) {
 			if err := it.requireFeature(native.FeatureImageSMask); err != nil {
 				return nil, err
 			}
@@ -322,17 +328,23 @@ func expandInlineCSValue(v cos.Value) cos.Value {
 	}
 }
 
-func unpackStencilMask(id string, w, h int, interp bool, raw []byte, dec [2]float64) *displaylist.SampledImage {
+func unpackStencilMask(id string, w, h int, interp bool, raw []byte, dec [2]float64) (*displaylist.SampledImage, error) {
+	if w <= 0 || h <= 0 || int64(w) > int64(math.MaxInt)/int64(h) {
+		return nil, fmt.Errorf("native/content: stencil mask %dx%d overflows platform int", w, h)
+	}
+	rowStride := (int64(w) + 7) / 8
+	if int64(h) > int64(math.MaxInt)/max(1, rowStride) {
+		return nil, fmt.Errorf("native/content: stencil mask %dx%d row stride overflows platform int", w, h)
+	}
 	pix := make([]byte, w*h)
-	rowStride := (w + 7) / 8
 	for y := 0; y < h; y++ {
-		rowOff := y * rowStride
+		rowOff := int64(y) * rowStride
 		dstOff := y * w
 		for x := 0; x < w; x++ {
-			byteIdx := rowOff + (x >> 3)
+			byteIdx := rowOff + (int64(x) >> 3)
 			bitVal := 1 // Default unpainted if stream truncated
-			if byteIdx < len(raw) {
-				bitVal = int((raw[byteIdx] >> (7 - (x & 7))) & 1)
+			if byteIdx >= 0 && byteIdx < int64(len(raw)) {
+				bitVal = int((raw[int(byteIdx)] >> (7 - (x & 7))) & 1)
 			}
 			// Interpolate sample in [dec[0], dec[1]]: 0 = paint mask, 1 = transparent
 			dVal := dec[0] + float64(bitVal)*(dec[1]-dec[0])
@@ -351,7 +363,57 @@ func unpackStencilMask(id string, w, h int, interp bool, raw []byte, dec [2]floa
 		Stride:      w,
 		Interpolate: interp,
 		IsMask:      true,
+	}, nil
+}
+
+func checkedRawImageLayout(w, h, nComp, bpc int, maxInt int64) (rowBytes int64, pixBytes int, stride int, err error) {
+	if w <= 0 || h <= 0 || maxInt <= 0 {
+		return 0, 0, 0, fmt.Errorf("native/content: invalid image dimensions %dx%d", w, h)
 	}
+	bitsPerPixel := int64(nComp) * int64(bpc)
+	if bitsPerPixel <= 0 || int64(w) > math.MaxInt64/bitsPerPixel {
+		return 0, 0, 0, fmt.Errorf("native/content: image %dx%d (%dx%d-bit) row bits overflow", w, h, nComp, bpc)
+	}
+	rowBits := int64(w) * bitsPerPixel
+	rowBytes = (rowBits + 7) / 8
+	if rowBytes > maxInt || int64(h) > maxInt/max(1, rowBytes) {
+		return 0, 0, 0, fmt.Errorf("native/content: image %dx%d (%dx%d-bit) byte stride overflows platform int", w, h, nComp, bpc)
+	}
+	stride64 := int64(w) * 4
+	if stride64 > maxInt || int64(h) > maxInt/stride64 {
+		return 0, 0, 0, fmt.Errorf("native/content: image %dx%d RGBA buffer overflows platform int", w, h)
+	}
+	return rowBytes, int(stride64 * int64(h)), int(stride64), nil
+}
+
+func readPackedSample(raw []byte, rowStart, bitPos int64, bpc int) int {
+	rawLen := int64(len(raw))
+	switch bpc {
+	case 8:
+		bi := rowStart + (bitPos >> 3)
+		if bi >= 0 && bi < rawLen {
+			return int(raw[int(bi)])
+		}
+	case 16:
+		bi := rowStart + (bitPos >> 3)
+		if bi >= 0 && bi+1 < rawLen {
+			idx := int(bi)
+			return (int(raw[idx]) << 8) | int(raw[idx+1])
+		}
+	default:
+		var s int
+		for b := int64(0); b < int64(bpc); b++ {
+			bi := rowStart + ((bitPos + b) >> 3)
+			shift := 7 - ((bitPos + b) & 7)
+			if bi >= 0 && bi < rawLen && ((raw[int(bi)]>>shift)&1) != 0 {
+				s = (s << 1) | 1
+			} else {
+				s <<= 1
+			}
+		}
+		return s
+	}
+	return 0
 }
 
 func decodeRawSampledImage(
@@ -372,43 +434,47 @@ func decodeRawSampledImage(
 	if nComp <= 0 || nComp > 32 {
 		return nil, fmt.Errorf("native/content: invalid colour space component count %d", nComp)
 	}
+	rowBytes, pixBytes, stride, err := checkedRawImageLayout(w, h, nComp, bpc, int64(math.MaxInt))
+	if err != nil {
+		return nil, err
+	}
 	maxSample := float64((int(1) << bpc) - 1)
-	rowBits := w * nComp * bpc
-	rowBytes := (rowBits + 7) / 8
 
-	pix := make([]byte, w*h*4)
+	pix := make([]byte, pixBytes)
 	comps := make([]float32, nComp)
 	rawSamples := make([]int, nComp)
+	rawLen := int64(len(raw))
 
 	// Fast path for 8-bpc DeviceRGB and DeviceGray with default [0,1] decode and no colour key
 	if bpc == 8 && len(colorKey) == 0 && isUnitDecode(dec, nComp) {
 		if sp.Name() == "DeviceRGB" && nComp == 3 {
 			for y := 0; y < h; y++ {
-				ro := y * rowBytes
-				do := y * w * 4
+				ro := int64(y) * rowBytes
+				do := y * stride
 				for x := 0; x < w; x++ {
-					si := ro + x*3
+					si := ro + int64(x)*3
 					di := do + x*4
-					if si+2 < len(raw) {
-						pix[di+0] = raw[si+0]
-						pix[di+1] = raw[si+1]
-						pix[di+2] = raw[si+2]
+					if si >= 0 && si+2 < rawLen {
+						idx := int(si)
+						pix[di+0] = raw[idx+0]
+						pix[di+1] = raw[idx+1]
+						pix[di+2] = raw[idx+2]
 					}
 					pix[di+3] = 255
 				}
 			}
-			return &displaylist.SampledImage{ID: id, Width: w, Height: h, Pix: pix, Stride: w * 4, Interpolate: interp}, nil
+			return &displaylist.SampledImage{ID: id, Width: w, Height: h, Pix: pix, Stride: stride, Interpolate: interp}, nil
 		}
 		if sp.Name() == "DeviceGray" && nComp == 1 {
 			for y := 0; y < h; y++ {
-				ro := y * rowBytes
-				do := y * w * 4
+				ro := int64(y) * rowBytes
+				do := y * stride
 				for x := 0; x < w; x++ {
-					si := ro + x
+					si := ro + int64(x)
 					di := do + x*4
 					var g byte
-					if si < len(raw) {
-						g = raw[si]
+					if si >= 0 && si < rawLen {
+						g = raw[int(si)]
 					}
 					pix[di+0] = g
 					pix[di+1] = g
@@ -416,39 +482,17 @@ func decodeRawSampledImage(
 					pix[di+3] = 255
 				}
 			}
-			return &displaylist.SampledImage{ID: id, Width: w, Height: h, Pix: pix, Stride: w * 4, Interpolate: interp}, nil
+			return &displaylist.SampledImage{ID: id, Width: w, Height: h, Pix: pix, Stride: stride, Interpolate: interp}, nil
 		}
 	}
 
 	for y := 0; y < h; y++ {
-		rowStart := y * rowBytes
-		bitPos := 0
+		rowStart := int64(y) * rowBytes
+		var bitPos int64
 		for x := 0; x < w; x++ {
 			for c := 0; c < nComp; c++ {
-				var s int
-				switch bpc {
-				case 8:
-					bi := rowStart + (bitPos >> 3)
-					if bi < len(raw) {
-						s = int(raw[bi])
-					}
-				case 16:
-					bi := rowStart + (bitPos >> 3)
-					if bi+1 < len(raw) {
-						s = (int(raw[bi]) << 8) | int(raw[bi+1])
-					}
-				default:
-					for b := 0; b < bpc; b++ {
-						bi := rowStart + ((bitPos + b) >> 3)
-						shift := 7 - ((bitPos + b) & 7)
-						if bi < len(raw) && ((raw[bi]>>shift)&1) != 0 {
-							s = (s << 1) | 1
-						} else {
-							s <<= 1
-						}
-					}
-				}
-				bitPos += bpc
+				s := readPackedSample(raw, rowStart, bitPos, bpc)
+				bitPos += int64(bpc)
 				rawSamples[c] = s
 				d0, d1 := 0.0, 1.0
 				if c < len(dec) {
@@ -472,7 +516,7 @@ func decodeRawSampledImage(
 			}
 
 			col := sp.ToSRGB(comps)
-			di := (y*w + x) * 4
+			di := y*stride + x*4
 			pix[di+0] = byte(color.Clamp01(col.R)*255 + 0.5)
 			pix[di+1] = byte(color.Clamp01(col.G)*255 + 0.5)
 			pix[di+2] = byte(color.Clamp01(col.B)*255 + 0.5)
@@ -485,7 +529,7 @@ func decodeRawSampledImage(
 		Width:       w,
 		Height:      h,
 		Pix:         pix,
-		Stride:      w * 4,
+		Stride:      stride,
 		Interpolate: interp,
 	}, nil
 }
@@ -531,6 +575,9 @@ func (it *interpreter) decodeDCTImage(
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
 		w, h = wantW, wantH
+	}
+	if w <= 0 || h <= 0 || int64(w) > int64(math.MaxInt)/4 || int64(h) > int64(math.MaxInt)/(int64(w)*4) {
+		return nil, fmt.Errorf("native/content: DCT image %dx%d RGBA buffer overflows platform int", w, h)
 	}
 	nComp := sp.NumComponents()
 	pix := make([]byte, w*h*4)
@@ -769,6 +816,9 @@ func (it *interpreter) decodeSMaskStream(smSt *cos.Stream, depth int) (*displayl
 	if !okBPC || bpc64 <= 0 {
 		bpc64 = 8
 	}
+	if bpc64 > 16 {
+		return nil, nil, fmt.Errorf("native/content: unsupported /SMask BitsPerComponent=%d", bpc64)
+	}
 	interp := it.dictBool(d, "Interpolate", "I")
 
 	payload, codec, codecParms, err := it.file.DecodeImageStream(it.ctx, smSt, it.profile)
@@ -785,6 +835,9 @@ func (it *interpreter) decodeSMaskStream(smSt *cos.Stream, depth int) (*displayl
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if int64(w) > int64(math.MaxInt)/int64(h) {
+		return nil, nil, fmt.Errorf("native/content: /SMask %dx%d buffer overflows platform int", w, h)
 	}
 
 	alphaPix := make([]byte, w*h)
