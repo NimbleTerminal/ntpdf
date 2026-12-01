@@ -111,6 +111,8 @@ func cmdRun(args []string) error {
 	rootFlag := fs.String("root", "", "repository root")
 	profileName := fs.String("profile", "strict", "profile preset (strict, safe, locked, default)")
 	cacheOnly := fs.Bool("cache-only", false, "require golden/cache hits (pure-Go default)")
+	requirePublic := fs.Bool("require-public", false, "fail if any out-of-tree public corpus file or cache entry is missing")
+	noWrite := fs.Bool("no-write", false, "verify conformance without writing report.json or REPORT.md")
 	updateBaseline := fs.Bool("update-baseline", false, "write passing pages to conformance/baseline.json")
 	allowRegression := fs.Bool("allow-regression", false, "permit downward baseline update (requires DECISIONS.md note)")
 	reportJSON := fs.String("json", "", "output JSON path (default conformance/report.json)")
@@ -146,10 +148,11 @@ func cmdRun(args []string) error {
 
 	ctx := context.Background()
 	rep, err := conformance.Run(ctx, manifest, conformance.RunConfig{
-		RepoRoot:   root,
-		Profile:    prof,
-		Thresholds: conformance.DefaultThresholds(),
-		Oracle:     oracle,
+		RepoRoot:      root,
+		Profile:       prof,
+		Thresholds:    conformance.DefaultThresholds(),
+		Oracle:        oracle,
+		RequirePublic: *requirePublic,
 	})
 	if err != nil {
 		return err
@@ -162,31 +165,43 @@ func cmdRun(args []string) error {
 	}
 	regressions := rep.CheckRatchet(baseline)
 
-	jsonOut := *reportJSON
-	if jsonOut == "" {
-		jsonOut = filepath.Join(root, "conformance", "report.json")
+	if rep.SkippedFiles > 0 {
+		fmt.Printf("Scoreboard (%s): %d pages (%d files evaluated, %d public files unfetched) — PASS=%d  DECLINED=%d  DIFF=%d  ERROR=%d  PANIC=%d  TIMEOUT=%d\n",
+			prof.Name, rep.TotalPages, rep.TotalFiles, rep.SkippedFiles, rep.Pass, rep.Declined, rep.Diff, rep.Error, rep.Panic, rep.Timeout)
+	} else {
+		fmt.Printf("Scoreboard (%s): %d pages — PASS=%d  DECLINED=%d  DIFF=%d  ERROR=%d  PANIC=%d  TIMEOUT=%d\n",
+			prof.Name, rep.TotalPages, rep.Pass, rep.Declined, rep.Diff, rep.Error, rep.Panic, rep.Timeout)
 	}
-	mdOut := *reportMD
-	if mdOut == "" {
-		mdOut = filepath.Join(root, "conformance", "REPORT.md")
-	}
-
-	rawJSON, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(jsonOut, append(rawJSON, '\n'), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(mdOut, []byte(conformance.FormatMarkdown(rep)), 0o644); err != nil {
-		return err
-	}
-
-	fmt.Printf("Scoreboard (%s): %d pages — PASS=%d  DECLINED=%d  DIFF=%d  ERROR=%d  PANIC=%d  TIMEOUT=%d\n",
-		prof.Name, rep.TotalPages, rep.Pass, rep.Declined, rep.Diff, rep.Error, rep.Panic, rep.Timeout)
 	fmt.Printf("Structure: %d matched, %d declined, %d failed | Inventory tags matched: %d/%d\n",
 		rep.StructureMatched, rep.StructureDecline, rep.StructureFailed, rep.InventoryMatched, rep.TotalFiles)
-	fmt.Printf("Wrote %s and %s\n", jsonOut, mdOut)
+
+	if !*noWrite {
+		jsonOut := *reportJSON
+		if jsonOut == "" {
+			jsonOut = filepath.Join(root, "conformance", "report.json")
+		}
+		mdOut := *reportMD
+		if mdOut == "" {
+			mdOut = filepath.Join(root, "conformance", "REPORT.md")
+		}
+
+		rawJSON, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(jsonOut, append(rawJSON, '\n'), 0o644); err != nil {
+			return err
+		}
+		if *reportMD == "" && rep.SkippedFiles > 0 {
+			fmt.Printf("Wrote %s (preserved %s because %d public file(s) were unfetched; pass -md explicitly to write a partial report)\n",
+				jsonOut, mdOut, rep.SkippedFiles)
+		} else {
+			if err := os.WriteFile(mdOut, []byte(conformance.FormatMarkdown(rep)), 0o644); err != nil {
+				return err
+			}
+			fmt.Printf("Wrote %s and %s\n", jsonOut, mdOut)
+		}
+	}
 
 	if len(regressions) > 0 && !*allowRegression {
 		return fmt.Errorf("baseline regression on %d page(s): %v", len(regressions), regressions)

@@ -41,6 +41,12 @@ tasks:
       - go test ./...
       - go -C examples test ./...
 
+  test-race:
+    desc: 'Run Go unit tests with race detector'
+    cmds:
+      - go test -race -count=1 . ./internal/... ./render/... ./pdfdoc/... ./native/... ./conformance/cmd/...
+      - go -C examples test -race -count=1 ./...
+
   fuzz:
     desc: 'Discover and fuzz all native targets (FUZZTIME per target; FUZZPARALLEL workers)'
     vars:
@@ -57,6 +63,19 @@ tasks:
     cmds:
       - go test -tags=integration ./...
 
+  conform:
+    desc: 'Verify differential conformance (committed micro+regress, plus public when cached)'
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go run ./conformance/cmd/ntpdf-conform --cache-only --no-write
+
+  check-cross:
+    desc: 'Verify pure-Go 32-bit Linux and WASI builds'
+    cmds:
+      - GOOS=linux GOARCH=386 go test -exec=true ./pdfdoc/... ./native/...
+      - GOOS=wasip1 GOARCH=wasm go build ./native/... ./pdfdoc/...
+
   test-wasm:
     desc: 'Run all Go tests under Node WASM'
     env:
@@ -65,6 +84,15 @@ tasks:
       GOARCH: wasm
     cmds:
       - 'go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./... ./examples/...'
+
+  test-wasm-transport:
+    desc: 'Test browser shared-memory picture transport under Node WASM'
+    env:
+      GOWORK: '{{.ROOT_DIR}}/wasm.work'
+      GOOS: js
+      GOARCH: wasm
+    cmds:
+      - 'go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" . -run TestBrowserSharedMemoryLifecycle -v'
 
   vet:
     desc: 'Run go vet'
@@ -77,6 +105,25 @@ tasks:
     cmds:
       - go build ./...
       - task: build-examples
+
+  ci:
+    desc: 'Run full CI checks (vet, tests, integration, conformance, cross-target, WASM site, and fuzz smoke)'
+    vars:
+      FUZZTIME: '{{.FUZZTIME | default "5s"}}'
+      FUZZPARALLEL: '{{.FUZZPARALLEL | default "2"}}'
+    cmds:
+      - task: vet
+      - task: test
+      - task: test-integration
+      - task: conform
+      - task: check-cross
+      - task: build
+      - task: build-wasm-site
+      - task: test-wasm-transport
+      - task: fuzz
+        vars:
+          FUZZTIME: '{{.FUZZTIME}}'
+          FUZZPARALLEL: '{{.FUZZPARALLEL}}'
 
   clean:
     desc: 'Clean built examples and generated site artifacts'
@@ -110,8 +157,6 @@ tasks:
 
   build-examples:
     desc: 'Build all native demos'
-    deps:
-      - go-tidy
     cmds:
       - mkdir -p bin
       - for: [gallery, report, inspector, pagedims, pdfview]
@@ -119,8 +164,6 @@ tasks:
 
   build-ex-pdfview:
     desc: 'Build the pdfview example'
-    deps:
-      - go-tidy
     cmds:
       - mkdir -p bin
       - go -C examples build -o ../bin/ntpdf-pdfview ./pdfview
@@ -130,7 +173,6 @@ tasks:
 
   build-wasm:
     desc: 'Build all browser WASM demos'
-    deps: [go-tidy]
     env:
       GOWORK: '{{.ROOT_DIR}}/wasm.work'
       GOOS: js
@@ -171,6 +213,18 @@ tasks:
 
 ###############################################################################
 # Demo gif
+
+  record-validate:
+    desc: 'Validate demo tape via ntrecord'
+    cmds:
+      - ntrecord validate ./examples/pdfview/demo.tape
+
+  record:
+    desc: 'Generate demo gif via ntrecord (includes Kitty graphics)'
+    deps:
+      - build-ex-pdfview
+    cmds:
+      - ntrecord ./examples/pdfview/demo.tape
 
   vhs-validate:
     desc: 'Validate vhs tape file'

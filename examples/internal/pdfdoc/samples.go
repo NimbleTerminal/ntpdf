@@ -131,7 +131,7 @@ func BuildArchitectureDeck() []byte {
 		line3    string
 		accent   RGB
 	}{
-		{32, "STAGE 01", "Document Loader", "ledongthuc/pdf text runs", "Pure-Go ntpdf/native", "Resource & DoS guardrails", th.C1},
+		{32, "STAGE 01", "Document Loader", "ntpdf/pdfdoc text runs", "Pure-Go ntpdf/native", "Resource & DoS guardrails", th.C1},
 		{268, "STAGE 02", "Viewport & Cache", "LRU page bitmap cache", "Dynamic DPI auto-scaling", "Normalized zoom & pan", th.C2},
 		{504, "STAGE 03", "ntpicture.Picture", "Kitty APC & POSIX SHM", "Browser shared-memory RGBA", "Half-block glyph fallback", th.C3},
 	}
@@ -209,11 +209,11 @@ func BuildArchitectureDeck() []byte {
 	p3.Text(428, 286, FontSansBold, 13, th.Title, "DEFAULT SAFETY LIMITS")
 	p3.Line(428, 272, 672, 272, 1.0, th.Border)
 	limits := [][2]string{
-		{"MaxFileBytes", "64 MiB"},
-		{"MaxPages", "2000 pages"},
-		{"MaxRenderDPI", "300 DPI"},
-		{"MaxPagePixels", "16 MP / page"},
-		{"MaxImagesPerPage", "1024 images"},
+		{"MaxFileBytes", "256 MiB"},
+		{"MaxPages", "10,000 pages"},
+		{"MaxStreamBytes", "256 MiB"},
+		{"MaxRenderDPI", "600 DPI"},
+		{"MaxRenderPixels", "100 MP / page"},
 		{"PageCacheSize", "3 pages (LRU)"},
 	}
 	for i, kv := range limits {
@@ -355,7 +355,7 @@ func BuildCloudInvoice() []byte {
 	p1.Line(52, 538, 560, 538, 1.0, th.Border)
 	p1.Text(52, 520, FontMono, 9.5, th.C1, "SKU          SERVICE DESCRIPTION                QTY          AMOUNT")
 	items := [][4]string{
-		{"NM-PDF-RT", "Dedicated PDFium Worker Pool", "12 nodes", "$9,600.00"},
+		{"NM-PDF-RT", "Confined Native PDF Worker Pool", "12 nodes", "$9,600.00"},
 		{"NM-KIT-SHM", "High-Throughput Edge Bandwidth", "48 TB", "$6,200.00"},
 		{"NM-SVG-STG", "Vector Telemetry Stage Cluster", "8 nodes", "$5,400.00"},
 		{"NM-ARC-S3", "Encrypted Document Vault", "120 TB", "$3,600.00"},

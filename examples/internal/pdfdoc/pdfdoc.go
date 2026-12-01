@@ -3,8 +3,8 @@
 //
 // Every generated document includes positioned Type1 text (/Helvetica,
 // /Helvetica-Bold, /Courier with /WinAnsiEncoding) and vector graphics paths
-// so both ntpdf.ImageMode (PDFium rasterization) and ntpdf.TextMode
-// (ledongthuc/pdf positioned text extraction) produce rich output.
+// so both ntpdf.ImageMode (pure-Go ntpdf/native rasterization) and ntpdf.TextMode
+// (ntpdf/pdfdoc positioned text extraction via ntpdf/native) produce rich output.
 package pdfdoc
 
 import (
@@ -127,7 +127,7 @@ func (p *Page) CircleFill(cx, cy, r float64, fill RGB) {
 }
 
 // DrawBadgeImage places an embedded 8x8 RGB Image XObject at (x, y, w, h) so
-// both PDFium rasterization and TextMode image-placeholder detection see an
+// both ImageMode rasterization and TextMode image-placeholder detection see an
 // embedded /Subtype /Image resource on the page.
 func (p *Page) DrawBadgeImage(x, y, w, h float64) {
 	p.hasBadgeImage = true

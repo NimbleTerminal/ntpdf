@@ -120,15 +120,16 @@ for its protocol and OS confinement boundaries.
   Negative ntpdf limits cannot remove these bounds. The worker also checks
   session, request, and wire image budgets before allocating an RGBA conversion
   buffer; an application image-budget error can leave the session usable.
-- PDF worker metadata uses a required versioned envelope. The host rejects
-  missing/unknown versions, inconsistent page counts, invalid geometry, and
-  invalid text/image counts. It caps metadata at **8 MiB**, **10,000 pages**,
-  **100,000 total text runs**, and **1024 image placeholders per page**. Stricter
-  configured page/image caps apply as well. Array counts and nesting/token
-  budgets are checked before allocating typed page/run collections. Coordinates
-  must be finite and within ±1 billion points; font names and individual text
-  strings are bounded at 4096 bytes and 64 KiB respectively. Old workers without
-  this envelope are rejected; deploy host and worker builds together.
+- PDF worker metadata uses a required versioned envelope (`internal/workerwire`)
+  streamed incrementally per page and text run so neither worker nor host buffers
+  unbounded intermediate run slices. Both sides enforce caps of **8 MiB**,
+  **10,000 pages**, **100,000 total text runs**, and **1024 image placeholders
+  per page**, with stricter configured page/image caps applied monotonically.
+  Array counts and nesting/token budgets are checked before allocating typed
+  page/run collections. Coordinates must be finite and within ±1 billion points;
+  font names and individual text strings are bounded at 4096 bytes and 64 KiB
+  respectively. Old workers without this envelope are rejected; deploy host and
+  worker builds together.
 - ntmediabox sanitizes worker error strings. Metadata bytes are structured
   untrusted data and are never printed directly. ntpdf filters non-printable
   characters when placing text and sanitizes its own status labels. Applications
@@ -186,21 +187,34 @@ task fuzz                                  # 10 seconds per target, 2 workers
 task fuzz FUZZTIME=60s FUZZPARALLEL=4        # duration and parallelism per target
 ```
 
-| Target | Invariant or boundary |
-| --- | --- |
-| `FuzzDecodeWorkerPages` | Accepted metadata respects geometry, text, page/run counts, and configured image/page limits |
-| `FuzzWorkerPagesRoundTrip` | Structured page metadata survives encoding/decoding without loss and tighter page limits reject it |
-| `FuzzSanitizeForTerminal` | Output is valid printable UTF-8 and sanitization is idempotent |
-| `FuzzLayoutRuns` | Host viewport dimensions bound the grid; hostile text and coordinates cannot emit control characters or panic layout |
-| `FuzzCheckedWorkerImage` | Image budgets agree with an arbitrary-precision bounds oracle; rejected images never reach pixel conversion |
-| `FuzzPDFStreamPreflight` | Arbitrary input exercises raw preflight without panic recovery hiding crashes |
-| `FuzzPDFStructuredPreflight` | Rebuilt stream lengths, xref offsets, and compression let mutations reach object streams, xref records, and filter chains |
-| `FuzzPDFXrefBoundaries` | Redirecting a live xref entry into an accepted document's string, comment, or stream is rejected |
-| `FuzzPDFStreamFilterRoundTrip` | ASCIIHex, ASCII85, and literal/repeated RunLength streams decode back to their source bytes |
-| `FuzzPDFStreamFilterChunks` | Malformed ASCIIHex and RunLength streams have bounded expansion and consistent output/errors across read sizes |
+| Package | Target | Invariant or boundary |
+| --- | --- | --- |
+| `.` | `FuzzDecodeWorkerPages` | Accepted metadata respects geometry, text, page/run counts, and configured image/page limits |
+| `.` | `FuzzWorkerPagesRoundTrip` | Structured page metadata survives streaming encoding/decoding without loss and tighter page limits reject it |
+| `.` | `FuzzSanitizeForTerminal` | Output is valid printable UTF-8 with C0/C1 and bidi controls stripped idempotently |
+| `.` | `FuzzLayoutRuns` | Host viewport dimensions bound the grid; hostile text and coordinates cannot emit control characters or panic layout |
+| `.` | `FuzzCheckedWorkerImage` | Image budgets agree with an arbitrary-precision bounds oracle; rejected images never reach pixel conversion |
+| `./render` | `FuzzConfinedWorkerOpenMeta` | Confined `render` worker open metadata honors wire caps, geometry validation, and monotonic profile limits |
+| `./pdfdoc` | `FuzzPDFStreamPreflight` | Arbitrary input exercises raw preflight without panic recovery hiding crashes |
+| `./pdfdoc` | `FuzzPDFStructuredPreflight` | Rebuilt stream lengths, xref offsets, and compression let mutations reach object streams, xref records, and filter chains |
+| `./pdfdoc` | `FuzzPDFXrefBoundaries` | Redirecting a live xref entry into an accepted document's string, comment, or stream is rejected |
+| `./pdfdoc` | `FuzzPDFStreamFilterRoundTrip` | ASCIIHex, ASCII85, and literal/repeated RunLength streams decode back to their source bytes |
+| `./pdfdoc` | `FuzzPDFStreamFilterChunks` | Malformed ASCIIHex and RunLength streams have bounded expansion and consistent output/errors across read sizes |
+| `./native/cos` | `FuzzCOSOpen` | COS lexer, classic/stream xref tables, `/ObjStm` unpacking, and optional xref repair obey object/byte budgets without panicking |
+| `./native/filter` | `FuzzLosslessFilters` | Flate, LZW, ASCIIHex, ASCII85, RunLength, CCITT Group 3/4 fax, and TIFF/PNG predictors enforce per-stream and cumulative inflation caps |
+| `./native/filter` | `FuzzJBIG2Decode` | JBIG2 arithmetic/MMR/halftone/symbol segment decoding stays within pixel and allocation budgets on malformed bitstreams |
+| `./native/filter` | `FuzzJPXDecode` | JPEG 2000 (`JPXDecode`) box/codestream/EBCOT/wavelet decoding stays within tile, component, and pixel budgets |
+| `./native/inventory` | `FuzzInventoryInspect` | Upfront document feature inventory traverses cyclic/malformed catalogs and resources within object and depth budgets |
+| `./native/font` | `FuzzType1Font` | Type 1 ASCII/`eexec`/CharString decryption and glyph outline parsing never panic or exceed contour bounds |
+| `./native/font` | `FuzzEmbeddedFontPrograms` | TrueType, OpenType, CFF, and CIDFont program loaders handle truncated or hostile tables without panicking |
+| `./native/text` | `FuzzCMapParser` | ToUnicode and CID CMap parsers bound code-space ranges, `bfrange` expansions, and `/UseCMap` recursion |
+| `./native/color` | `FuzzType4Calculator` | PostScript Type 4 tint/shading calculator functions enforce stack, operator, and domain/range bounds without branching loops |
+| `./native/color` | `FuzzICCProfile` | ICC v2/v4 profile header, tag table, LUT, and parametric curve parsers reject malformed offsets without out-of-bounds reads |
+| `./native/content` | `FuzzContentInterpret` | Content-stream interpreter, nested Form XObjects, patterns, transparency groups, and text state honor operator/depth/pixel budgets |
+| `./native/content` | `FuzzMeshShading` | Coons/Tensor/Gouraud mesh shadings (Types 4–7) bound bit-packed stream reads and subdivision depth |
 
-`task fuzz` uses `scripts/fuzz.sh` to discover targets in the library and examples
-modules. CI runs the same script for five seconds per target on pushes and pull
+`task fuzz` uses `scripts/fuzz.sh` to discover all 23 targets across the repository.
+CI runs the same script for five seconds per target on pushes and pull
 requests and uploads crash reproducers as the `fuzz-crash-corpus` artifact on
 failure; the continuous campaigns are handled by
 [ntfuzz](https://github.com/NimbleTerminal/ntfuzz). The existing `ntpdf` fleet entry
@@ -212,9 +226,9 @@ Inspect project status and crashes at the
 [public dashboard](https://fuzz.nimbleterminal.com) or its
 [projects API](https://fuzz.nimbleterminal.com/api/projects). The public service
 is a read-only snapshot; campaign configuration and crash triage belong to the
-private ntfuzz operator service. Preserve minimized crash inputs in this repo's
-`testdata/fuzz/<target>/` (or `pdfdoc/testdata/fuzz/<target>/`) before fixing the
-failure so both normal tests and future campaigns retain the regression.
+private ntfuzz operator service. Preserve minimized crash inputs in the affected
+package's `testdata/fuzz/<target>/` directory before fixing the failure so both
+normal tests and future campaigns retain the regression.
 
 For one longer campaign, select an exact target:
 
@@ -222,10 +236,8 @@ For one longer campaign, select an exact target:
 go test ./pdfdoc -run='^$' -fuzz='^FuzzPDFStructuredPreflight$' -fuzztime=5m -parallel=4
 ```
 
-The preflight targets cap input, decoded bytes, image pixels, and cooperative
-work time. Separate native fuzz targets (`FuzzCOSOpen`, `FuzzDecodePipeline`,
-`FuzzInspect`, `FuzzInterpretPage`, `FuzzConfinedWorkerOpenMeta`) directly fuzz
-the pure-Go `ntpdf/native` and `ntpdf/render` parser, filter pipeline, feature
-inventory, content interpreter, and confined worker wire metadata under tight
-budgets. Keep regression inputs from real failures; Go writes minimized failing
-inputs under the affected package's `testdata/fuzz/<target>/` directory.
+All preflight and `ntpdf/native` fuzz targets cap input bytes, decoded stream
+bytes, image pixels, recursion depth, and cooperative work time so pathological
+inputs terminate cleanly rather than exhausting memory or CPU. Keep regression
+inputs from real failures; Go writes minimized failing inputs under the affected
+package's `testdata/fuzz/<target>/` directory.

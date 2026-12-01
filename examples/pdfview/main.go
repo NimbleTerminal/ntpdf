@@ -232,8 +232,8 @@ func (m model) View() tea.View {
 		modeName = "Image"
 		if !m.pv.HasRenderer() {
 			// ImageMode is selected but no Renderer is attached — either
-			// no factory configured (typical on wasip1/wasm), or the factory
-			// errored. Surface the specific cause when we have one so
+			// no factory configured, or the factory errored or declined.
+			// Surface the specific cause when we have one so
 			// the user understands why pressing 'm' produced no change.
 			// Sanitize the error text: factory errors can echo back
 			// hostile filenames or PDF-derived bytes.

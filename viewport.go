@@ -30,7 +30,7 @@ const (
 )
 
 // subImager is the SubImage signature implemented by concrete image
-// types in image/. *image.RGBA (pdfium's output, plus our deep-copy),
+// types in image/. *image.RGBA (ntpdf/native's output, plus our deep-copy),
 // *image.NRGBA, *image.YCbCr etc. all satisfy it. Hosts that hand us
 // other image types via SetPageImage fall through to the draw.Draw path
 // in cropToViewport.

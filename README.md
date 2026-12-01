@@ -49,7 +49,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) View() tea.View { return m.pv.View() }
 
 func main() {
-    pv := ntpdf.NewWithConfig(ntpdf.Config{InitialPath: os.Args[1]})
+    pv := ntpdf.NewWithConfig(ntpdf.Config{
+        InitialPath: os.Args[1],
+        DefaultMode: ntpdf.ImageMode, // omit for TextMode default
+    })
     if _, err := tea.NewProgram(model{pv: pv}).Run(); err != nil {
         fmt.Println(err); os.Exit(1)
     }
@@ -85,7 +88,7 @@ The browser demos use booba v0.12.1 and request `ntpicture`'s Kitty shared-memor
 
 | Mode | What it does | Where it works |
 |---|---|---|
-| `ntpdf.TextMode` (default) | Plain positioned text via `pdfdoc` / `ledongthuc/pdf`, styled with lipgloss; embedded images shown as boxed placeholders | Everywhere, including `js/wasm` and `wasip1/wasm` |
+| `ntpdf.TextMode` (default) | Lazy per-page positioned text via `ntpdf/pdfdoc` (using `ntpdf/native` with legacy fallback), styled with lipgloss; embedded images shown as boxed placeholders | Everywhere, including `js/wasm` and `wasip1/wasm` |
 | `ntpdf.ImageMode` | Rasterized page via a `Renderer` (default: pure-Go `ntpdf/native`), fed to `nimbleterminal.dev/ntpicture`. Supports zoom (`+`/`-` up to ×64) and pan (arrow keys when zoomed) | Everywhere — native OS, `GOOS=js GOARCH=wasm`, and `GOOS=wasip1 GOARCH=wasm` |
 
 `pv.ToggleMode()` returns a `tea.Cmd` that swaps modes and re-renders. Image mode internally uses `ntpicture.PictureGlyph` (universal half-blocks) or `ntpicture.PictureKitty` (high-resolution); switch between them with `pv.ToggleRenderMode()`.
@@ -153,6 +156,13 @@ PDF metadata, error messages, and host-supplied paths can carry C0/C1 control se
 - **PDFs are read into memory before parsing/rasterization.** Both `SetPDF` and `SetPDFData` operate on a bounded `[]byte` slice capped by `Limits.MaxFileBytes`.
 - **Unsupported or active PDF features decline cleanly.** Documents requiring non-empty user passwords, public-key encryption, XFA forms, JavaScript, `/Launch`, or 3D/multimedia annotations return a structured `*native.DeclinedError` rather than misrendering; in the TUI widget, ImageMode gracefully falls back to TextMode when a document or page declines.
 - **Kitty placement composition through lipgloss** is best-effort. `ntpicture.Picture.View()` embeds the Kitty placement escapes directly in the rendered string, which composes cleanly inside `lipgloss.JoinVertical` and basic borders. Glyph mode has no such caveat.
+
+## Conformance & Documentation
+
+- **[STATUS.md](./STATUS.md)** — `ntpdf/native` differential conformance scoreboard (`46 PASS / 3 DECLINED / 0 DIFF` across the `40` committed `micro` + `regress` fixtures; `108 PASS / 10 DECLINED / 0 DIFF / 0 ERROR` across all `76` files / `118` pages including out-of-tree public corpora) and ISO 32000-2 feature disposition.
+- **[SECURITY.md](./SECURITY.md)** — loading paths, `ntmediabox` + `ntconfine` OS worker confinement, capability profiles, resource limits, and the 23-target fuzz suite.
+- **[DECISIONS.md](./DECISIONS.md)** — perceptual Oklab pixel comparison calibration and rendering parity notes.
+- **[AGENTS.md](./AGENTS.md)** — contributor and AI coding agent reference for package boundaries, cross-target builds, fuzzing, and conformance checks (`task ci`, `task conform`).
 
 ## Acknowledgments
 

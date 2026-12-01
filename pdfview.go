@@ -1,8 +1,9 @@
 // Package ntpdf is a Bubble Tea v2 widget that renders PDF documents in
 // the terminal. It offers two modes:
 //
-//   - TextMode extracts plain text via ledongthuc/pdf (pure Go, WASM-safe)
-//     and substitutes glyph placeholders for embedded images.
+//   - TextMode extracts positioned text lazily via ntpdf/pdfdoc (using
+//     ntpdf/native with legacy fallback, pure Go and WASM-safe) and
+//     substitutes glyph placeholders for embedded images.
 //   - ImageMode rasterizes each page via a per-document Renderer and
 //     feeds the bitmap to nimbleterminal.dev/ntpicture, which renders Kitty
 //     graphics when the terminal supports it and falls back to half-

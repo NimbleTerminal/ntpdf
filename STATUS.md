@@ -1,7 +1,7 @@
 # `ntpdf` Native Renderer Status (`STATUS.md`)
 
-Snapshot after **Stages 1–7 + Optional Content (`/OCProperties`) + Predefined Adobe CJK CMaps + Complete PDFium Removal + License Cleanup**:
-`ntpdf` is now **100% pure Go** (`CGO_ENABLED=0`) across native OS targets, `GOOS=js GOARCH=wasm`, and `GOOS=wasip1 GOARCH=wasm` with zero `go-pdfium`, `wazero`, or `ntshim/pdfium` dependencies and zero AGPL test assets.
+Snapshot for **`v0.7.0`** (**Stages 1–7 + Optional Content (`/OCProperties`) + Predefined Adobe CJK CMaps + Group 3/4 CCITT Fax (`K < 0`, `K = 0`, `K > 0`) + Lazy Loading + Confined Streaming Worker + 23 Fuzz Targets + Complete PDFium Removal**):
+`ntpdf` is **100% pure Go** (`CGO_ENABLED=0`) across native OS targets, `GOOS=js GOARCH=wasm`, and `GOOS=wasip1 GOARCH=wasm` with zero `go-pdfium`, `wazero`, or `ntshim/pdfium` dependencies and zero AGPL test assets.
 
 ---
 
@@ -14,6 +14,7 @@ Snapshot after **Stages 1–7 + Optional Content (`/OCProperties`) + Predefined 
 | `public` (`veraPDF`, `pdf.js`, `Isartor`, `GovDocs1`) | 36 | 69 | **62 (89.9%)** | **7 (10.1%)** | **0** | **0** | **0** | **0** |
 | **Total** | **76** | **118** | **108 (91.5%)** | **10 (8.5%)** | **0** | **0** | **0** | **0** |
 
+> - **Committed vs. out-of-tree tiers:** `micro` and `regress` (`40` files, `49` pages: **`46` `PASS`, `3` `DECLINED`, `0` `DIFF`**) and their golden expectations (`conformance/expected/`) are committed in git and verified offline by `go test ./conformance` and `task conform` (`ntpdf-conform --cache-only --no-write`). The `public` tier (`36` files, `69` pages) uses gitignored `conformance/.corpora/` (`ntpdf-conform fetch`) and `conformance/.cache/`; pass `--require-public` to fail closed if `public` files or caches are absent.
 > - **Suite breakdown in `public` (`36` files, `69` pages):**
 >   - `veraPDF` (`12` PDF/A-1b & PDF/A-2b files): **`12 / 12` (`100%`) `PASS`**
 >   - `GovDocs1` (`6` real-world US Gov multi-page PDFs, `18` pages): **`18 / 18` (`100%`) `PASS`**
