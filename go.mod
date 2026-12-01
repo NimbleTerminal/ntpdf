@@ -11,10 +11,10 @@ require (
 	charm.land/lipgloss/v2 v2.0.6
 	github.com/go-text/typesetting v0.3.5
 	github.com/ledongthuc/pdf v0.0.0-20261020125853-5e46805f718e
-	golang.org/x/image v0.47.0
+	golang.org/x/image v0.48.0
 	nimbleterminal.dev/ntfonts v0.3.1
-	nimbleterminal.dev/ntmediabox v0.1.0
-	nimbleterminal.dev/ntpicture v0.1.5
+	nimbleterminal.dev/ntmediabox v0.2.0
+	nimbleterminal.dev/ntpicture v0.2.0
 )
 
 require (
@@ -31,9 +31,9 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v1.3.1 // indirect
-	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
-	nimbleterminal.dev/ntconfine v0.1.1 // indirect
-	nimbleterminal.dev/ntconfine/pkg/confine v0.1.0 // indirect
-	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.1.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	nimbleterminal.dev/ntconfine v0.2.0 // indirect
+	nimbleterminal.dev/ntconfine/pkg/confine v0.2.0 // indirect
+	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.2.0 // indirect
 )
