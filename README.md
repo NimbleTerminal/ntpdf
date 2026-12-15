@@ -82,7 +82,7 @@ All five examples also compile to WebAssembly and run in the browser via [`booba
 task serve-wasm-site   # builds web/demos/*.wasm, stages booba assets, serves http://localhost:8000/web/
 ```
 
-The browser demos use booba v0.13.1 (ntwebterm v0.6.1) and request `ntpicture`'s Kitty shared-memory transport, passing raw RGBA frames without PNG encoding or base64 image payloads, and falling back to direct PNG when the browser bridge is unavailable. Call `Model.Dispose()` (returning the terminal placement cleanup `tea.Cmd`) or `Model.Close()` when disposing the widget.
+The browser demos use booba v0.14.0 (`@nimbleterminal/ntwebterm` v0.6.2) and request `ntpicture`'s Kitty shared-memory transport, passing raw RGBA frames without PNG encoding or base64 image payloads, and falling back to direct PNG when the browser bridge is unavailable. Call `Model.Dispose()` (returning the terminal placement cleanup `tea.Cmd`) or `Model.Close()` when disposing the widget.
 
 ## Modes
 
@@ -152,7 +152,6 @@ PDF metadata, error messages, and host-supplied paths can carry C0/C1 control se
 
 ## Known caveats
 
-- **WASM dependencies.** `wasm.work` selects the Bubble Tea fork with browser support; native builds use the upstream dependency in `go.mod`. The WASM tasks and CI select this workspace automatically.
 - **PDFs are read into memory before parsing/rasterization.** Both `SetPDF` and `SetPDFData` operate on a bounded `[]byte` slice capped by `Limits.MaxFileBytes`.
 - **Unsupported or active PDF features decline cleanly.** Documents requiring non-empty user passwords, public-key encryption, XFA forms, JavaScript, `/Launch`, or 3D/multimedia annotations return a structured `*native.DeclinedError` rather than misrendering; in the TUI widget, ImageMode gracefully falls back to TextMode when a document or page declines.
 - **Kitty placement composition through lipgloss** is best-effort. `ntpicture.Picture.View()` embeds the Kitty placement escapes directly in the rendered string, which composes cleanly inside `lipgloss.JoinVertical` and basic borders. Glyph mode has no such caveat.

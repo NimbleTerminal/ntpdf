@@ -18,7 +18,7 @@ and differential-oracle acknowledgments, and ISO 32000-2:2020 coverage.
   - `nimbleterminal.dev/ntpdf/render` — Profile-gated headless rendering API (`Open`, `Factory`, `Inspector`) and profile-intersecting OS-confined worker (`WorkerRendererFactory`, `ServeWorker`).
   - `nimbleterminal.dev/ntpdf/pdfdoc` — Standalone headless PDF preflight validator and text/box reader wrapping `github.com/ledongthuc/pdf` with lexical/xref/stream/predictor/image budgets and panic recovery.
   - `nimbleterminal.dev/ntpdf/conformance` — Differential conformance harness (`ntpdf-conform`), perceptual Oklab pixel comparator, structure/inventory/text verifiers, and structural test-case reducer.
-  - `examples/` — Separate Go module (`go.mod` + `wasm.work`) with five Bubble Tea / Booba demos (`pdfview`, `gallery`, `report`, `inspector`, `pagedims`) and a deterministic PDF 1.4 fixture builder (`examples/internal/pdfdoc`).
+  - `examples/` — Separate Go module (`examples/go.mod`) with five Bubble Tea / Booba demos (`pdfview`, `gallery`, `report`, `inspector`, `pagedims`) and a deterministic PDF 1.4 fixture builder (`examples/internal/pdfdoc`).
 
 ### Public API Surface
 

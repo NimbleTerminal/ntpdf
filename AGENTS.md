@@ -27,7 +27,7 @@
 
 ## Build, Test & Verification Commands
 
-Run native commands with `GOWORK=off` so `wasm.work` (which swaps Bubble Tea for the browser WASM fork) stays isolated to `GOOS=js GOARCH=wasm` builds. `task ci` runs the full suite end to end (with `FUZZTIME=5s` per target by default).
+Run commands with `GOWORK=off` to keep builds isolated from any external workspace. `task ci` runs the full suite end to end (with `FUZZTIME=5s` per target by default).
 
 ```sh
 # Full CI check (vet, tests, integration, conformance, cross-target, WASM site, and fuzz smoke)
@@ -48,9 +48,9 @@ GOWORK=off GOOS=linux GOARCH=386 go test -exec=true ./pdfdoc/... ./native/...
 # WASI pure-Go build check
 GOWORK=off GOOS=wasip1 GOARCH=wasm go build ./native/... ./pdfdoc/...
 
-# Browser WASM site build + smoke tests (requires wasm.work)
+# Browser WASM site build + smoke tests
 task build-wasm-site
-GOWORK="$PWD/wasm.work" GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" . -run TestBrowserSharedMemoryLifecycle
+GOWORK=off GOOS=js GOARCH=wasm CGO_ENABLED=0 go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" . -run TestBrowserSharedMemoryLifecycle
 
 # Differential conformance check without rewriting tracked conformance/REPORT.md:
 # evaluates committed micro+regress (40 files / 49 pages) offline, plus public (36 files / 69 pages; 76 files / 118 pages total) when cached;

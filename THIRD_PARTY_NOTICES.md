@@ -148,7 +148,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### `github.com/ledongthuc/pdf` v0.0.0-20261020125853-5e46805f718e
+### `github.com/ledongthuc/pdf` v0.0.0-20261209143936-5d80f2d4399e
 
 https://github.com/ledongthuc/pdf — **BSD-3-Clause** (derived from `rsc.io/pdf`,
 Copyright Russ Cox & Le Dong Thuc).
@@ -157,7 +157,7 @@ Copyright Russ Cox & Le Dong Thuc).
 
 https://charm.land — **MIT License** (Copyright Charmbracelet, Inc.).
 
-### `nimbleterminal.dev/ntpicture` v0.2.0 & `nimbleterminal.dev/ntfonts` v0.3.1
+### `nimbleterminal.dev/ntpicture` v0.3.1 & `nimbleterminal.dev/ntfonts` v0.3.1
 
 https://github.com/NimbleTerminal — **MIT License** (Copyright 2026 Neomantra
 Corp; `ntfonts` embeds subsets of Literata, Newsreader, IBM Plex Sans/Mono,
@@ -208,7 +208,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 https://github.com/go-text/typesetting — Dual-licensed (**Unlicense OR
 BSD-3-Clause**, Copyright The go-text Authors).
 
-### `nimbleterminal.dev/ntmediabox` v0.2.0 & `nimbleterminal.dev/ntconfine` v0.2.0
+### `nimbleterminal.dev/ntmediabox` v0.3.0 & `nimbleterminal.dev/ntconfine` v0.4.0
 
 https://github.com/NimbleTerminal/ntmediabox &
 https://github.com/NimbleTerminal/ntconfine — Dual-licensed (**AGPL-3.0-only
@@ -220,9 +220,10 @@ Neomantra Corp).
 
 ### Additional Indirect Go Dependencies
 
+- `github.com/bits-and-blooms/bitset` v1.30.0 — **BSD-3-Clause License**
 - `github.com/clipperhouse/displaywidth` v0.11.0 & `github.com/clipperhouse/uax29/v2` v2.7.0 — **MIT License**
 - `github.com/lucasb-eyer/go-colorful` v1.4.1 — **MIT License**
-- `github.com/mattn/go-runewidth` v0.0.31 — **MIT License**
+- `github.com/mattn/go-runewidth` v0.0.33 — **MIT License**
 - `github.com/muesli/cancelreader` v0.2.2 — **MIT License**
 - `github.com/rivo/uniseg` v0.4.8-0.20261110175422-3a370411ca06 — **MIT License**
 - `github.com/xo/terminfo` v1.3.1 — **MIT License**

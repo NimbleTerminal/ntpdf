@@ -79,18 +79,19 @@ tasks:
   test-wasm:
     desc: 'Run all Go tests under Node WASM'
     env:
-      GOWORK: '{{.ROOT_DIR}}/wasm.work'
       GOOS: js
       GOARCH: wasm
+      CGO_ENABLED: '0'
     cmds:
-      - 'go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./... ./examples/...'
+      - 'go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./...'
+      - 'go -C examples test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./...'
 
   test-wasm-transport:
     desc: 'Test browser shared-memory picture transport under Node WASM'
     env:
-      GOWORK: '{{.ROOT_DIR}}/wasm.work'
       GOOS: js
       GOARCH: wasm
+      CGO_ENABLED: '0'
     cmds:
       - 'go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" . -run TestBrowserSharedMemoryLifecycle -v'
 
@@ -174,7 +175,6 @@ tasks:
   build-wasm:
     desc: 'Build all browser WASM demos'
     env:
-      GOWORK: '{{.ROOT_DIR}}/wasm.work'
       GOOS: js
       GOARCH: wasm
       CGO_ENABLED: '0'
