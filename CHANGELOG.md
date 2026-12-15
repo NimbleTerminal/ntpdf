@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## v0.8.0 (2026-12-15)
+
+- **TinyGo 0.45.0+ & full-module WASI support:** Add TinyGo 0.45.0+ (`-gc=boehm`) support across native, `wasm` (`GOOS=js GOARCH=wasm`), and `wasip1` (`GOOS=wasip1 GOARCH=wasm`) targets, including `Taskfile.yml` tasks (`tinygo-version`, `test-tinygo`, `build-wasm-site-tinygo`, `check-tinygo`), a parallel `tinygo` GitHub Actions CI job, browser demo builds (~50% smaller `.wasm` binaries), and full-module `GOOS=wasip1 GOARCH=wasm go build ./...` by splitting worker wire helpers onto `nimbleterminal.dev/ntmediabox/pkg/mediabox` with fail-closed WASM worker subprocess stubs.
+- **CFF, SFNT, JPX, and LZW security & fuzz hardening:**
+  - Preflight embedded CFF 1.0 programs (`Name` and `Top DICT` INDEX count `== 1`, `offset[0] == 1`, `CharStrings`/`Private`/`LocalSubrs`/`FDSelect`/`FDArray` bounds, `float32` BCD real operand parity, and per-glyph Type 2 charstring `32,768`-step and `4,096`-stem budgets) and embedded SFNT streams (`uint64` directory, `head`/`maxp`, `hhea.numberOfHMetrics`, `loca`/`glyf` contour endpoints, and 32-bit `cmap` bounds while filtering to PDF outline/metric/cmap tables) before invoking `go-text/typesetting`.
+  - Require an `SOD` (`0xFF93`) marker after J2K `SOT` (`0xFF90`), guard `EOC` (`0xFFD9`) trimming and `PSOT` bounds, and cap JP2 `cmap` channel expansion to `<= 5` channels before allocating pixel planes.
+  - Poll wall-clock `ctx.Deadline()` during zero-output LZW Clear-code runs on single-threaded WASM runtimes, and fix return/call operand evaluation order across examples and tests.
+- **Dependency upgrades & `wasm.work` retirement:** Upgrade `charm.land/bubbletea/v2` to v2.3.0 (retiring `wasm.work` and the browser Bubble Tea `replace` fork), `nimbleterminal.dev/booba` to v0.14.0 (`@nimbleterminal/ntwebterm` v0.6.2), `nimbleterminal.dev/ntpicture` to v0.3.1, `nimbleterminal.dev/ntmediabox` to v0.3.0, `nimbleterminal.dev/ntconfine` to v0.4.0, `golang.org/x/image` to v0.49.0, `golang.org/x/sys` to v0.51.0, `golang.org/x/text` to v0.45.0, `github.com/ledongthuc/pdf`, `github.com/charmbracelet/ultraviolet`, and `github.com/mattn/go-runewidth` to v0.0.33.
+
 ## v0.7.1 (2026-12-01)
 
 - Add local PDF file opening (`o`) and drag-and-drop support in both native `pdfview` (directory/PDF modal picker and bracketed-paste path drops) and the browser WASM viewer (`Open PDF…` button, drop overlay, and cross-tab local IndexedDB handoff).
