@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 )
 
 type sfntCharMap struct {
@@ -640,29 +641,25 @@ func scanCFFIndex(data []byte, pos int) ([][]byte, int, error) {
 		}
 		return v
 	}
-	prev := uint64(0)
-	if off0 := readOff(0); off0 != 1 {
-		// 5176.CFF.pdf §5: offsets are 1-based; go-text/typesetting requires loc >= 1 and monotonic.
-		if off0 == 0 || off0-1 > dataRem {
-			return nil, 0, errors.New("invalid initial CFF INDEX offset")
-		}
+	if readOff(0) != 1 {
+		// 5176.CFF.pdf §5: the first offset in a CFF INDEX is always 1.
+		// go-text/typesetting slices entry 0 from byte 0 without reading
+		// offset[0], so rejecting offset[0] != 1 guarantees every validated
+		// slice matches what the interpreter executes.
+		return nil, 0, errors.New("invalid initial CFF INDEX offset")
 	}
+	prev := uint64(0)
 	out := make([][]byte, count)
 	for i := 0; i < count; i++ {
-		loc0 := readOff(i)
-		loc1 := readOff(i + 1)
-		if loc0 == 0 || loc1 == 0 {
+		loc := readOff(i + 1)
+		if loc == 0 {
 			return nil, 0, errors.New("zero CFF INDEX offset")
 		}
-		s := loc0 - 1
-		e := loc1 - 1
-		if i > 0 && s != prev {
-			return nil, 0, errors.New("discontiguous CFF INDEX offset")
-		}
-		if e < s || e > dataRem {
+		e := loc - 1
+		if e < prev || e > dataRem {
 			return nil, 0, errors.New("out-of-bounds CFF INDEX offset")
 		}
-		out[i] = data[dataStart+int(s) : dataStart+int(e)]
+		out[i] = data[dataStart+int(prev) : dataStart+int(e)]
 		prev = e
 	}
 	return out, dataStart + int(prev), nil
@@ -1335,59 +1332,11 @@ func readCFFDictNumber(d []byte, pos int) (float64, int, bool) {
 		if !terminated {
 			return 0, 0, false
 		}
-		var v float64
-		_, _ = parseFloatASCII(string(buf), &v)
-		return v, p, true
+		f, err := strconv.ParseFloat(string(buf), 32)
+		if err != nil {
+			return 0, 0, false
+		}
+		return float64(f), p, true
 	}
 	return 0, 0, false
-}
-
-func parseFloatASCII(s string, dst *float64) (bool, error) {
-	if s == "" {
-		return false, nil
-	}
-	neg := false
-	i := 0
-	if s[i] == '-' {
-		neg = true
-		i++
-	}
-	var mant float64
-	var frac float64 = 1
-	inFrac := false
-	for i < len(s) && s[i] != 'E' {
-		if s[i] == '.' {
-			inFrac = true
-		} else if s[i] >= '0' && s[i] <= '9' {
-			if inFrac {
-				frac *= 0.1
-				mant += float64(s[i]-'0') * frac
-			} else {
-				mant = mant*10 + float64(s[i]-'0')
-			}
-		}
-		i++
-	}
-	if neg {
-		mant = -mant
-	}
-	if i < len(s) && s[i] == 'E' {
-		i++
-		eneg := false
-		if i < len(s) && s[i] == '-' {
-			eneg = true
-			i++
-		}
-		exp := 0
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			exp = exp*10 + int(s[i]-'0')
-			i++
-		}
-		if eneg {
-			exp = -exp
-		}
-		mant *= math.Pow10(exp)
-	}
-	*dst = mant
-	return true, nil
 }

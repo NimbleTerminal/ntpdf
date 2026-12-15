@@ -443,6 +443,140 @@ func TestMalformedEmbeddedFontProgramsFailClosed(t *testing.T) {
 			t.Fatalf("expected bounded nil outline for gsubr bomb, got %+v", glyphs)
 		}
 	})
+
+	t.Run("cff_offset0_not_one_prefix_bomb_rejected", func(t *testing.T) {
+		// Build an INDEX whose offset[0] skips `skippedPrefix` at the front of item 0's data.
+		// go-text/typesetting ignores offset[0] and executes from byte 0 (running skippedPrefix),
+		// so preflight must reject offset[0] != 1 across both gsubr and CharStrings INDEXes.
+		cffIndexWithSkippedPrefix := func(skippedPrefix []byte, items [][]byte) []byte {
+			var out bytes.Buffer
+			var cnt [2]byte
+			binary.BigEndian.PutUint16(cnt[:], uint16(len(items)))
+			out.Write(cnt[:])
+			out.WriteByte(2) // offSize = 2
+			firstOff := 1 + len(skippedPrefix)
+			off := firstOff
+			for _, it := range items {
+				var ob [2]byte
+				binary.BigEndian.PutUint16(ob[:], uint16(off))
+				out.Write(ob[:])
+				off += len(it)
+			}
+			var ob [2]byte
+			binary.BigEndian.PutUint16(ob[:], uint16(off))
+			out.Write(ob[:])
+			out.Write(skippedPrefix)
+			for _, it := range items {
+				out.Write(it)
+			}
+			return out.Bytes()
+		}
+
+		cffIndex := func(items [][]byte) []byte {
+			if len(items) == 0 {
+				return []byte{0, 0}
+			}
+			return cffIndexWithSkippedPrefix(nil, items)
+		}
+
+		gsubrs := make([][]byte, 10)
+		for k := 0; k < 9; k++ {
+			var sb bytes.Buffer
+			callArg := byte(int(139) + (k + 1 - 107))
+			for rep := 0; rep < 10; rep++ {
+				sb.WriteByte(callArg)
+				sb.WriteByte(29) // callgsubr
+			}
+			sb.WriteByte(11) // return
+			gsubrs[k] = sb.Bytes()
+		}
+		gsubrs[9] = []byte{139, 139, 1, 11} // 0 0 hstem return
+
+		buildBombCFF := func(skewGsubr, skewCharStrings bool) []byte {
+			var gsubrIdx []byte
+			if skewGsubr {
+				// Hide gsubr[0]'s 10x fan-out in the skipped prefix before offset[0], leaving only `return` after offset[0].
+				prefix := gsubrs[0][:len(gsubrs[0])-1]
+				items := make([][]byte, len(gsubrs))
+				copy(items, gsubrs)
+				items[0] = []byte{11} // return
+				gsubrIdx = cffIndexWithSkippedPrefix(prefix, items)
+			} else {
+				gsubrIdx = cffIndex(gsubrs)
+			}
+
+			var csIdx []byte
+			if skewCharStrings {
+				// Hide `callgsubr(0) + hintmask` in the skipped prefix before offset[0], leaving only `endchar` after offset[0].
+				prefix := []byte{byte(139 - 107), 29, 19, 0}
+				benign := []byte{14} // endchar
+				csIdx = cffIndexWithSkippedPrefix(prefix, [][]byte{benign, benign})
+			} else {
+				bombCS := []byte{byte(139 - 107), 29, 19, 0, 14}
+				csIdx = cffIndex([][]byte{bombCS, bombCS})
+			}
+
+			nameIdx := cffIndex([][]byte{[]byte("SkewBomb")})
+			strIdx := cffIndex(nil)
+			topDict := make([]byte, 6)
+			topDict[0] = 29
+			topIdx := cffIndex([][]byte{topDict})
+			csOffset := 4 + len(nameIdx) + len(topIdx) + len(strIdx) + len(gsubrIdx)
+			binary.BigEndian.PutUint32(topDict[1:5], uint32(csOffset))
+			topDict[5] = 17 // CharStrings
+			topIdx = cffIndex([][]byte{topDict})
+
+			var rawCFF bytes.Buffer
+			rawCFF.Write([]byte{1, 0, 4, 1})
+			rawCFF.Write(nameIdx)
+			rawCFF.Write(topIdx)
+			rawCFF.Write(strIdx)
+			rawCFF.Write(gsubrIdx)
+			rawCFF.Write(csIdx)
+			return rawCFF.Bytes()
+		}
+
+		for _, tc := range []struct {
+			name            string
+			skewGsubr       bool
+			skewCharStrings bool
+		}{
+			{name: "skewed_gsubr_index", skewGsubr: true},
+			{name: "skewed_charstrings_index", skewCharStrings: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rawCFF := buildBombCFF(tc.skewGsubr, tc.skewCharStrings)
+				pdfBytes := wrapEmbeddedFontPDF("Type1C", "FontFile3", rawCFF)
+				cf, err := cos.Open(ctx, pdfBytes, strict)
+				if err != nil {
+					t.Fatalf("cos.Open: %v", err)
+				}
+				if _, err := font.Load(ctx, cf, cos.Ref{Obj: 4, Gen: 0}, strict); err == nil {
+					t.Fatalf("strict font.Load(%s) unexpectedly succeeded", tc.name)
+				} else {
+					var decErr *native.DeclinedError
+					if !errors.As(err, &decErr) {
+						t.Fatalf("strict font.Load(%s) err = %v, want *native.DeclinedError", tc.name, err)
+					}
+				}
+
+				// Also verify DefaultProfile (repair allowed) drops the malformed CFF program without executing it.
+				defProf := native.DefaultProfile()
+				cfDef, err := cos.Open(ctx, pdfBytes, defProf)
+				if err != nil {
+					t.Fatalf("cos.Open(default): %v", err)
+				}
+				fnDef, err := font.Load(ctx, cfDef, cos.Ref{Obj: 4, Gen: 0}, defProf)
+				if err != nil {
+					t.Fatalf("default font.Load(%s): %v", tc.name, err)
+				}
+				if fnDef.Embedded {
+					t.Fatalf("default font.Load(%s) marked malformed CFF as embedded", tc.name)
+				}
+				_ = fnDef.DecodeString([]byte("\x00A"))
+			})
+		}
+	})
 }
 
 func buildSyntheticType1PFA() []byte {
