@@ -170,16 +170,16 @@ type j2kCompParam struct {
 }
 
 type j2kCodingStyle struct {
-	scod           byte
-	progOrder      byte
-	numLayers      int
-	mct            int
-	numDecomp      int
-	cbWExp         int
-	cbHExp         int
-	cbStyle        byte
-	reversible     bool // true = 5/3 reversible, false = 9/7 irreversible
-	precinctExps   [][2]int
+	scod         byte
+	progOrder    byte
+	numLayers    int
+	mct          int
+	numDecomp    int
+	cbWExp       int
+	cbHExp       int
+	cbStyle      byte
+	reversible   bool // true = 5/3 reversible, false = 9/7 irreversible
+	precinctExps [][2]int
 }
 
 type j2kQuantStyle struct {
@@ -339,20 +339,31 @@ func decodeJ2KCodestream(ctx context.Context, box jp2BoxInfo, maxPixels int64, t
 				return nil, native.Decline("short SOT marker", native.FeatureJPX)
 			}
 			isot := int(binary.BigEndian.Uint16(seg[0:2]))
-			psot := int(binary.BigEndian.Uint32(seg[2:6]))
+			psot := uint64(binary.BigEndian.Uint32(seg[2:6]))
 			// Seek to SOD (0xFF93) inside this tile-part header
 			tpStart := pos - segLen - 2
+			foundSOD := false
 			for pos+2 <= len(cs) {
+				if cs[pos] != 0xFF {
+					return nil, native.Decline("misaligned J2K tile-part marker", native.FeatureJPX)
+				}
 				m := binary.BigEndian.Uint16(cs[pos : pos+2])
 				pos += 2
 				if m == 0xFF93 { // SOD
+					foundSOD = true
 					break
+				}
+				if m == 0xFFD9 { // EOC
+					return nil, native.Decline("unexpected EOC in J2K tile-part header", native.FeatureJPX)
+				}
+				if m >= 0xFF30 && m <= 0xFF3F {
+					continue
 				}
 				if pos+2 > len(cs) {
 					return nil, native.Decline("truncated J2K tile-part header", native.FeatureJPX)
 				}
 				ml := int(binary.BigEndian.Uint16(cs[pos : pos+2]))
-				if ml < 2 || pos+ml > len(cs) {
+				if ml < 2 || ml > len(cs)-pos {
 					return nil, native.Decline("invalid J2K tile-part marker length", native.FeatureJPX)
 				}
 				if m == 0xFF52 || m == 0xFF53 || m == 0xFF5E {
@@ -360,21 +371,24 @@ func decodeJ2KCodestream(ctx context.Context, box jp2BoxInfo, maxPixels int64, t
 				}
 				pos += ml
 			}
+			if !foundSOD {
+				return nil, native.Decline("missing J2K SOD marker", native.FeatureJPX)
+			}
 			var dataEnd int
 			if psot == 0 {
 				// Runs until EOC (0xFFD9) or end of codestream
 				dataEnd = len(cs)
-				if dataEnd >= 2 && cs[dataEnd-2] == 0xFF && cs[dataEnd-1] == 0xD9 {
+				if dataEnd-pos >= 2 && cs[dataEnd-2] == 0xFF && cs[dataEnd-1] == 0xD9 {
 					dataEnd -= 2
 				}
 			} else {
-				if psot < 0 || psot > len(cs)-tpStart {
+				if psot > uint64(len(cs)-tpStart) {
 					return nil, native.Decline("J2K PSOT exceeds codestream", native.FeatureJPX)
 				}
-				dataEnd = tpStart + psot
-				if dataEnd < pos {
-					return nil, native.Decline("J2K PSOT precedes tile body", native.FeatureJPX)
-				}
+				dataEnd = tpStart + int(psot)
+			}
+			if dataEnd < pos || dataEnd > len(cs) {
+				return nil, native.Decline("J2K PSOT precedes tile body", native.FeatureJPX)
 			}
 			tileData[isot] = append(tileData[isot], cs[pos:dataEnd]...)
 			pos = dataEnd
@@ -443,6 +457,9 @@ func decodeJ2KCodestream(ctx context.Context, box jp2BoxInfo, maxPixels int64, t
 				cy0 := ceilDiv(ty0, comps[c].yrsiz) - ceilDiv(yosiz, comps[c].yrsiz)
 				tcw := ceilDiv(tx1, comps[c].xrsiz) - ceilDiv(tx0, comps[c].xrsiz)
 				tch := ceilDiv(ty1, comps[c].yrsiz) - ceilDiv(ty0, comps[c].yrsiz)
+				if tcw <= 0 || tch <= 0 {
+					continue
+				}
 				fullW := ceilDiv(xsiz, comps[c].xrsiz) - ceilDiv(xosiz, comps[c].xrsiz)
 				for y := 0; y < tch; y++ {
 					copy(fullPlanes[c][(cy0+y)*fullW+cx0:(cy0+y)*fullW+cx0+tcw], tilePlanes[c][y*tcw:(y+1)*tcw])
@@ -455,12 +472,12 @@ func decodeJ2KCodestream(ctx context.Context, box jp2BoxInfo, maxPixels int64, t
 }
 
 type j2kCodeBlock struct {
-	x0, y0, w, h int
-	included     bool
+	x0, y0, w, h  int
+	included      bool
 	zeroBitPlanes int
-	lblock       int
-	totalPasses  int
-	data         []byte
+	lblock        int
+	totalPasses   int
+	data          []byte
 }
 
 type j2kSubband struct {
@@ -843,11 +860,11 @@ func buildSubband(
 // --- Tier-2 Packet Header Bit Reader & Tag Tree ---
 
 type j2kPktBitReader struct {
-	data      []byte
-	bytePos   int
-	curByte   byte
-	bitsLeft  int
-	nextMax7  bool
+	data     []byte
+	bytePos  int
+	curByte  byte
+	bitsLeft int
+	nextMax7 bool
 }
 
 func (r *j2kPktBitReader) readBit() (int, bool) {
@@ -1594,6 +1611,9 @@ func assembleJPXImage(
 
 	// Expand palette (pclr + cmap) if present
 	if len(box.palette) > 0 && len(box.cmapComp) > 0 {
+		if len(box.cmapComp) > 5 {
+			return nil, native.Decline(fmt.Sprintf("unsupported JP2 cmap channel count %d", len(box.cmapComp)), native.FeatureJPX)
+		}
 		mapped := make([][]uint8, len(box.cmapComp))
 		for m := range box.cmapComp {
 			srcC := box.cmapComp[m]

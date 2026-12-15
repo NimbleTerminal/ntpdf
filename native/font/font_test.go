@@ -6,10 +6,13 @@ package font_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 
 	"nimbleterminal.dev/ntpdf/native"
@@ -183,6 +186,262 @@ func FuzzEmbeddedFontPrograms(f *testing.F) {
 			return
 		}
 		_ = fn.DecodeString([]byte("ABC012"))
+	})
+}
+
+func TestMalformedEmbeddedFontProgramsFailClosed(t *testing.T) {
+	wrapEmbeddedFontPDF := func(subtype, ffKey string, prog []byte) []byte {
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.4\n")
+		o1 := buf.Len()
+		buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+		o2 := buf.Len()
+		buf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>\nendobj\n")
+		o3 := buf.Len()
+		buf.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n")
+		o4 := buf.Len()
+		fmt.Fprintf(&buf, "4 0 obj\n<< /Type /Font /Subtype /%s /BaseFont /FuzzFont /Encoding /WinAnsiEncoding /FontDescriptor 5 0 R >>\nendobj\n", subtype)
+		o5 := buf.Len()
+		fmt.Fprintf(&buf, "5 0 obj\n<< /Type /FontDescriptor /FontName /FuzzFont /%s 6 0 R >>\nendobj\n", ffKey)
+		o6 := buf.Len()
+		fmt.Fprintf(&buf, "6 0 obj\n<< /Length %d >>\nstream\n", len(prog))
+		buf.Write(prog)
+		buf.WriteString("\nendstream\nendobj\n")
+		xref := buf.Len()
+		fmt.Fprintf(&buf, "xref\n0 7\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n", o1, o2, o3, o4, o5, o6)
+		fmt.Fprintf(&buf, "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xref)
+		return buf.Bytes()
+	}
+
+	buildSFNT := func(flavor string, tables map[string][]byte) []byte {
+		tags := make([]string, 0, len(tables))
+		for k := range tables {
+			tags = append(tags, k)
+		}
+		sort.Strings(tags)
+		var out bytes.Buffer
+		out.WriteString(flavor)
+		var hdr [8]byte
+		binary.BigEndian.PutUint16(hdr[0:2], uint16(len(tags)))
+		out.Write(hdr[:])
+		off := 12 + len(tags)*16
+		for _, tag := range tags {
+			data := tables[tag]
+			out.WriteString(tag)
+			var ent [12]byte
+			binary.BigEndian.PutUint32(ent[4:8], uint32(off))
+			binary.BigEndian.PutUint32(ent[8:12], uint32(len(data)))
+			out.Write(ent[:])
+			off += (len(data) + 3) &^ 3
+		}
+		for _, tag := range tags {
+			data := tables[tag]
+			out.Write(data)
+			if pad := ((len(data) + 3) &^ 3) - len(data); pad > 0 {
+				out.Write(make([]byte, pad))
+			}
+		}
+		return out.Bytes()
+	}
+
+	validHead := func() []byte {
+		b := make([]byte, 54)
+		binary.BigEndian.PutUint16(b[18:20], 1000) // unitsPerEm
+		return b
+	}
+	validMaxp := func(n uint16) []byte {
+		b := make([]byte, 6)
+		binary.BigEndian.PutUint16(b[4:6], n)
+		return b
+	}
+	validHhea := func(nhm uint16) []byte {
+		b := make([]byte, 36)
+		binary.BigEndian.PutUint16(b[34:36], nhm)
+		return b
+	}
+
+	emptyCFF := []byte("\x01\x00\x04\x01\x00\x00\x00\x00\x00\x00\x00\x00")
+
+	var hugeTableSFNT [28]byte
+	copy(hugeTableSFNT[0:4], "\x00\x01\x00\x00")
+	binary.BigEndian.PutUint16(hugeTableSFNT[4:6], 1)
+	copy(hugeTableSFNT[12:16], "OS/2")
+	binary.BigEndian.PutUint32(hugeTableSFNT[20:24], 0)
+	binary.BigEndian.PutUint32(hugeTableSFNT[24:28], 0xFFFFFFFF)
+
+	badGlyf := make([]byte, 16)
+	binary.BigEndian.PutUint16(badGlyf[0:2], 2)   // numberOfContours = 2
+	binary.BigEndian.PutUint16(badGlyf[10:12], 9) // endPts[0] = 9 > endPts[1] = 2
+	binary.BigEndian.PutUint16(badGlyf[12:14], 2)
+
+	cases := []struct {
+		name    string
+		subtype string
+		ffKey   string
+		prog    []byte
+	}{
+		{
+			name:    "bare_cff_empty_name_index",
+			subtype: "Type1C",
+			ffKey:   "FontFile3",
+			prog:    emptyCFF,
+		},
+		{
+			name:    "otto_sfnt_empty_cff_name_index",
+			subtype: "Type1C",
+			ffKey:   "FontFile3",
+			prog: buildSFNT("OTTO", map[string][]byte{
+				"head": validHead(),
+				"maxp": validMaxp(1),
+				"CFF ": emptyCFF,
+			}),
+		},
+		{
+			name:    "sfnt_4gib_table_length",
+			subtype: "TrueType",
+			ffKey:   "FontFile2",
+			prog:    hugeTableSFNT[:],
+		},
+		{
+			name:    "sfnt_hhea_zero_metrics",
+			subtype: "TrueType",
+			ffKey:   "FontFile2",
+			prog: buildSFNT("\x00\x01\x00\x00", map[string][]byte{
+				"head": validHead(),
+				"maxp": validMaxp(2),
+				"hhea": validHhea(0),
+				"hmtx": make([]byte, 4),
+			}),
+		},
+		{
+			name:    "sfnt_hhea_exceeds_num_glyphs",
+			subtype: "TrueType",
+			ffKey:   "FontFile2",
+			prog: buildSFNT("\x00\x01\x00\x00", map[string][]byte{
+				"head": validHead(),
+				"maxp": validMaxp(1),
+				"hhea": validHhea(3),
+				"hmtx": make([]byte, 12),
+			}),
+		},
+		{
+			name:    "sfnt_loca_exceeds_glyf",
+			subtype: "TrueType",
+			ffKey:   "FontFile2",
+			prog: buildSFNT("\x00\x01\x00\x00", map[string][]byte{
+				"head": validHead(),
+				"maxp": validMaxp(1),
+				"loca": []byte{0, 0, 0, 16},
+				"glyf": make([]byte, 8),
+			}),
+		},
+		{
+			name:    "sfnt_non_monotonic_contour_endpoints",
+			subtype: "TrueType",
+			ffKey:   "FontFile2",
+			prog: buildSFNT("\x00\x01\x00\x00", map[string][]byte{
+				"head": validHead(),
+				"maxp": validMaxp(1),
+				"loca": []byte{0, 0, 0, 8}, // 2 * 8 = 16 bytes
+				"glyf": badGlyf,
+			}),
+		},
+	}
+
+	ctx := context.Background()
+	strict := native.StrictProfile()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pdfBytes := wrapEmbeddedFontPDF(tc.subtype, tc.ffKey, tc.prog)
+			cf, err := cos.Open(ctx, pdfBytes, strict)
+			if err != nil {
+				t.Fatalf("cos.Open: %v", err)
+			}
+			_, err = font.Load(ctx, cf, cos.Ref{Obj: 4, Gen: 0}, strict)
+			var decErr *native.DeclinedError
+			if !errors.As(err, &decErr) {
+				t.Fatalf("font.Load(%s) err = %v, want *native.DeclinedError", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("cff_exponential_gsubr_bomb_bounded", func(t *testing.T) {
+		cffIndex := func(items [][]byte) []byte {
+			if len(items) == 0 {
+				return []byte{0, 0}
+			}
+			var out bytes.Buffer
+			var cnt [2]byte
+			binary.BigEndian.PutUint16(cnt[:], uint16(len(items)))
+			out.Write(cnt[:])
+			out.WriteByte(2) // offSize = 2
+			off := 1
+			for _, it := range items {
+				var ob [2]byte
+				binary.BigEndian.PutUint16(ob[:], uint16(off))
+				out.Write(ob[:])
+				off += len(it)
+			}
+			var ob [2]byte
+			binary.BigEndian.PutUint16(ob[:], uint16(off))
+			out.Write(ob[:])
+			for _, it := range items {
+				out.Write(it)
+			}
+			return out.Bytes()
+		}
+
+		// 10-level global subroutine bomb: gsubr[k] calls gsubr[k+1] 10 times (10^10 stems)
+		gsubrs := make([][]byte, 10)
+		for k := 0; k < 9; k++ {
+			var sb bytes.Buffer
+			callArg := byte(int(139) + (k + 1 - 107)) // biased index for <1240 subrs
+			for rep := 0; rep < 10; rep++ {
+				sb.WriteByte(callArg)
+				sb.WriteByte(29) // callgsubr
+			}
+			sb.WriteByte(11) // return
+			gsubrs[k] = sb.Bytes()
+		}
+		gsubrs[9] = []byte{139, 139, 1, 11} // 0 0 hstem return
+
+		// GID 0 & GID 1 ('A'): call gsubr[0], then hintmask, then endchar
+		bombCS := []byte{byte(139 - 107), 29, 19, 0, 14}
+		csIdx := cffIndex([][]byte{bombCS, bombCS})
+		nameIdx := cffIndex([][]byte{[]byte("BombCFF")})
+		strIdx := cffIndex(nil)
+		gsubrIdx := cffIndex(gsubrs)
+
+		// Compute exact CharStrings offset with 5-byte int32 operand (29 + 4 bytes + op 17)
+		topDict := make([]byte, 6)
+		topDict[0] = 29
+		topIdx := cffIndex([][]byte{topDict})
+		csOffset := 4 + len(nameIdx) + len(topIdx) + len(strIdx) + len(gsubrIdx)
+		binary.BigEndian.PutUint32(topDict[1:5], uint32(csOffset))
+		topDict[5] = 17 // CharStrings
+		topIdx = cffIndex([][]byte{topDict})
+
+		var rawCFF bytes.Buffer
+		rawCFF.Write([]byte{1, 0, 4, 1})
+		rawCFF.Write(nameIdx)
+		rawCFF.Write(topIdx)
+		rawCFF.Write(strIdx)
+		rawCFF.Write(gsubrIdx)
+		rawCFF.Write(csIdx)
+
+		pdfBytes := wrapEmbeddedFontPDF("Type1C", "FontFile3", rawCFF.Bytes())
+		cf, err := cos.Open(ctx, pdfBytes, strict)
+		if err != nil {
+			t.Fatalf("cos.Open: %v", err)
+		}
+		fn, err := font.Load(ctx, cf, cos.Ref{Obj: 4, Gen: 0}, strict)
+		if err != nil {
+			t.Fatalf("font.Load: %v", err)
+		}
+		glyphs := fn.DecodeString([]byte("A"))
+		if len(glyphs) != 1 || glyphs[0].Outline != nil {
+			t.Fatalf("expected bounded nil outline for gsubr bomb, got %+v", glyphs)
+		}
 	})
 }
 

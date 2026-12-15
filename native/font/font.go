@@ -74,6 +74,7 @@ type Font struct {
 	face         *gtfont.Face
 	sfntMap      *sfntCharMap
 	rawCFF       *cff.CFF
+	cffGuard     *cffProgramGuard
 	cffNameToGID map[string]uint32
 	cffCIDToGID  map[uint32]uint32
 	type1        *Type1Font
@@ -521,19 +522,23 @@ func loadEmbeddedProgram(ctx context.Context, f *cos.File, dd cos.Dict, out *Fon
 		if err != nil {
 			return err
 		}
-		patched := ensureSFNTCmap(raw)
-		face, err := gtfont.ParseTTF(bytes.NewReader(patched))
-		if err != nil {
-			if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
-				return native.Decline(fmt.Sprintf("corrupt /FontFile2 stream: %v", err), native.FeatureBrokenXRef)
+		patched, cffGuard, err := prepareEmbeddedSFNT(raw)
+		if err == nil {
+			var face *gtfont.Face
+			face, err = gtfont.ParseTTF(bytes.NewReader(patched))
+			if err == nil {
+				out.Kind = KindOutlineFace
+				out.face = face
+				out.cffGuard = cffGuard
+				out.sfntMap = parseSFNTCharMap(raw)
+				out.Embedded = true
+				out.Ref.UnitsPerEm = face.Upem()
+				return nil
 			}
-			return nil
 		}
-		out.Kind = KindOutlineFace
-		out.face = face
-		out.sfntMap = parseSFNTCharMap(raw)
-		out.Embedded = true
-		out.Ref.UnitsPerEm = face.Upem()
+		if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+			return native.Decline(fmt.Sprintf("corrupt /FontFile2 stream: %v", err), native.FeatureBrokenXRef)
+		}
 		return nil
 	}
 
@@ -554,25 +559,33 @@ func loadEmbeddedProgram(ctx context.Context, f *cos.File, dd cos.Dict, out *Fon
 		if err != nil {
 			return err
 		}
-		// Try OpenType SFNT first (when /Subtype is /OpenType or starts with OTTO / 0x00010000)
-		if len(raw) >= 4 && (bytes.HasPrefix(raw, []byte("OTTO")) || bytes.HasPrefix(raw, []byte{0, 1, 0, 0})) {
-			patched := ensureSFNTCmap(raw)
-			face, err := gtfont.ParseTTF(bytes.NewReader(patched))
-			if err != nil {
-				if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
-					return native.Decline(fmt.Sprintf("corrupt OpenType /FontFile3: %v", err), native.FeatureBrokenXRef)
+		// Try OpenType SFNT first (when /Subtype is /OpenType or starts with SFNT magic)
+		if len(raw) >= 4 && (bytes.HasPrefix(raw, []byte("OTTO")) || bytes.HasPrefix(raw, []byte{0, 1, 0, 0}) || bytes.HasPrefix(raw, []byte("true")) || bytes.HasPrefix(raw, []byte("typ1"))) {
+			patched, cffGuard, err := prepareEmbeddedSFNT(raw)
+			if err == nil {
+				var face *gtfont.Face
+				face, err = gtfont.ParseTTF(bytes.NewReader(patched))
+				if err == nil {
+					out.Kind = KindOutlineFace
+					out.face = face
+					out.cffGuard = cffGuard
+					out.sfntMap = parseSFNTCharMap(raw)
+					out.Embedded = true
+					out.Ref.UnitsPerEm = face.Upem()
+					return nil
 				}
-				return nil
 			}
-			out.Kind = KindOutlineFace
-			out.face = face
-			out.sfntMap = parseSFNTCharMap(raw)
-			out.Embedded = true
-			out.Ref.UnitsPerEm = face.Upem()
+			if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
+				return native.Decline(fmt.Sprintf("corrupt OpenType /FontFile3: %v", err), native.FeatureBrokenXRef)
+			}
 			return nil
 		}
 		// Raw CFF table (/Subtype /Type1C or /CIDFontType0C)
-		parsedCFF, err := cff.Parse(raw)
+		cffGuard, err := parseAndValidateCFF1(raw)
+		var parsedCFF *cff.CFF
+		if err == nil {
+			parsedCFF, err = cff.Parse(raw)
+		}
 		if err != nil {
 			if !profile.SupportsAndAllows(native.FeatureBrokenXRef) {
 				return native.Decline(fmt.Sprintf("corrupt CFF /FontFile3: %v", err), native.FeatureBrokenXRef)
@@ -591,6 +604,7 @@ func loadEmbeddedProgram(ctx context.Context, f *cos.File, dd cos.Dict, out *Fon
 		cidMap, cffUpem := parseCFFCIDInfo(raw, len(parsedCFF.Charstrings))
 		out.Kind = KindRawCFF
 		out.rawCFF = parsedCFF
+		out.cffGuard = cffGuard
 		out.cffNameToGID = nameMap
 		out.cffCIDToGID = cidMap
 		out.Embedded = true
@@ -1029,7 +1043,10 @@ func (fn *Font) cachedFaceOutline(gid gtfont.GID) *displaylist.Path {
 	} else {
 		fn.outlineCache = make(map[uint32]cachedOutline)
 	}
-	p := extractFaceOutline(fn.face, gid)
+	var p *displaylist.Path
+	if fn.cffGuard == nil || fn.cffGuard.validateGlyph(key) {
+		p = extractFaceOutline(fn.face, gid)
+	}
 	fn.outlineCache[key] = cachedOutline{path: p}
 	return p
 }
@@ -1042,7 +1059,10 @@ func (fn *Font) cachedRawCFFOutline(gid uint32) *displaylist.Path {
 	} else {
 		fn.outlineCache = make(map[uint32]cachedOutline)
 	}
-	p := extractRawCFFOutline(fn.rawCFF, gid)
+	var p *displaylist.Path
+	if fn.cffGuard == nil || fn.cffGuard.validateGlyph(gid) {
+		p = extractRawCFFOutline(fn.rawCFF, gid)
+	}
 	fn.outlineCache[gid] = cachedOutline{path: p}
 	return p
 }

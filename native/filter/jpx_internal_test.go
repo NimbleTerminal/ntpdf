@@ -4,8 +4,12 @@
 package filter
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
+
+	"nimbleterminal.dev/ntpdf/native"
 )
 
 func TestIDWT97PreservesDCAndNyquistGain(t *testing.T) {
@@ -34,5 +38,35 @@ func TestIDWT97PreservesDCAndNyquistGain(t *testing.T) {
 		if math.Abs(v-want) > 1e-6 {
 			t.Fatalf("1D 9-7 IDWT Nyquist[%d] = %.6f, want %.6f", i, v, want)
 		}
+	}
+}
+
+func TestDecodeJPXRejectsMalformedTilePartHeaders(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		{
+			name: "sot_missing_sod_trailing_eoc",
+			raw:  []byte("\xff\x4f\xff\x90\x00\x0f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xd9"),
+		},
+		{
+			name: "sot_eoc_before_sod",
+			raw:  []byte("\xff\x4f\xff\x90\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x01\xff\xd9"),
+		},
+		{
+			name: "sot_misaligned_marker_before_sod",
+			raw:  []byte("\xff\x4f\xff\x90\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x01\x00\x93"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeJPX(context.Background(), tc.raw, 1024*1024, nil)
+			var decErr *native.DeclinedError
+			if !errors.As(err, &decErr) {
+				t.Fatalf("DecodeJPX(%s) err = %v, want *native.DeclinedError", tc.name, err)
+			}
+		})
 	}
 }
