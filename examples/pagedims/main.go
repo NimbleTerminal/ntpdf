@@ -127,16 +127,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		return m, m.syncRect()
+		cmd := m.syncRect()
+		return m, cmd
 
 	case tea.KeyMsg:
 		if demohelp.Quit(msg) {
-			return m, tea.Sequence(m.pv.Dispose(), tea.Quit)
+			cmd := tea.Sequence(m.pv.Dispose(), tea.Quit)
+			return m, cmd
 		}
 		switch msg.String() {
 		case "a":
 			m.aspectLock = !m.aspectLock
-			return m, m.syncRect()
+			cmd := m.syncRect()
+			return m, cmd
 		case "r":
 			m.aspectLock = true
 			var modeCmd tea.Cmd

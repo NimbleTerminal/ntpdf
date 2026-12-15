@@ -101,27 +101,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		return m, m.resize()
+		cmd := m.resize()
+		return m, cmd
 
 	case tea.KeyMsg:
 		if demohelp.Quit(msg) {
-			return m, tea.Sequence(m.pv.Dispose(), tea.Quit)
+			cmd := tea.Sequence(m.pv.Dispose(), tea.Quit)
+			return m, cmd
 		}
 		switch msg.String() {
 		case "t":
 			m.lineMode = !m.lineMode
-			return m, m.rebuildReport()
+			cmd := m.rebuildReport()
+			return m, cmd
 		case "d", "tab":
 			m.dataIdx = (m.dataIdx + 1) % len(pdfdoc.ReportDatasets)
-			return m, m.rebuildReport()
+			cmd := m.rebuildReport()
+			return m, cmd
 		case "c":
 			m.themeIdx = (m.themeIdx + 1) % len(pdfdoc.Themes)
-			return m, m.rebuildReport()
+			cmd := m.rebuildReport()
+			return m, cmd
 		case "v":
 			m.variant = (m.variant + 1) % 5
-			return m, m.rebuildReport()
+			cmd := m.rebuildReport()
+			return m, cmd
 		case "m":
-			return m, m.pv.ToggleMode()
+			cmd := m.pv.ToggleMode()
+			return m, cmd
 		case "r":
 			m.lineMode, m.dataIdx, m.themeIdx, m.variant = false, 0, 0, 0
 			fitCmd := m.pv.SetFit(ntpdf.FitContain)
@@ -129,7 +136,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.pv.Mode() != ntpdf.ImageMode {
 				modeCmd = m.pv.ToggleMode()
 			}
-			return m, tea.Batch(fitCmd, modeCmd, m.rebuildReport())
+			rebuildCmd := m.rebuildReport()
+			return m, tea.Batch(fitCmd, modeCmd, rebuildCmd)
 		}
 	}
 

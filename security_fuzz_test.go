@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
-	"nimbleterminal.dev/ntmediabox"
+	"nimbleterminal.dev/ntmediabox/pkg/mediabox"
 )
 
 // Build valid envelopes so mutations reach the encoder and typed decoder,
@@ -131,7 +131,7 @@ func FuzzCheckedWorkerImage(f *testing.F) {
 		f.Add(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8])
 	}
 	f.Fuzz(func(t *testing.T, x0, y0, x1, y1, maxW, maxH, requestPixels, sessionPixels, nilImage int) {
-		req := ntmediabox.RenderRequest{Width: maxW, Height: maxH, MaxPixels: requestPixels}
+		req := mediabox.RenderRequest{Width: maxW, Height: maxH, MaxPixels: requestPixels}
 		lim := Limits{MaxRenderPixels: sessionPixels}
 		if nilImage&1 != 0 {
 			if _, err := checkedWorkerImage(nil, req, lim); err == nil {
@@ -143,7 +143,7 @@ func FuzzCheckedWorkerImage(f *testing.F) {
 		// image.Rectangle.Dx/Dy can overflow before the implementation checks them.
 		w := new(big.Int).Sub(big.NewInt(int64(x1)), big.NewInt(int64(x0)))
 		h := new(big.Int).Sub(big.NewInt(int64(y1)), big.NewInt(int64(y0)))
-		widthLimit, heightLimit, pixelLimit := ntmediabox.MaxRenderSide, ntmediabox.MaxRenderSide, ntmediabox.MaxRenderPixels
+		widthLimit, heightLimit, pixelLimit := mediabox.MaxRenderSide, mediabox.MaxRenderSide, mediabox.MaxRenderPixels
 		if maxW > 0 {
 			widthLimit = min(widthLimit, maxW)
 		}

@@ -44,6 +44,14 @@ func Main(m Demo) {
 // non-nil) with the underlying *tea.Program before Run starts, and defers any
 // returned cleanup function until Run returns.
 func MainWithProgram(m Demo, setup func(*tea.Program) func()) {
+	if err := runWithProgram(m, setup); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	exitZero()
+}
+
+func runWithProgram(m Demo, setup func(*tea.Program) func()) error {
 	wrapped, err := bubblehelp.NewModel(m, func(inner tea.Model) bubblehelp.Description {
 		d := inner.(Demo)
 		return bubblehelp.Description{
@@ -60,17 +68,15 @@ func MainWithProgram(m Demo, setup func(*tea.Program) func()) {
 			},
 		},
 	})
-	if err == nil {
-		bp := booba.NewProgram(wrapped)
-		if setup != nil {
-			if cleanup := setup(bp.TeaProgram()); cleanup != nil {
-				defer cleanup()
-			}
-		}
-		_, err = bp.Run()
-	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return err
 	}
+	bp := booba.NewProgram(wrapped)
+	if setup != nil {
+		if cleanup := setup(bp.TeaProgram()); cleanup != nil {
+			defer cleanup()
+		}
+	}
+	_, err = bp.Run()
+	return err
 }

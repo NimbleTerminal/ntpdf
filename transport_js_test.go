@@ -26,8 +26,10 @@ func TestBrowserSharedMemoryLifecycle(t *testing.T) {
 		},
 	})
 	defer m.Close()
-	m = driveCmd(m, m.ToggleRenderMode())
-	m = driveCmd(m, m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
+	cmd := m.ToggleRenderMode()
+	m = driveCmd(m, cmd)
+	cmd = m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 2, 2)))
+	m = driveCmd(m, cmd)
 	if m.RenderMode() != RenderKitty {
 		t.Fatalf("expected RenderKitty, got %v", m.RenderMode())
 	}
@@ -46,7 +48,8 @@ func TestBrowserSharedMemoryLifecycle(t *testing.T) {
 
 	// Older browser terminals must still render through direct PNG.
 	js.Global().Set("ghosttyKittySharedMemory", js.Undefined())
-	m = driveCmd(m, m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
+	cmd = m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 2, 2)))
+	m = driveCmd(m, cmd)
 	if m.RenderMode() != RenderKitty {
 		t.Fatalf("expected RenderKitty after Close/recreate, got %v", m.RenderMode())
 	}

@@ -36,10 +36,12 @@ func (m model) Init() tea.Cmd { return m.pv.Init() }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
     if k, ok := msg.(tea.KeyMsg); ok && (k.String() == "q" || k.String() == "ctrl+c") {
-        return m, tea.Sequence(m.pv.Dispose(), tea.Quit)
+        cmd := tea.Sequence(m.pv.Dispose(), tea.Quit)
+        return m, cmd
     }
     if sz, ok := msg.(tea.WindowSizeMsg); ok {
-        return m, m.pv.SetSize(sz.Width, sz.Height)
+        cmd := m.pv.SetSize(sz.Width, sz.Height)
+        return m, cmd
     }
     var cmd tea.Cmd
     m.pv, cmd = m.pv.Update(msg)
@@ -79,7 +81,8 @@ task build-examples
 All five examples also compile to WebAssembly and run in the browser via [`booba`](https://github.com/nimbleterminal/booba) with zero external JS PDF libraries or CDN downloads:
 
 ```sh
-task serve-wasm-site   # builds web/demos/*.wasm, stages booba assets, serves http://localhost:8000/web/
+task serve-wasm-site          # Go WASM build into web/demos/*.wasm, serves http://localhost:8000/web/
+task serve-wasm-site-tinygo   # TinyGo 0.45+ WASM build (-gc=boehm) into dist/web-tiny/, serves http://127.0.0.1:8000/
 ```
 
 The browser demos use booba v0.14.0 (`@nimbleterminal/ntwebterm` v0.6.2) and request `ntpicture`'s Kitty shared-memory transport, passing raw RGBA frames without PNG encoding or base64 image payloads, and falling back to direct PNG when the browser bridge is unavailable. Call `Model.Dispose()` (returning the terminal placement cleanup `tea.Cmd`) or `Model.Close()` when disposing the widget.

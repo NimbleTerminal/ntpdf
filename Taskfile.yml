@@ -5,6 +5,24 @@ version: '3'
 env:
   GOWORK: 'off'
 
+vars:
+  # TinyGo 0.45.0 is the minimum supported release and targets Go 1.26's GOROOT.
+  TINYGO_MIN: 0.45.0
+  TINYGO_GOTOOLCHAIN: '{{.TINYGO_GOTOOLCHAIN | default "go1.26.8"}}'
+  TINYGO_WASM_FLAGS: -tags=noasm -target wasm -no-debug -gc=boehm -stack-size=256KB
+  TINYGO_PKGS: ./pdfdoc ./native ./native/color ./native/content ./native/cos ./native/crypt ./native/displaylist ./native/doc ./native/filter ./native/font ./native/internal/rasterx ./native/inventory ./native/raster ./native/text
+  # TinyGo's browser target (-target=wasm) runs in memory without host fs open/read syscalls.
+  TINYGO_JS_PKGS: ./native ./native/color ./native/displaylist ./native/doc ./native/filter ./native/internal/rasterx ./native/raster ./native/text
+  TINYGO_CHECK: |
+    tinygo_version=$(tinygo version 2>/dev/null | awk '{print $3}')
+    case "$tinygo_version" in
+      ''|*[!0-9.]*|.*|*.) echo "ntpdf needs a TinyGo release of {{.TINYGO_MIN}} or newer; tinygo version says: $(tinygo version 2>&1)"; exit 1 ;;
+    esac
+    if [ "$(printf '%s\n%s\n' '{{.TINYGO_MIN}}' "$tinygo_version" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != '{{.TINYGO_MIN}}' ]; then
+      echo "ntpdf needs TinyGo {{.TINYGO_MIN}} or newer, not $tinygo_version"
+      exit 1
+    fi
+
 tasks:
   default:
     desc: 'Default task runs the "build" task'
@@ -74,7 +92,7 @@ tasks:
     desc: 'Verify pure-Go 32-bit Linux and WASI builds'
     cmds:
       - GOOS=linux GOARCH=386 go test -exec=true ./pdfdoc/... ./native/...
-      - GOOS=wasip1 GOARCH=wasm go build ./native/... ./pdfdoc/...
+      - GOOS=wasip1 GOARCH=wasm go build ./...
 
   test-wasm:
     desc: 'Run all Go tests under Node WASM'
@@ -121,6 +139,7 @@ tasks:
       - task: build
       - task: build-wasm-site
       - task: test-wasm-transport
+      - task: check-tinygo
       - task: fuzz
         vars:
           FUZZTIME: '{{.FUZZTIME}}'
@@ -131,7 +150,7 @@ tasks:
     deps:
       - clean-wasm-site
     cmds:
-      - rm -rf bin .task
+      - rm -rf bin dist .task
 
 ###############################################################################
 # Examples
@@ -208,8 +227,82 @@ tasks:
   clean-wasm-site:
     desc: 'Remove generated WASM demo site artifacts'
     cmds:
-      - rm -rf web/demos web/booba web/ntwebterm web/ghostty-web
+      - rm -rf web/demos web/booba web/ntwebterm web/ghostty-web dist/web-tiny
       - rm -f web/wasm_exec.js web/app.wasm web/LICENSE
+
+###############################################################################
+# TinyGo 0.45+ WebAssembly & package checks
+
+  tinygo-version:
+    desc: 'Fail unless tinygo is a TinyGo release of TINYGO_MIN (0.45.0) or newer'
+    silent: true
+    env:
+      GOTOOLCHAIN: '{{.TINYGO_GOTOOLCHAIN}}'
+    cmds:
+      - |
+        {{.TINYGO_CHECK | indent 8 | trim}}
+
+  test-tinygo:
+    desc: 'Run pure-Go engine, reader, and browser transport tests under TinyGo 0.45+ (native, Node js/wasm, and wasip1 when wasmtime is installed)'
+    deps: [tinygo-version]
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: '{{.TINYGO_GOTOOLCHAIN}}'
+    cmds:
+      - tinygo test -tags=noasm -gc=boehm -stack-size=256KB {{.TINYGO_PKGS}}
+      - tinygo test -tags=noasm -target=wasm -gc=boehm -stack-size=256KB -run TestBrowserSharedMemoryLifecycle .
+      - tinygo test -tags=noasm -target=wasm -gc=boehm -stack-size=256KB {{.TINYGO_JS_PKGS}}
+      - |
+        if command -v wasmtime >/dev/null 2>&1; then
+          tinygo test -tags=noasm -target=wasip1 -gc=boehm -stack-size=256KB {{.TINYGO_JS_PKGS}}
+        fi
+
+  build-wasm-tinygo:
+    desc: 'Build browser WASM demo binaries with TinyGo (-gc=boehm) into dist/web-tiny/demos/ (needs tinygo >= 0.45.0)'
+    deps: [tinygo-version]
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: '{{.TINYGO_GOTOOLCHAIN}}'
+    cmds:
+      - mkdir -p dist/web-tiny/demos
+      - for: [gallery, report, inspector, pagedims, pdfview]
+        cmd: cd examples && tinygo build {{.TINYGO_WASM_FLAGS}} -o ../dist/web-tiny/demos/{{.ITEM}}.wasm ./{{.ITEM}}
+
+  build-wasm-site-tinygo:
+    aliases: [build-web-tinygo, build-tinygo]
+    desc: 'Build TinyGo browser WASM demos into dist/web-tiny, export TinyGo booba runtime, and run smoke checks'
+    deps: [tinygo-version]
+    env:
+      GOTOOLCHAIN: '{{.TINYGO_GOTOOLCHAIN}}'
+    cmds:
+      - task: build-wasm-tinygo
+      - cp web/index.html web/site.css web/site.js dist/web-tiny/
+      - cp LICENSE.txt dist/web-tiny/LICENSE
+      - go -C examples tool booba-assets --toolchain tinygo --no-index ../dist/web-tiny
+      - task: check-site-tinygo
+
+  check-site-tinygo:
+    desc: 'Validate TinyGo site assets and smoke-test all five TinyGo WASM demos under Node'
+    cmds:
+      - node --check dist/web-tiny/site.js
+      - node scripts/check-site.mjs dist/web-tiny
+      - for: [gallery, report, inspector, pagedims, pdfview]
+        cmd: node scripts/smoke-demo.mjs {{.ITEM}} dist/web-tiny
+
+  serve-wasm-site-tinygo:
+    desc: 'Build and serve TinyGo browser demos at http://127.0.0.1:8000/'
+    cmds:
+      - task: build-wasm-site-tinygo
+      - python3 -m http.server 8000 --bind 127.0.0.1 --directory dist/web-tiny
+
+  check-tinygo:
+    desc: 'Run TinyGo 0.45+ version gate, package tests, and 5-demo TinyGo browser smoke checks when tinygo is installed'
+    cmds:
+      - |
+        if command -v tinygo >/dev/null 2>&1; then
+          task test-tinygo
+          task build-wasm-site-tinygo
+        fi
 
 ###############################################################################
 # Demo gif

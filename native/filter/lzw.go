@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 const (
@@ -101,6 +102,19 @@ func (lr *lzwReader) decodeSeq(code int) ([]byte, byte, error) {
 	return lr.stack[:n], lr.stack[0], nil
 }
 
+func lzwContextErr(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 func (lr *lzwReader) readBits(width int) (int, error) {
 	for lr.bits < width {
 		if lr.bufPos >= lr.bufEnd {
@@ -112,10 +126,8 @@ func (lr *lzwReader) readBits(width int) (int, error) {
 				}
 				return 0, err
 			}
-			if lr.ctx != nil {
-				if err := lr.ctx.Err(); err != nil {
-					return 0, err
-				}
+			if err := lzwContextErr(lr.ctx); err != nil {
+				return 0, err
 			}
 			n, err := lr.r.Read(lr.buf[:])
 			if n > 0 {
@@ -165,8 +177,8 @@ func (lr *lzwReader) Read(p []byte) (int, error) {
 		}
 
 		lr.steps++
-		if lr.steps&1023 == 0 && lr.ctx != nil {
-			if err := lr.ctx.Err(); err != nil {
+		if lr.steps&1023 == 0 {
+			if err := lzwContextErr(lr.ctx); err != nil {
 				lr.err = err
 				return total, err
 			}

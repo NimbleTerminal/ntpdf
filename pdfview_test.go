@@ -996,10 +996,14 @@ func TestModelSessionKeepSetBackgroundSetVisible(t *testing.T) {
 		renderer: fake,
 		gen:      gen,
 	})
-	m = driveCmd(m, m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 4, 4))))
-	m = driveCmd(m, m.SetBackground(color.RGBA{R: 16, G: 24, B: 32, A: 255}))
-	m = driveCmd(m, m.SetVisible(false))
-	m = driveCmd(m, m.SetVisible(true))
+	cmd := m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 4, 4)))
+	m = driveCmd(m, cmd)
+	cmd = m.SetBackground(color.RGBA{R: 16, G: 24, B: 32, A: 255})
+	m = driveCmd(m, cmd)
+	cmd = m.SetVisible(false)
+	m = driveCmd(m, cmd)
+	cmd = m.SetVisible(true)
+	m = driveCmd(m, cmd)
 	_ = m.Keep()
 	if fake.closes != 1 {
 		t.Fatalf("after Keep fakeRenderer.closes = %d, want 1", fake.closes)
@@ -1060,7 +1064,8 @@ func TestAutoRenderModeAndPictureAccessors(t *testing.T) {
 		t.Fatal("expected Visible() = true")
 	}
 
-	m = driveCmd(m, m.SetKittyCapability(picture.KittyCapabilitySupported))
+	cmd := m.SetKittyCapability(picture.KittyCapabilitySupported)
+	m = driveCmd(m, cmd)
 	if got := m.RenderMode(); got != RenderKitty {
 		t.Fatalf("RenderMode() with AutoMode and supported Kitty = %v, want RenderKitty", got)
 	}
@@ -1068,7 +1073,8 @@ func TestAutoRenderModeAndPictureAccessors(t *testing.T) {
 		t.Fatalf("TerminalState().Kitty = %v, want KittyCapabilitySupported", st.Kitty)
 	}
 
-	m = driveCmd(m, m.SetCellSize(10, 20))
+	cmd = m.SetCellSize(10, 20)
+	m = driveCmd(m, cmd)
 	if cw, ch := m.CellPixelSize(); cw != 10 || ch != 20 {
 		t.Fatalf("CellPixelSize() = (%d, %d), want (10, 20)", cw, ch)
 	}
@@ -1076,34 +1082,41 @@ func TestAutoRenderModeAndPictureAccessors(t *testing.T) {
 		t.Fatal("SetCellSize should preserve AutoRenderMode")
 	}
 
-	m = driveCmd(m, m.SetResolution(0.5))
+	cmd = m.SetResolution(0.5)
+	m = driveCmd(m, cmd)
 	if got := m.Resolution(); got != 0.5 {
 		t.Fatalf("Resolution() = %v, want 0.5", got)
 	}
-	m = driveCmd(m, m.SetMaxRasterPixels(4096))
+	cmd = m.SetMaxRasterPixels(4096)
+	m = driveCmd(m, cmd)
 	if got := m.MaxRasterPixels(); got != 4096 {
 		t.Fatalf("MaxRasterPixels() = %d, want 4096", got)
 	}
 	bg := color.RGBA{R: 10, G: 20, B: 30, A: 255}
-	m = driveCmd(m, m.SetBackground(bg))
+	cmd = m.SetBackground(bg)
+	m = driveCmd(m, cmd)
 	if m.Background() == nil {
 		t.Fatal("expected non-nil Background()")
 	}
 
 	// Verify ZoomIn / PanRight / ResetView drive picture.Picture's native Crop.
-	m = driveCmd(m, m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 100, 100))))
+	cmd = m.SetPageImage(1, image.NewNRGBA(image.Rect(0, 0, 100, 100)))
+	m = driveCmd(m, cmd)
 	if !m.Crop().Empty() {
 		t.Fatalf("Crop() at zoom 0 = %v, want empty", m.Crop())
 	}
-	m = driveCmd(m, m.ZoomIn())
+	cmd = m.ZoomIn()
+	m = driveCmd(m, cmd)
 	if got := m.Crop(); got != image.Rect(25, 25, 75, 75) {
 		t.Fatalf("Crop() after ZoomIn = %v, want (25,25)-(75,75)", got)
 	}
-	m = driveCmd(m, m.PanRight())
+	cmd = m.PanRight()
+	m = driveCmd(m, cmd)
 	if got := m.Crop(); got != image.Rect(38, 25, 88, 75) {
 		t.Fatalf("Crop() after PanRight = %v, want (38,25)-(88,75)", got)
 	}
-	m = driveCmd(m, m.ResetView())
+	cmd = m.ResetView()
+	m = driveCmd(m, cmd)
 	if !m.Crop().Empty() {
 		t.Fatalf("Crop() after ResetView = %v, want empty", m.Crop())
 	}

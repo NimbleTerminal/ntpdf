@@ -6,7 +6,7 @@ import (
 	"image"
 	"slices"
 
-	"nimbleterminal.dev/ntmediabox"
+	"nimbleterminal.dev/ntmediabox/pkg/mediabox"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
 )
 
@@ -106,7 +106,7 @@ func tighterWorkerLimits(a, b Limits) Limits {
 
 // Check bounds before ToRGBA can allocate a conversion buffer. The transport
 // independently checks the response before allocating an image in the host.
-func checkedWorkerImage(img image.Image, req ntmediabox.RenderRequest, limits Limits) (*image.RGBA, error) {
+func checkedWorkerImage(img image.Image, req mediabox.RenderRequest, limits Limits) (*image.RGBA, error) {
 	if img == nil {
 		return nil, errors.New("empty rendered PDF page")
 	}
@@ -117,7 +117,7 @@ func checkedWorkerImage(img image.Image, req ntmediabox.RenderRequest, limits Li
 		return nil, errors.New("invalid rendered PDF bounds")
 	}
 	w, h := bounds.Dx(), bounds.Dy()
-	maxW, maxH, maxPixels := ntmediabox.MaxRenderSide, ntmediabox.MaxRenderSide, ntmediabox.MaxRenderPixels
+	maxW, maxH, maxPixels := mediabox.MaxRenderSide, mediabox.MaxRenderSide, mediabox.MaxRenderPixels
 	if req.Width > 0 {
 		maxW = min(maxW, req.Width)
 	}
@@ -133,5 +133,5 @@ func checkedWorkerImage(img image.Image, req ntmediabox.RenderRequest, limits Li
 	if w <= 0 || h <= 0 || w > maxW || h > maxH || w > maxPixels/h {
 		return nil, fmt.Errorf("rendered PDF %dx%d exceeds image budget", w, h)
 	}
-	return ntmediabox.ToRGBA(img), nil
+	return mediabox.ToRGBA(img), nil
 }

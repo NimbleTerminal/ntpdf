@@ -4,7 +4,7 @@
 
 ## Core Design & Non-Negotiable Invariants
 
-1. **Pure Go everywhere (`CGO_ENABLED=0`):** Never introduce CGO, C/C++ bindings, embedded WASM sub-runtimes (`wazero`/`go-pdfium`), or external JS/CDN PDF shims. Rendering and text extraction must work across native OS builds, `GOOS=js GOARCH=wasm`, and `GOOS=wasip1 GOARCH=wasm`.
+1. **Pure Go everywhere (`CGO_ENABLED=0`):** Never introduce CGO, C/C++ bindings, embedded WASM sub-runtimes (`wazero`/`go-pdfium`), or external JS/CDN PDF shims. Rendering and text extraction must work across native OS builds, `GOOS=js GOARCH=wasm`, `GOOS=wasip1 GOARCH=wasm`, and TinyGo 0.45.0+ (`-gc=boehm`).
 2. **Decline, never misrender:** Unsupported, corrupt (when repair is closed), or active PDF features (`JavaScript`, `XFA`, `/Launch`, `3D`, non-empty user passwords, public-key encryption) must return a structured `*native.DeclinedError` rather than guessing or silently altering pixels.
 3. **Fail-closed security & budgets:**
    - `native.Profile` zero value is closed-by-default; `IntersectProfiles` is strictly monotonic (worker RPCs can tighten limits/gates, never widen them).
@@ -46,11 +46,12 @@ GOWORK=off CGO_ENABLED=0 go -C examples test -count=1 ./...
 GOWORK=off GOOS=linux GOARCH=386 go test -exec=true ./pdfdoc/... ./native/...
 
 # WASI pure-Go build check
-GOWORK=off GOOS=wasip1 GOARCH=wasm go build ./native/... ./pdfdoc/...
+GOWORK=off GOOS=wasip1 GOARCH=wasm go build ./...
 
-# Browser WASM site build + smoke tests
+# Browser WASM site build + smoke tests (Go and TinyGo 0.45+)
 task build-wasm-site
 GOWORK=off GOOS=js GOARCH=wasm CGO_ENABLED=0 go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" . -run TestBrowserSharedMemoryLifecycle
+task check-tinygo
 
 # Differential conformance check without rewriting tracked conformance/REPORT.md:
 # evaluates committed micro+regress (40 files / 49 pages) offline, plus public (36 files / 69 pages; 76 files / 118 pages total) when cached;
@@ -61,7 +62,7 @@ GOWORK=off CGO_ENABLED=0 go run ./conformance/cmd/ntpdf-conform --cache-only --n
 FUZZTIME=5s FUZZPARALLEL=2 bash scripts/fuzz.sh
 ```
 
-Before committing, remove generated build artifacts in `bin/` and `web/` with `task clean`.
+Before committing, remove generated build artifacts in `bin/`, `dist/`, and `web/` with `task clean`.
 
 ## Reference Docs
 

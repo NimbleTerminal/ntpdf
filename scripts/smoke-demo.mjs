@@ -6,14 +6,15 @@ import vm from 'node:vm';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const demo = process.argv[2];
+const siteDir = process.argv[3] ?? 'web';
 assert.ok(['gallery', 'report', 'inspector', 'pagedims', 'pdfview'].includes(demo));
 
-vm.runInThisContext(await readFile('web/wasm_exec.js', 'utf8'));
+vm.runInThisContext(await readFile(`${siteDir}/wasm_exec.js`, 'utf8'));
 const go = new Go();
 let exitCode;
 go.exit = code => { exitCode = code; };
-const { instance } = await WebAssembly.instantiate(await readFile(`web/demos/${demo}.wasm`), go.importObject);
-const timeout = setTimeout(() => { console.error(`${demo}: timed out`); process.exit(1); }, 15000);
+const { instance } = await WebAssembly.instantiate(await readFile(`${siteDir}/demos/${demo}.wasm`), go.importObject);
+const timeout = setTimeout(() => { console.error(`${demo}: timed out`); process.exit(1); }, 25000);
 const running = go.run(instance);
 
 try {
@@ -105,8 +106,8 @@ try {
   }
 
   bubbletea_write(quit.keys[quit.preferred].key);
-  await running;
-  assert.equal(exitCode, 0);
+  const runResult = await running;
+  assert.equal(exitCode ?? runResult ?? go.exitCode, 0);
   if (demo === 'pdfview') {
     assert.equal(typeof globalThis.ntpdf_open_pdf, 'undefined', 'pdfview releases ntpdf_open_pdf on exit');
   }

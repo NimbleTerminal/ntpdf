@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"nimbleterminal.dev/ntmediabox"
+	"nimbleterminal.dev/ntmediabox/pkg/mediabox"
 	"nimbleterminal.dev/ntpdf"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native"
@@ -32,8 +32,8 @@ type staticMetaHandler struct {
 	meta []byte
 }
 
-func (h staticMetaHandler) Handle(ntmediabox.RenderRequest) (ntmediabox.RenderResponse, error) {
-	return ntmediabox.RenderResponse{Meta: h.meta, Pages: 1}, nil
+func (h staticMetaHandler) Handle(mediabox.RenderRequest) (mediabox.RenderResponse, error) {
+	return mediabox.RenderResponse{Meta: h.meta, Pages: 1}, nil
 }
 
 func (staticMetaHandler) Close() error { return nil }
@@ -152,8 +152,8 @@ func TestSecurityPerimeterControls(t *testing.T) {
 		defer c2.Close()
 		_ = render.ServeWorker(c2, locked)
 	}()
-	rawClient := ntmediabox.NewRenderClient(c1)
-	if _, err := rawClient.Do(ctx, ntmediabox.RenderRequest{
+	rawClient := mediabox.NewRenderClient(c1)
+	if _, err := rawClient.Do(ctx, mediabox.RenderRequest{
 		Kind:      "pdf-open",
 		Name:      "11-vector-fills.pdf",
 		Meta:      []byte(`{"engine":"external","profile":{}}`),
@@ -194,7 +194,7 @@ func TestSecurityPerimeterControls(t *testing.T) {
 			go func() {
 				defer close(done)
 				defer c2.Close()
-				_ = ntmediabox.ServeRender(c2, staticMetaHandler{meta: mockMeta})
+				_ = mediabox.ServeRender(c2, staticMetaHandler{meta: mockMeta})
 			}()
 			return c1, func() error {
 				_ = c1.Close()
@@ -648,8 +648,8 @@ func FuzzConfinedWorkerOpenMeta(f *testing.F) {
 			defer c2.Close()
 			_ = render.ServeWorker(c2, locked)
 		}()
-		client := ntmediabox.NewRenderClient(c1)
-		_, _ = client.Do(context.Background(), ntmediabox.RenderRequest{
+		client := mediabox.NewRenderClient(c1)
+		_, _ = client.Do(context.Background(), mediabox.RenderRequest{
 			Kind:      "pdf-open",
 			Name:      "fuzz.pdf",
 			Meta:      meta,

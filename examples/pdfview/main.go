@@ -188,11 +188,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		return m, m.resize()
+		cmd := m.resize()
+		return m, cmd
 
 	case openPDFDataMsg:
 		m.openErr = ""
-		return m, tea.Batch(m.pv.SetVisible(true), m.pv.SetPDFData(msg.name, msg.data))
+		visCmd := m.pv.SetVisible(true)
+		loadCmd := m.pv.SetPDFData(msg.name, msg.data)
+		return m, tea.Batch(visCmd, loadCmd)
 
 	case openPDFErrMsg:
 		if msg.err != nil {
@@ -208,7 +211,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" || msg.String() == "q" {
-			return m, tea.Sequence(m.pv.Dispose(), tea.Quit)
+			cmd := tea.Sequence(m.pv.Dispose(), tea.Quit)
+			return m, cmd
 		}
 	}
 
@@ -219,10 +223,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if msg, ok := msg.(tea.KeyMsg); ok {
 		switch msg.String() {
 		case "o":
-			return m, m.startOpenPDF()
+			cmd := m.startOpenPDF()
+			return m, cmd
 		case "?":
 			m.help.ShowAll = !m.help.ShowAll
-			return m, m.resize()
+			cmd := m.resize()
+			return m, cmd
 
 		// Modal arrow-key policy lives here, not in the widget:
 		// "arrow at zoom 0 = page nav" is host-specific. When the
@@ -230,11 +236,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// its KeyMap dispatches the pan action.
 		case "left":
 			if m.pv.Mode() != ntpdf.ImageMode || m.pv.Zoom() == 0 {
-				return m, m.pv.PrevPage()
+				cmd := m.pv.PrevPage()
+				return m, cmd
 			}
 		case "right":
 			if m.pv.Mode() != ntpdf.ImageMode || m.pv.Zoom() == 0 {
-				return m, m.pv.NextPage()
+				cmd := m.pv.NextPage()
+				return m, cmd
 			}
 		}
 	}

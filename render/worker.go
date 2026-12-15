@@ -11,14 +11,11 @@ import (
 	"fmt"
 	"image"
 	"io"
-	"os"
-	"runtime"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/ledongthuc/pdf"
-	"nimbleterminal.dev/ntmediabox"
+	"nimbleterminal.dev/ntmediabox/pkg/mediabox"
 	"nimbleterminal.dev/ntpdf"
 	"nimbleterminal.dev/ntpdf/internal/workerwire"
 	"nimbleterminal.dev/ntpdf/native"
@@ -63,11 +60,11 @@ type workerOpenMeta struct {
 // cfg.Profile. Failures fail closed without host-process fallback.
 func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 	budget := cfg.Profile.Budget.Effective()
-	if budget.MaxFileBytes <= 0 || budget.MaxFileBytes > ntmediabox.MaxRenderDataBytes {
-		budget.MaxFileBytes = ntmediabox.MaxRenderDataBytes
+	if budget.MaxFileBytes <= 0 || budget.MaxFileBytes > mediabox.MaxRenderDataBytes {
+		budget.MaxFileBytes = mediabox.MaxRenderDataBytes
 	}
-	if budget.MaxImagePixels <= 0 || budget.MaxImagePixels > ntmediabox.MaxRenderPixels {
-		budget.MaxImagePixels = ntmediabox.MaxRenderPixels
+	if budget.MaxImagePixels <= 0 || budget.MaxImagePixels > mediabox.MaxRenderPixels {
+		budget.MaxImagePixels = mediabox.MaxRenderPixels
 	}
 	cfg.Profile.Budget = budget
 
@@ -83,7 +80,7 @@ func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 		if len(data) == 0 {
 			return nil, fmt.Errorf("confined pdf worker Open %q: empty data", name)
 		}
-		if int64(len(data)) > budget.MaxFileBytes || len(data) > ntmediabox.MaxRenderDataBytes {
+		if int64(len(data)) > budget.MaxFileBytes || len(data) > mediabox.MaxRenderDataBytes {
 			return nil, fmt.Errorf("confined pdf worker Open %q: %d bytes exceeds limit %d", name, len(data), budget.MaxFileBytes)
 		}
 		if err := cfg.Profile.Validate(); err != nil {
@@ -117,7 +114,7 @@ func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 			}
 		}()
 
-		client := ntmediabox.NewRenderClientWithKill(conn, func() {
+		client := mediabox.NewRenderClientWithKill(conn, func() {
 			_ = killAndClose()
 		})
 		metaBytes, err := json.Marshal(workerOpenMeta{
@@ -130,7 +127,7 @@ func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 
 		ctx, cancel := context.WithTimeout(context.Background(), budget.Timeout)
 		defer cancel()
-		resp, err := client.Do(ctx, ntmediabox.RenderRequest{
+		resp, err := client.Do(ctx, mediabox.RenderRequest{
 			Meta:      metaBytes,
 			Kind:      "pdf-open",
 			Name:      name,
@@ -168,49 +165,9 @@ func WorkerRendererFactory(cfg ConfinedWorkerConfig) ntpdf.RendererFactory {
 	}
 }
 
-func defaultStartConfinedWorker(cfg ConfinedWorkerConfig) (io.ReadWriteCloser, func() error, error) {
-	workerPath := cfg.WorkerPath
-	if workerPath == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, nil, err
-		}
-		workerPath = exe
-	}
-	resolvedWorker, err := ntmediabox.VerifyBinary(workerPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	stagePath := cfg.StagePath
-	stageArgs := slices.Clone(cfg.StageArgs)
-	if runtime.GOOS == "linux" && stagePath == "" {
-		if sib, sibErr := ntmediabox.ResolveSibling(ntmediabox.DefaultStageBinary); sibErr == nil {
-			stagePath = sib
-		} else if len(stageArgs) > 0 {
-			stagePath = resolvedWorker
-		}
-	}
-	execPaths := append(slices.Clone(ntmediabox.DefaultExecPaths()), resolvedWorker)
-	h, err := ntmediabox.StartHelper(ntmediabox.HelperConfig{
-		WorkerPath: resolvedWorker,
-		WorkerArgs: slices.Clone(cfg.WorkerArgs),
-		StagePath:  stagePath,
-		StageArgs:  stageArgs,
-		Policy: ntmediabox.Policy{
-			ReadPaths:        ntmediabox.DefaultLibPaths(),
-			ExecPaths:        execPaths,
-			AllowUnsandboxed: cfg.AllowUnsandboxed,
-		},
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return h.Conn, h.Close, nil
-}
-
 type confinedClientRenderer struct {
 	mu              sync.Mutex
-	client          *ntmediabox.RenderClient
+	client          *mediabox.RenderClient
 	closeFn         func() error
 	workerPages     []workerwire.PageMeta
 	pages           int
@@ -259,7 +216,7 @@ func (r *confinedClientRenderer) RenderPageContext(ctx context.Context, pageNum,
 		dpi = r.maxRenderDPI
 	}
 
-	resp, err := client.Do(ctx, ntmediabox.RenderRequest{
+	resp, err := client.Do(ctx, mediabox.RenderRequest{
 		Kind:      "pdf-render",
 		Page:      pageNum,
 		DPI:       dpi,
@@ -319,16 +276,16 @@ func ServeWorker(conn io.ReadWriter, servingProfile native.Profile) error {
 		return err
 	}
 	servingProfile.Budget = servingProfile.Budget.Effective()
-	if servingProfile.Budget.MaxFileBytes > ntmediabox.MaxRenderDataBytes {
-		servingProfile.Budget.MaxFileBytes = ntmediabox.MaxRenderDataBytes
+	if servingProfile.Budget.MaxFileBytes > mediabox.MaxRenderDataBytes {
+		servingProfile.Budget.MaxFileBytes = mediabox.MaxRenderDataBytes
 	}
-	if servingProfile.Budget.MaxImagePixels > ntmediabox.MaxRenderPixels {
-		servingProfile.Budget.MaxImagePixels = ntmediabox.MaxRenderPixels
+	if servingProfile.Budget.MaxImagePixels > mediabox.MaxRenderPixels {
+		servingProfile.Budget.MaxImagePixels = mediabox.MaxRenderPixels
 	}
 	h := &confinedWorkerHandler{
 		servingProfile: servingProfile,
 	}
-	return ntmediabox.ServeRender(conn, h)
+	return mediabox.ServeRender(conn, h)
 }
 
 type confinedWorkerHandler struct {
@@ -359,10 +316,10 @@ func decodeWorkerOpenMeta(raw []byte) (workerOpenMeta, error) {
 	return m, nil
 }
 
-func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmediabox.RenderResponse, err error) {
+func (h *confinedWorkerHandler) Handle(req mediabox.RenderRequest) (resp mediabox.RenderResponse, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			resp = ntmediabox.RenderResponse{Ended: true}
+			resp = mediabox.RenderResponse{Ended: true}
 			err = native.RecoverPanic("render.ServeWorker", rec)
 		}
 		if err != nil {
@@ -382,7 +339,7 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 		if len(req.Meta) > 0 {
 			m, merr := decodeWorkerOpenMeta(req.Meta)
 			if merr != nil {
-				return ntmediabox.RenderResponse{Ended: true}, merr
+				return mediabox.RenderResponse{Ended: true}, merr
 			}
 			effProf = native.IntersectProfiles(h.servingProfile, m.Profile)
 			if m.MaxRenderDPI > 0 {
@@ -393,7 +350,7 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 			effProf.Budget.MaxImagePixels = int64(req.MaxPixels)
 		}
 		if int64(len(req.Data)) == 0 || int64(len(req.Data)) > effProf.Budget.MaxFileBytes {
-			return ntmediabox.RenderResponse{Ended: true}, errors.New("pdf size out of worker budget")
+			return mediabox.RenderResponse{Ended: true}, errors.New("pdf size out of worker budget")
 		}
 
 		// Open and validate once under the shared pdf-open context so
@@ -404,29 +361,29 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 
 		r, inv, oerr := openValidatedForWorker(ctx, req.Name, req.Data, effProf)
 		if oerr != nil {
-			return ntmediabox.RenderResponse{Ended: true}, oerr
+			return mediabox.RenderResponse{Ended: true}, oerr
 		}
 		metaBytes, merr := buildConfinedWorkerMeta(ctx, req.Data, r, inv, effProf.Budget)
 		if merr != nil {
 			_ = r.Close()
-			return ntmediabox.RenderResponse{Ended: true}, merr
+			return mediabox.RenderResponse{Ended: true}, merr
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			_ = r.Close()
-			return ntmediabox.RenderResponse{Ended: true}, cerr
+			return mediabox.RenderResponse{Ended: true}, cerr
 		}
 		h.r = r
 		h.activeProf = effProf
 		h.maxRenderDPI = maxDPI
 		h.pages = inv
-		return ntmediabox.RenderResponse{Meta: metaBytes, Pages: inv}, nil
+		return mediabox.RenderResponse{Meta: metaBytes, Pages: inv}, nil
 
 	case "pdf-render":
 		if h.r == nil {
-			return ntmediabox.RenderResponse{Ended: true}, errors.New("no PDF open in worker")
+			return mediabox.RenderResponse{Ended: true}, errors.New("no PDF open in worker")
 		}
 		if req.Page < 1 || req.Page > h.pages {
-			return ntmediabox.RenderResponse{}, errors.New("invalid PDF page")
+			return mediabox.RenderResponse{}, errors.New("invalid PDF page")
 		}
 		dpi := req.DPI
 		if dpi <= 0 {
@@ -440,10 +397,10 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 
 		res, rerr := h.r.RenderPage(ctx, req.Page, Options{DPI: dpi})
 		if rerr != nil {
-			return ntmediabox.RenderResponse{}, rerr
+			return mediabox.RenderResponse{}, rerr
 		}
 		if res.Image == nil {
-			return ntmediabox.RenderResponse{}, errors.New("empty rendered image")
+			return mediabox.RenderResponse{}, errors.New("empty rendered image")
 		}
 		b := res.Image.Bounds()
 		w, hPx := b.Dx(), b.Dy()
@@ -451,16 +408,16 @@ func (h *confinedWorkerHandler) Handle(req ntmediabox.RenderRequest) (resp ntmed
 		if req.MaxPixels > 0 && int64(req.MaxPixels) < maxPix {
 			maxPix = int64(req.MaxPixels)
 		}
-		if w <= 0 || hPx <= 0 || w > ntmediabox.MaxRenderSide || hPx > ntmediabox.MaxRenderSide || int64(w) > maxPix/int64(hPx) {
-			return ntmediabox.RenderResponse{}, errors.New("rendered image exceeds worker pixel bounds")
+		if w <= 0 || hPx <= 0 || w > mediabox.MaxRenderSide || hPx > mediabox.MaxRenderSide || int64(w) > maxPix/int64(hPx) {
+			return mediabox.RenderResponse{}, errors.New("rendered image exceeds worker pixel bounds")
 		}
-		return ntmediabox.RenderResponse{
+		return mediabox.RenderResponse{
 			Page:  req.Page,
 			Image: res.Image,
 		}, nil
 
 	default:
-		return ntmediabox.RenderResponse{Ended: true}, fmt.Errorf("unknown pdf worker request %q", req.Kind)
+		return mediabox.RenderResponse{Ended: true}, fmt.Errorf("unknown pdf worker request %q", req.Kind)
 	}
 }
 

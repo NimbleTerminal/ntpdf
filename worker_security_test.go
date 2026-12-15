@@ -48,7 +48,8 @@ func TestWorkerMetadataAvoidsHostParsing(t *testing.T) {
 	// Invalid source bytes prove that the host consumes metadata, rather than
 	// parsing the PDF; withLimits must preserve this behavior in a real widget.
 	m := NewWithConfig(Config{Cols: 80, Rows: 24, RendererFactory: factory})
-	m = driveCmd(m, m.SetPDFData("worker.pdf", []byte("not a PDF")))
+	cmd := m.SetPDFData("worker.pdf", []byte("not a PDF"))
+	m = driveCmd(m, cmd)
 	if m.Err() != nil || m.NumPages() != 1 || !strings.Contains(m.TextView(80, 24), "Worker text") {
 		t.Fatalf("confined load: %v, %q", m.Err(), m.TextView(80, 24))
 	}

@@ -3,6 +3,7 @@
 .task
 .DS_Store
 bin/
+dist/
 web/demos/
 web/app.wasm
 web/wasm_exec.js

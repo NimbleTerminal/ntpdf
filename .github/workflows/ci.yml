@@ -76,3 +76,45 @@ jobs:
           done
       - name: Test browser picture transport
         run: GOARCH=wasm GOOS=js CGO_ENABLED=0 go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" . -run TestBrowserSharedMemoryLifecycle -v
+
+  tinygo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install TinyGo 0.45.0
+        run: |
+          curl -fsSL -o /tmp/tinygo.deb https://github.com/tinygo-org/tinygo/releases/download/v0.45.0/tinygo_0.45.0_amd64.deb
+          sudo dpkg -i /tmp/tinygo.deb
+          rm -f /tmp/tinygo.deb
+          tinygo version
+      - name: Test packages under TinyGo (native and js/wasm)
+        run: |
+          tinygo test -tags=noasm -gc=boehm -stack-size=256KB ./pdfdoc ./native ./native/color ./native/content ./native/cos ./native/crypt ./native/displaylist ./native/doc ./native/filter ./native/font ./native/internal/rasterx ./native/inventory ./native/raster ./native/text
+          tinygo test -tags=noasm -target=wasm -gc=boehm -stack-size=256KB -run TestBrowserSharedMemoryLifecycle .
+          tinygo test -tags=noasm -target=wasm -gc=boehm -stack-size=256KB ./native ./native/color ./native/displaylist ./native/doc ./native/filter ./native/internal/rasterx ./native/raster ./native/text
+      - name: Build and smoke-test TinyGo WASM demos
+        run: |
+          mkdir -p dist/web-tiny/demos
+          for demo in gallery report inspector pagedims pdfview; do
+            (cd examples && tinygo build -tags=noasm -target wasm -no-debug -gc=boehm -stack-size=256KB -o "../dist/web-tiny/demos/${demo}.wasm" "./${demo}")
+          done
+          cp web/index.html web/site.css web/site.js dist/web-tiny/
+          cp LICENSE.txt dist/web-tiny/LICENSE
+          go -C examples tool booba-assets --toolchain tinygo --no-index ../dist/web-tiny
+          node --check dist/web-tiny/site.js
+          node scripts/check-site.mjs dist/web-tiny
+          for demo in gallery report inspector pagedims pdfview; do
+            node scripts/smoke-demo.mjs "${demo}" dist/web-tiny
+          done

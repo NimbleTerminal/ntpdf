@@ -101,24 +101,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		return m, m.resize()
+		cmd := m.resize()
+		return m, cmd
 
 	case tea.KeyMsg:
 		if demohelp.Quit(msg) {
-			return m, tea.Sequence(m.pv.Dispose(), tea.Quit)
+			cmd := tea.Sequence(m.pv.Dispose(), tea.Quit)
+			return m, cmd
 		}
 		switch msg.String() {
 		case "d", "tab":
-			return m, m.selectDoc(m.docIdx + 1)
+			cmd := m.selectDoc(m.docIdx + 1)
+			return m, cmd
 		case "D", "shift+tab":
-			return m, m.selectDoc(m.docIdx - 1)
+			cmd := m.selectDoc(m.docIdx - 1)
+			return m, cmd
 		case "r":
 			fitCmd := m.pv.SetFit(ntpdf.FitContain)
 			var modeCmd tea.Cmd
 			if m.pv.Mode() != ntpdf.ImageMode {
 				modeCmd = m.pv.ToggleMode()
 			}
-			return m, tea.Batch(fitCmd, modeCmd, m.selectDoc(0))
+			docCmd := m.selectDoc(0)
+			return m, tea.Batch(fitCmd, modeCmd, docCmd)
 		}
 	}
 
