@@ -13,8 +13,8 @@ require (
 	github.com/ledongthuc/pdf v0.0.0-20261209143936-5d80f2d4399e
 	golang.org/x/image v0.49.0
 	nimbleterminal.dev/ntfonts v0.3.1
-	nimbleterminal.dev/ntmediabox v0.3.0
-	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.3.0
+	nimbleterminal.dev/ntmediabox v0.4.0
+	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.4.0
 	nimbleterminal.dev/ntpicture v0.3.1
 )
 
