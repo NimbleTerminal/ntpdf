@@ -14,7 +14,7 @@ require (
 	golang.org/x/image v0.49.0
 	nimbleterminal.dev/ntfonts v0.3.1
 	nimbleterminal.dev/ntmediabox v0.3.0
-	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.3.0
+	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.4.0
 	nimbleterminal.dev/ntpicture v0.3.1
 )
 
