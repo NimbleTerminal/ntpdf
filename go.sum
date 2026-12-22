@@ -62,7 +62,7 @@ nimbleterminal.dev/ntfonts v0.3.1 h1:edPKRRMG3mJDGEEiqYNXRSakYnx9cSr2KpVLpmzPi5o
 nimbleterminal.dev/ntfonts v0.3.1/go.mod h1:G8a7vDkY3uYxrydtdTlJ7KbZpxtL4MTimyMhkwdPr2Q=
 nimbleterminal.dev/ntmediabox v0.3.0 h1:8tnwgsW3m10RT4fnf1fabDY+MbEo8Af1qZNKwAC+Bfk=
 nimbleterminal.dev/ntmediabox v0.3.0/go.mod h1:8RIwZjT7xG8XRtAY/JhesWw1LerNBCwG9huCXM8c50A=
-nimbleterminal.dev/ntmediabox/pkg/mediabox v0.3.0 h1:FuNrfjZ/o3Spkwada2xVsAOx77srSRk7cC8L+uxN6Io=
-nimbleterminal.dev/ntmediabox/pkg/mediabox v0.3.0/go.mod h1:xhqy84YnNQvoSKQjSvJSSku2mKCP4tzI44fgOu4NlgU=
+nimbleterminal.dev/ntmediabox/pkg/mediabox v0.4.0 h1:RjaMAo+TIH4sNCGxVVTmSRGlglBV6zssom3udhKaRXE=
+nimbleterminal.dev/ntmediabox/pkg/mediabox v0.4.0/go.mod h1:xhqy84YnNQvoSKQjSvJSSku2mKCP4tzI44fgOu4NlgU=
 nimbleterminal.dev/ntpicture v0.3.1 h1:iWMJy0kYa1jb6681kFIkybEoWazHMzH09CEZAsxH/G4=
 nimbleterminal.dev/ntpicture v0.3.1/go.mod h1:maBQxAMLnPM6fP+vvjHqK4eSMJJTubpbx16C2hqdClI=
