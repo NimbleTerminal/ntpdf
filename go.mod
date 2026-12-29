@@ -7,22 +7,22 @@ retract [v0.1.0, v0.3.1]
 
 require (
 	charm.land/bubbles/v2 v2.2.2
-	charm.land/bubbletea/v2 v2.3.0
+	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/go-text/typesetting v0.3.5
 	github.com/ledongthuc/pdf v0.0.0-20261209143936-5d80f2d4399e
 	golang.org/x/image v0.49.0
 	nimbleterminal.dev/ntfonts v0.3.1
-	nimbleterminal.dev/ntmediabox v0.3.0
-	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.3.0
-	nimbleterminal.dev/ntpicture v0.3.1
+	nimbleterminal.dev/ntmediabox v0.4.0
+	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.4.0
+	nimbleterminal.dev/ntpicture v0.3.2
 )
 
 require (
 	github.com/bits-and-blooms/bitset v1.30.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
-	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94 // indirect
-	github.com/charmbracelet/x/ansi v0.12.0 // indirect
+	github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1 // indirect
+	github.com/charmbracelet/x/ansi v0.12.1 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
