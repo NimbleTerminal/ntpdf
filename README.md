@@ -65,7 +65,7 @@ Page with `n` / `p`, toggle Text ↔ Image with `m`, swap Glyph ↔ Kitty with `
 
 ## Demos
 
-Building requires Go 1.26.8 or newer. See [`examples/README.md`](./examples/README.md) for the full list of controls.
+Building requires Go 1.27 or newer. See [`examples/README.md`](./examples/README.md) for the full list of controls.
 
 - **`task run-gallery`** ([`examples/gallery`](./examples/gallery/main.go)) — browse embedded multi-page PDF decks, specs, and statements across Image and Text modes, fit policies, and zoom levels.
 - **`task run-report`** ([`examples/report`](./examples/report/main.go)) — live multi-page vector PDF report builder with selectable datasets, bar/line charts, and color themes.
@@ -85,7 +85,7 @@ task serve-wasm-site          # Go WASM build into web/demos/*.wasm, serves http
 task serve-wasm-site-tinygo   # TinyGo 0.45+ WASM build (-gc=boehm) into dist/web-tiny/, serves http://127.0.0.1:8000/
 ```
 
-The browser demos use booba v0.14.0 (`@nimbleterminal/ntwebterm` v0.6.2) and request `ntpicture`'s Kitty shared-memory transport, passing raw RGBA frames without PNG encoding or base64 image payloads, and falling back to direct PNG when the browser bridge is unavailable. Call `Model.Dispose()` (returning the terminal placement cleanup `tea.Cmd`) or `Model.Close()` when disposing the widget.
+The browser demos use booba v0.16.1 (`@nimbleterminal/ntwebterm` v0.7.1) and request `ntpicture`'s Kitty shared-memory transport, passing raw RGBA frames without PNG encoding or base64 image payloads, and falling back to direct PNG when the browser bridge is unavailable. Call `Model.Dispose()` (returning the terminal placement cleanup `tea.Cmd`) or `Model.Close()` when disposing the widget.
 
 ## Modes
 

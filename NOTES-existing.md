@@ -10,7 +10,7 @@ and differential-oracle acknowledgments, and ISO 32000-2:2020 coverage.
 
 ### Module & Build Targets
 
-- **Module:** `nimbleterminal.dev/ntpdf` (`go 1.26.8`, MIT License, Copyright 2026 Neomantra Corp).
+- **Module:** `nimbleterminal.dev/ntpdf` (`go 1.27.0`, MIT License, Copyright 2026 Neomantra Corp).
 - **Zero CGO / Zero Sub-Runtimes:** 100% pure Go (`CGO_ENABLED=0`) across Linux, macOS, Windows, browser WebAssembly (`GOOS=js GOARCH=wasm`), and WASI (`GOOS=wasip1 GOARCH=wasm`), with zero C++/WASM PDF sub-runtimes and zero external JS/CDN shims.
 - **Packages:**
   - `nimbleterminal.dev/ntpdf` — Bubble Tea v2 terminal PDF viewer widget (`Model`), pluggable `Renderer` / `ContextRenderer` / `RendererFactory`, lazy per-page `TextMode` extraction (`lazyDocPages`), pure-Go `DefaultRendererFactory`, `ntmediabox` confined worker client/server (`WorkerRendererFactory`, `ServeWorker`), and terminal string sanitization (`SanitizeForTerminal`).

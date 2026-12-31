@@ -6,9 +6,10 @@ env:
   GOWORK: 'off'
 
 vars:
-  # TinyGo 0.45.0 is the minimum supported release and targets Go 1.26's GOROOT.
+  # TinyGo 0.45.0 is the minimum supported release. It compiles with Go 1.27 only
+  # with the Ultraviolet fork that go.mod names.
   TINYGO_MIN: 0.45.0
-  TINYGO_GOTOOLCHAIN: '{{.TINYGO_GOTOOLCHAIN | default "go1.26.8"}}'
+  TINYGO_GOTOOLCHAIN: '{{.TINYGO_GOTOOLCHAIN | default "go1.27.0"}}'
   TINYGO_WASM_FLAGS: -tags=noasm -target wasm -no-debug -gc=boehm -stack-size=256KB
   TINYGO_PKGS: ./pdfdoc ./native ./native/color ./native/content ./native/cos ./native/crypt ./native/displaylist ./native/doc ./native/filter ./native/font ./native/internal/rasterx ./native/inventory ./native/raster ./native/text
   # TinyGo's browser target (-target=wasm) runs in memory without host fs open/read syscalls.

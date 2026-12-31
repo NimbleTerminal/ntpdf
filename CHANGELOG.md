@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## Unreleased
+
+- **Go 1.27:** Require Go 1.27 or newer. TinyGo builds use it too, with an Ultraviolet fork that TinyGo 0.45.0 can compile.
+- **Dependency upgrades:** Upgrade `nimbleterminal.dev/ntmediabox` to v0.8.0, `nimbleterminal.dev/ntpicture` to v0.4.0, `charm.land/bubbletea/v2` to v2.4.2, and `charm.land/lipgloss/v2` to v2.1.2, and the demos to `nimbleterminal.dev/booba` v0.16.1.
+
 ## v0.8.0 (2026-12-15)
 
 - **TinyGo 0.45.0+ & full-module WASI support:** Add TinyGo 0.45.0+ (`-gc=boehm`) support across native, `wasm` (`GOOS=js GOARCH=wasm`), and `wasip1` (`GOOS=wasip1 GOARCH=wasm`) targets, including `Taskfile.yml` tasks (`tinygo-version`, `test-tinygo`, `build-wasm-site-tinygo`, `check-tinygo`), a parallel `tinygo` GitHub Actions CI job, browser demo builds (~50% smaller `.wasm` binaries), and full-module `GOOS=wasip1 GOARCH=wasm go build ./...` by splitting worker wire helpers onto `nimbleterminal.dev/ntmediabox/pkg/mediabox` with fail-closed WASM worker subprocess stubs.
