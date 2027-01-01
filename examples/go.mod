@@ -7,7 +7,7 @@ require (
 	charm.land/bubbletea/v2 v2.4.2
 	charm.land/lipgloss/v2 v2.1.2
 	nimbleterminal.dev/booba v0.16.1
-	nimbleterminal.dev/ntpdf v0.8.0
+	nimbleterminal.dev/ntpdf v0.9.0
 	nimbleterminal.dev/ntpicture v0.4.0
 )
 

@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## v0.9.0 (2027-01-01)
 
 - **Go 1.27:** Require Go 1.27 or newer. TinyGo builds use it too, with an Ultraviolet fork that TinyGo 0.45.0 can compile.
 - **Dependency upgrades:** Upgrade `nimbleterminal.dev/ntmediabox` to v0.8.0, `nimbleterminal.dev/ntpicture` to v0.4.0, `charm.land/bubbletea/v2` to v2.4.2, and `charm.land/lipgloss/v2` to v2.1.2, and the demos to `nimbleterminal.dev/booba` v0.16.1.
